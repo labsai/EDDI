@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.parser.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -145,12 +146,13 @@ public class RestParserStore implements IRestParserStore {
     @Override
     public Response duplicateParser(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        ParserConfiguration parserConfiguration = restVersionInfo.read(id, version);
-        RedactionMarkerGuard.requireNone(parserConfiguration);
+        // VIEW on the original does not carry the credential stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), ParserConfiguration.class);
+        ParserConfiguration parserConfiguration = copy.document();
         // The copy belongs to whoever duplicates it, so its references are theirs to
         // justify.
         requireAccessToReferences(parserConfiguration, Set.of());
-        return restVersionInfo.create(parserConfiguration);
+        return copy.noted(restVersionInfo.create(parserConfiguration));
     }
 
     @Override

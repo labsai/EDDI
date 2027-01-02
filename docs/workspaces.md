@@ -83,7 +83,15 @@ and re-sharing stay with whoever created it.
 | `private` | The owner, and explicit grants only. |
 | `space` | Everyone whose spaces include the resource's space. **Default for new resources.** |
 | `internal` | Everyone who is **signed in** may chat with it (`USE`). The configuration stays private, and anonymous callers are refused. The right setting for an agent meant for a whole organisation. |
-| `published` | Everyone with access to the deployment, including anonymous callers on the public production chat endpoints. |
+| `published` | Everyone with access to the deployment may use it, including anonymous callers on the public production chat endpoints. Every editor may also **read** the configuration (`VIEW`), see below. |
+
+**Publishing discloses the configuration.** `published` is not only "everyone may chat": every
+editor of every space can read the system prompt, the rules, the tool and API-call definitions and
+the names of the keys and connections, export it and copy it. Sharing cascades by default, so
+publishing an agent publishes the workflows and building blocks beneath it as well. A credential
+stored in plain text is not shown, and nobody can [build anything new on it](#view-never-carries-a-stored-credential)
+without `EDIT`. To let people talk to an agent without showing how it is built, use `internal`; only
+`published` also admits anonymous visitors.
 
 ### Access levels
 
@@ -94,13 +102,50 @@ and re-sharing stay with whoever created it.
 | Level | Can | Cannot |
 | --- | --- | --- |
 | `USE` | Start conversations with the deployed agent; see its name and description. | Read the configuration, its workflows, tools or vault references. |
-| `VIEW` | Read the resource and the config graph beneath it; export a copy. | Modify or deploy. |
+| `VIEW` | Read the resource and the config graph beneath it; export or duplicate it, without credentials stored in plain text. | Modify or deploy it, or use a credential stored in it. |
 | `EDIT` | Update and deploy. | Delete, or change who else has access. |
 | `OWN` | Everything, including delete and re-share. | — |
 
 `USE` and `VIEW` are separate because letting a colleague *talk to* an agent is
 a different act from letting them *read how it was built* — and the first is by
 far the more common request.
+
+#### `VIEW` never carries a stored credential
+
+A credential stored in a configuration in plain text, rather than as a `${vault:…}` or
+`${connection:…}` reference, stays with the people who may `EDIT` that configuration. With `VIEW`,
+whether from `published` or from a share:
+
+- **Reading** shows a marker in its place ([Security](security.md#editors-never-read-a-plaintext-credential-back)).
+- **Duplicating** makes the copy without it. The credential fields are empty, and the response
+  carries `X-Eddi-Warnings: CREDENTIALS_DROPPED` and says so in `warnings`. A request body or URL the
+  credential cannot be taken out of is emptied whole, and the warning names it. Enter a credential of your
+  own.
+- **Building on it** is refused with a `403` that names the configuration: a new workflow step, an
+  LLM task's summary model or document index, a group's `onApproved` action, or an agent naming a
+  workflow that reaches it. So is duplicating an agent or workflow without `deepCopy=true`, because
+  that copy would name the original's configurations. A deep copy is refused too when an LLM task names such a
+  configuration as its summary model or document index, which are not copied. A reference that was already stored can be
+  saved again.
+- **Deploying** an agent that reaches it is refused the same way, also when the reference is older
+  than this rule.
+
+Four limits to know:
+
+- **A group is never deployed.** One that named such a configuration in `onApproved` before this rule keeps
+  running it, and can be saved again with the same version. Moving it to another version is a new reference.
+- **A reference without a version follows the owner.** An LLM task's summary model or document index may name a
+  configuration by id alone, which means its current version. If the owner later stores a plain-text credential
+  there, agents that are already deployed use it until their next deploy. Withdrawing the share does not stop
+  them.
+- **A configuration without a recorded owner** may be edited by every editor under `legacy-visibility=shared`,
+  so this rule does not protect what it stores.
+- **Only a credential EDDI recognises is held back**: the ones the redacted read hides. What a reader can see,
+  such as a key pasted into a prompt or a URL path, is copied too.
+
+To share a configuration that others should build on, such as an LLM configuration or a knowledge
+base, keep its key in the vault or a connection. Then the secret's
+[agent grant](secrets-vault.md) or the connection's sharing decides who may use it.
 
 ### Team membership inside a conversation
 
@@ -544,7 +589,8 @@ Three properties are worth knowing:
 - **Deploy and undeploy** require `EDIT`. Previously any editor could take down
   any colleague's live agent.
 - **Starting a conversation** requires `USE`. An anonymous caller on the public
-  production endpoints therefore reaches **published agents only**.
+  production endpoints therefore reaches **published agents only** — and publishing an agent also
+  [discloses its configuration](#visibility).
 - **Every turn of an existing conversation** re-checks `USE` on its agent — `say`,
   its streaming twin, a rerun, MCP `talk_to_agent` and `chat_with_agent` on an
   existing conversation. Revoking a share or making an agent private stops the
@@ -563,7 +609,8 @@ Three properties are worth knowing:
   duplicated: every configuration a step names (`config.uri`, and each
   extension's — a parser's dictionaries, for instance) requires `VIEW`, and an
   agent or group a step names requires `USE`. An update need not re-justify a
-  reference the stored version already had. Without this, a workflow could point
+  reference the stored version already had. A configuration that stores a credential in
+  plain text needs `EDIT` ([why](#view-never-carries-a-stored-credential)). Without this, a workflow could point
   at another space's private LLM or RAG configuration by id and read it back
   through an export of the caller's own agent.
 - **Agent triggers** (managed-agent intents) require `EDIT` on every agent the
@@ -587,14 +634,15 @@ Three properties are worth knowing:
   enforcement, and lists only those. It authenticates with one shared key and
   takes the user id from a header, so there is no verified principal to scope
   to — honouring that self-asserted id would let a single leaked key reach any
-  user's private agents.
+  user's private agents. An agent published for `/v1` is readable by every editor, like any
+  [published](#visibility) one.
 
 - **Exporting** an agent requires `VIEW` on it. Export reads the agent *and*
   every configuration it references, so leaving it ungated would have been a
   complete read of any agent by id.
 - **Duplicating** a resource produces a copy owned by whoever duplicated it, in
   their space, at `space` visibility — never a copy filed under the original
-  owner's name.
+  owner's name. Without `EDIT` on the original, the copy has no plain-text credentials.
 - **Importing** a ZIP files everything under the importing user. A ZIP's
   descriptors are treated as untrusted for ownership: an archive cannot decide
   who owns a resource on your deployment, publish it, or grant access to
@@ -602,7 +650,8 @@ Three properties are worth knowing:
   so they do not disclose your principal and team names to whoever receives them.
 
 That "starting a conversation" line is the change most likely to surprise: an
-agent created after enforcement is on is not public until somebody publishes it.
+agent created after enforcement is on is not public until somebody publishes it,
+which also lets every editor read its configuration.
 Agents that predate ownership stay reachable under `legacy-visibility=shared`, so
 switching the feature on does not silently take an existing public bot offline.
 

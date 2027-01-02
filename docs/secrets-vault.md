@@ -1556,6 +1556,8 @@ The entropy check skips what is a pointer rather than a value: a dotted path int
 
 `ConfigSecretRedactor` is applied by the LLM, MCP-calls, httpcalls, RAG and channel stores whenever a caller who is not `eddi-admin` reads a document (including `?version=` reads and MCP `read_resource`). A plaintext credential — by field name anywhere in the document, by header name in a header map, as a userinfo password or credential-named query value in a URL, or by shape in an httpcall body — is replaced; a `${vault:…}`, `${vars:…}`, `${connection:…}` or `${caller:…}` reference is returned as it is. A write that carries the marker back is refused with a `400` naming the fields. Details in [Security → Editors never read a plaintext credential back](security.md#editors-never-read-a-plaintext-credential-back).
 
+With workspaces enforced, such a literal also cannot be *used* in anything new by somebody who may only view the configuration: a copy comes without it, and building on or deploying with the configuration is refused ([Workspaces](workspaces.md#view-never-carries-a-stored-credential), with the cases where an existing reference goes on working). A `${vault:…}` reference travels with a copy, and the secret's agent grant decides whether it resolves. That makes the vault the way to share a configuration others should build on.
+
 ### Memory Protection
 
 - **HTTP headers**: Sensitive headers (`Authorization`, `X-Api-Key`, etc.) are scrubbed before storing HTTP request details in conversation memory

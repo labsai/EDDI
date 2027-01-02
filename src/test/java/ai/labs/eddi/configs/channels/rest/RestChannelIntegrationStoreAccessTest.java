@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -31,8 +32,11 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -198,6 +202,42 @@ class RestChannelIntegrationStoreAccessTest {
         var asAdmin = workspaces(true);
         when(asAdmin.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(foreign));
         assertCreated(slackWith("${vault:" + foreign + "/slack-bot}"));
+    }
+
+    @Test
+    @DisplayName("a copy below EDIT has no stored bot token; the owner's has")
+    void duplicateBelowEditDropsTheToken() throws Exception {
+        String source = "dddddddddddddddddddddddd";
+        String token = "xoxb-literal-0123456789-abcdef";
+        for (boolean edit : new boolean[]{false, true}) {
+            var created = mock(IResourceStore.IResourceId.class);
+            when(created.getId()).thenReturn("cccccccccccccccccccccccc");
+            when(created.getVersion()).thenReturn(1);
+            clearInvocations(channelStore);
+            when(channelStore.create(any())).thenReturn(created);
+            when(channelStore.read(source, 1)).thenReturn(slackWith(token));
+            when(accessGuard.hasAccess(source, AccessLevel.EDIT)).thenReturn(edit);
+
+            assertEquals(201, store.duplicateChannel(source, 1).getStatus());
+
+            verify(channelStore).create(argThat((ChannelIntegrationConfiguration copy) -> (edit ? token : "")
+                    .equals(copy.getPlatformConfig().get("botToken"))));
+        }
+    }
+
+    @Test
+    @DisplayName("a copy its type does not accept without the credential says that the credential was left out")
+    void duplicateThatNeedsTheCredential() throws Exception {
+        String source = "dddddddddddddddddddddddd";
+        var webhook = config(ChannelTarget.TargetType.AGENT, AGENT_ID);
+        webhook.setChannelType("webhook");
+        webhook.setPlatformConfig(new HashMap<>(Map.of("channelId", "hook-1", "signingSecret", "literal-webhook-secret-0123456789abcdef")));
+        when(channelStore.read(source, 1)).thenReturn(webhook);
+
+        var refused = assertThrows(BadRequestException.class, () -> store.duplicateChannel(source, 1));
+
+        assertTrue(refused.getMessage().contains("stores a credential in plain text"), refused.getMessage());
+        verify(channelStore, never()).create(any());
     }
 
     private void assertCreated(ChannelIntegrationConfiguration config) throws Exception {

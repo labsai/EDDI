@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -79,6 +81,14 @@ public class RestWorkflowStore implements IRestWorkflowStore {
     /** Field-injected (null in tests built with {@code new}). */
     @Inject
     IWorkflowFactory workflowFactory;
+
+    /**
+     * Refuses a new reference to a configuration whose stored plaintext credential
+     * the caller may not use. Field-injected; null in tests built with {@code new},
+     * which skips the check.
+     */
+    @Inject
+    StoredCredentialGuard storedCredentialGuard;
 
     @Inject
     public RestWorkflowStore(IWorkflowStore workflowStore, ResourceClientLibrary resourceClientLibrary,
@@ -179,6 +189,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         if (enforcesReferences()) {
             restVersionInfo.requireEditAccess(id);
             requireAccessToReferences(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
+            requireMayUseStoredCredentials(workflowConfiguration, storedVersionOrNull(id, version));
         }
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential.
@@ -268,12 +279,27 @@ public class RestWorkflowStore implements IRestWorkflowStore {
      * empty set when it cannot be read — which only makes the check stricter.
      */
     private Set<String> referencedIdsOfStoredVersion(String id, Integer version) {
+        return referencedResources(storedVersionOrNull(id, version)).keySet();
+    }
+
+    private WorkflowConfiguration storedVersionOrNull(String id, Integer version) {
         try {
-            Integer resolved = restVersionInfo.validateParameters(id, version);
-            return referencedResources(workflowStore.read(id, resolved)).keySet();
+            return workflowStore.read(id, restVersionInfo.validateParameters(id, version));
         } catch (Exception e) {
             log.debugf("Could not read workflow %s v%s to compare its references: %s", sanitize(id), version, sanitize(e.getMessage()));
-            return Set.of();
+            return null;
+        }
+    }
+
+    /**
+     * {@code VIEW} on a configuration is enough to name it, not to run it with a
+     * plaintext credential stored in it: that takes {@code EDIT} on it, see
+     * {@link StoredCredentialGuard}. A reference {@code replaced} already had is
+     * carried over.
+     */
+    private void requireMayUseStoredCredentials(WorkflowConfiguration workflowConfiguration, WorkflowConfiguration replaced) {
+        if (storedCredentialGuard != null) {
+            storedCredentialGuard.requireMayReference(workflowConfiguration, replaced);
         }
     }
 
@@ -452,6 +478,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         RedactionMarkerGuard.requireNone(workflowConfiguration);
         ownerGuard.requireMayBind(workflowConfiguration, Set.of());
         requireAccessToReferences(workflowConfiguration, Set.of());
+        requireMayUseStoredCredentials(workflowConfiguration, null);
         return restVersionInfo.create(workflowConfiguration);
     }
 
@@ -798,13 +825,20 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         // honoured it.
         version = restVersionInfo.validateParameters(id, version);
         try {
-            WorkflowConfiguration workflowConfig = workflowStore.read(id, version);
-            RedactionMarkerGuard.requireNone(workflowConfig);
+            // VIEW on the original does not carry a credential stored in a step.
+            var copy = StoredCredentials.copyFor(resourceAccessGuard, id, workflowStore.read(id, version), WorkflowConfiguration.class);
+            WorkflowConfiguration workflowConfig = copy.document();
+            Set<String> droppedNotices = new LinkedHashSet<>(copy.notices());
             // The copy is the caller's, so it may only keep references the caller could
             // have written into a new workflow; a deep copy additionally reads each of
             // them to duplicate it.
             ownerGuard.requireMayBind(workflowConfig, Set.of());
             requireAccessToReferences(workflowConfig, Set.of());
+            if (!deepCopy && storedCredentialGuard != null) {
+                // A deep copy names copies of its own, made without what the caller may
+                // not use.
+                storedCredentialGuard.requireMayCopyShallow(workflowConfig);
+            }
             if (deepCopy) {
                 for (var workflowStep : workflowConfig.getWorkflowSteps()) {
                     // Guarded exactly as deleteWorkflow guards it: a stored step without a
@@ -820,8 +854,9 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                     if (!isNullOrEmpty(config)) {
                         Object resourceUriObj = config.get(KEY_URI);
                         if (!isNullOrEmpty(resourceUriObj)) {
-                            var newResourceLocation = duplicateResource(resourceUriObj);
-                            config.put(KEY_URI, newResourceLocation);
+                            Duplicate duplicate = duplicateResource(resourceUriObj);
+                            config.put(KEY_URI, duplicate.location());
+                            droppedNotices.addAll(duplicate.droppedNotices());
                         }
                     }
                 }
@@ -837,9 +872,10 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             URI createdUri = RestUtilities.createURI(resourceURI, resourceId.getId(), versionQueryParam, resourceId.getVersion());
             createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, id, version, createdUri);
 
-            return Response.created(createdUri).location(createdUri)
+            Response created = Response.created(createdUri).location(createdUri)
                     .header("X-Resource-URI", createdUri.toString())
                     .entity(createdUri.toString()).build();
+            return StoredCredentials.withDroppedNotice(created, droppedNotices);
         } catch (Exception e) {
             throw sneakyThrow(e);
         }
@@ -873,15 +909,22 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                 var config = (Map<String, Object>) configMap;
                 Object dictionaryUriObj = config.get(KEY_URI);
                 if (!isNullOrEmpty(dictionaryUriObj)) {
-                    var newDictionaryLocation = duplicateResource(dictionaryUriObj);
+                    var newDictionaryLocation = duplicateResource(dictionaryUriObj).location();
                     config.put(KEY_URI, newDictionaryLocation);
                 }
             }
         }
     }
 
-    private URI duplicateResource(Object resourceUriObj) throws ServiceException {
+    /**
+     * A copied resource, and what its store said it left out of the copy.
+     */
+    private record Duplicate(URI location, List<String> droppedNotices) {
+    }
+
+    private Duplicate duplicateResource(Object resourceUriObj) throws ServiceException {
         URI newResourceLocation = null;
+        List<String> droppedNotices = List.of();
 
         try {
             if (!isNullOrEmpty(resourceUriObj)) {
@@ -890,6 +933,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                 Response duplicateResourceResponse = resourceClientLibrary.duplicateResource(oldResourceUri);
 
                 newResourceLocation = duplicateResourceResponse.getLocation();
+                droppedNotices = StoredCredentials.noticesOf(duplicateResourceResponse);
 
                 var oldResourceId = RestUtilities.extractResourceId(oldResourceUri);
                 createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, oldResourceId.getId(), oldResourceId.getVersion(),
@@ -910,7 +954,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             throw new ServiceException(errorMsg);
         }
 
-        return newResourceLocation;
+        return new Duplicate(newResourceLocation, droppedNotices);
     }
 
     @Override

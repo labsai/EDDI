@@ -2534,6 +2534,10 @@ an agent version uses:
 | `POST` | `/ragstore/rags/{id}/evaluate?version=N` | EDIT | Benchmark retrieval: golden queries `{query, expected[], k?}` run through the same search and scored — first-hit rank, hit@k, reciprocal rank, recall@k, MRR — optionally against a baseline (one embedding call per query; see [Evaluating retrieval](#evaluating-retrieval)) |
 | `DELETE` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N` | EDIT | Forget what the source has ingested |
 
+To offer a knowledge base to other spaces, keep its embedding and store credentials in the vault: with
+workspaces enforced, one that stores a credential in plain text can be built into an agent only by
+somebody who may edit it ([why](workspaces.md#view-never-carries-a-stored-credential)).
+
 Running needs EDIT rather than VIEW because a published knowledge base grants VIEW to everyone by
 design, and a run rewrites what every agent using it retrieves. Reading chunks, searching and evaluating need EDIT
 for the same reason in the other direction: they return the knowledge base's text and cost an

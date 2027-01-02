@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
@@ -1013,7 +1014,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     @Override
     public Response duplicateChannel(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        ChannelIntegrationConfiguration config = restVersionInfo.read(id, version);
+        // VIEW on the original does not carry the credentials stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), ChannelIntegrationConfiguration.class);
+        ChannelIntegrationConfiguration config = copy.document();
         // Clear channelId so the duplicate doesn't collide in the router's
         // integrationMap (each channelType:channelId must be unique)
         if (config.getPlatformConfig() != null) {
@@ -1027,7 +1030,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             config.setName(deriveUniqueDuplicateName(config.getName(), config.getChannelType()));
         }
         refuseApplicationTakeoverByDuplicate(id, config);
-        validateConfiguration(config);
+        try {
+            validateConfiguration(config);
+        } catch (BadRequestException e) {
+            if (!copy.credentialsDropped()) {
+                throw e;
+            }
+            // Said, or the refusal names a missing field the original visibly has.
+            throw new BadRequestException("This integration cannot be duplicated: it stores a credential in plain text, which only somebody "
+                    + "who may edit it can copy, and without it the copy is not valid (" + e.getMessage() + "). Create the integration "
+                    + "directly with a credential of your own, or ask the owner for edit access.", e);
+        }
         // The copy carries the original's credential references, and whoever makes it
         // is the one who saves them.
         requireMemberOfReferencedSpaces(config);
@@ -1048,7 +1061,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             Response response = restVersionInfo.create(config);
             publishNewIntegration(response, config);
-            return withEmailFollowUp(createdId(response), config, response);
+            return copy.noted(withEmailFollowUp(createdId(response), config, response));
         }
     }
 

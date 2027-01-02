@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -1713,8 +1714,9 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response duplicateRag(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        RagConfiguration config = restVersionInfo.read(id, version);
-        RedactionMarkerGuard.requireNone(config);
+        // VIEW on the original does not carry the credentials stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), RagConfiguration.class);
+        RagConfiguration config = copy.document();
         // A copy is a new knowledge base authored by whoever duplicates it.
         requireSpaceMember(config);
         requireMayAuthorProvider(config, null);
@@ -1751,7 +1753,7 @@ public class RestRagStore implements IRestRagStore {
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.
         storageGuard.prepareNew(config, false);
-        return restVersionInfo.create(config);
+        return copy.noted(restVersionInfo.create(config));
     }
 
     @Override

@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.*;
@@ -166,6 +167,17 @@ public class UpgradeExecutor {
     @Inject
     void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
         this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
+     * Refuses a document naming a configuration whose stored plaintext credential
+     * the caller may not use. Null in tests built with {@code new}, which skips it.
+     */
+    private StoredCredentialGuard storedCredentialGuard;
+
+    @Inject
+    void useStoredCredentialGuard(StoredCredentialGuard guard) {
+        this.storedCredentialGuard = guard;
     }
 
     /**
@@ -1880,6 +1892,9 @@ public class UpgradeExecutor {
         if (llmProviderAuthorPolicy != null) {
             llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
         }
+        if (storedCredentialGuard != null) {
+            storedCredentialGuard.requireMayReference(content, null);
+        }
         if (content instanceof RagConfiguration rag && sourceConnectionAccess != null) {
             // Also here, not only at the final create: the workflow preflight runs this
             // before anything is written, and a refusal at the create boundary alone
@@ -1924,6 +1939,11 @@ public class UpgradeExecutor {
                 ref.repointTo(created);
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
+            if (storedCredentialGuard != null) {
+                // The stand-ins carry no store id, so only what this run does not create is
+                // followed.
+                storedCredentialGuard.requireMayReference(preview, null);
+            }
             ownerGuard.requireMayBind(preview, repointed);
             // Every extension's authoring policies and hidden credentials too, before the
             // first is created: a refusal of the third (a restricted LLM config, say) once

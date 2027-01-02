@@ -76,7 +76,8 @@ render therefore gets only snippets from sources the agent's own side controls:
    surface, not the engine.
 
 A snippet from another space is **never** injected, even if it is granted to the
-agent's team or published. To use one, copy it into the agent's space. The
+agent's team or published. To use one, copy it into the agent's space: publishing
+a snippet lets everyone read its text. The
 counterweight preset snippets (`counterweight_cautious`, `counterweight_strict`)
 follow the same rule, so another workspace cannot replace an agent's safety text.
 

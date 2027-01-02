@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.backup.model.UpgradeResult;
@@ -31,6 +32,7 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.BadRequestException;
@@ -56,8 +58,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,6 +70,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -432,6 +438,78 @@ class RestImportServiceRollbackAndCleanupTest {
                         argThat((DocumentDescriptor d) -> d.getResource() != null && d.getResource().toString().endsWith("?version=5")), any());
                 verify(workflowStore, never()).deleteAllPermanently(LOCAL_WORKFLOW_ID);
             }
+        }
+
+        /**
+         * The store refuses a new reference to a configuration whose stored credential
+         * the caller may not use, and after a merge the previous content's references
+         * are new again.
+         */
+        @Test
+        @DisplayName("a merge over a workflow whose references could not be written back is refused before any write; otherwise a late failure restores it")
+        void mergeIsRefusedWhenItsRollbackWouldBe() throws Exception {
+            for (boolean restorable : new boolean[]{false, true}) {
+                setUp();
+                var workflowStore = mock(IWorkflowStore.class);
+                var agentStore = mock(IAgentStore.class);
+                var restWorkflowStore = mock(IRestWorkflowStore.class);
+                stubAgentWithOneWorkflowZip();
+                WorkflowConfiguration previous = stubExistingLocalWorkflow(workflowStore);
+                stubCurrentDescriptor(LOCAL_WORKFLOW_ID, 3, "Before");
+                when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(new DocumentDescriptor());
+                var guard = mock(StoredCredentialGuard.class);
+                if (!restorable) {
+                    doThrow(new ForbiddenException("names a stored credential")).when(guard).requireMayReference(same(previous), any());
+                }
+                importService.useStoredCredentialGuard(guard);
+                // as the real store: each write is judged against the version it replaces
+                var current = new AtomicReference<>(previous);
+                when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenAnswer(call -> {
+                    WorkflowConfiguration written = call.getArgument(2);
+                    if (written != current.get()) {
+                        guard.requireMayReference(written, current.get());
+                    }
+                    current.set(written);
+                    return Response.ok().build();
+                });
+                when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
+
+                try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                    stubBean(stubCdi(cdiMock, workflowStore, agentStore, mock(CapabilityRegistryService.class)),
+                            IRestWorkflowStore.class, restWorkflowStore);
+
+                    var failure = assertThrows(RuntimeException.class, () -> importService.importAgent(
+                            new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+
+                    if (restorable) {
+                        assertInstanceOf(InternalServerErrorException.class, failure);
+                        verify(restWorkflowStore).updateWorkflow(LOCAL_WORKFLOW_ID, 4, previous);
+                    } else {
+                        assertInstanceOf(ForbiddenException.class, failure);
+                        assertTrue(failure.getMessage().contains(LOCAL_WORKFLOW_ID), failure.getMessage());
+                        verify(restWorkflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+                    }
+                    assertSame(previous, current.get());
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("a document the import creates is held to the stored-credential rule before it is stored")
+        void createdDocumentIsChecked() throws Exception {
+            var workflowStore = mock(IWorkflowStore.class);
+            stubAgentWithOneWorkflowZip();
+            var guard = mock(StoredCredentialGuard.class);
+            doThrow(new ForbiddenException("names a stored credential")).when(guard).requireMayReference(any(WorkflowConfiguration.class), isNull());
+            importService.useStoredCredentialGuard(guard);
+
+            try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                stubCdi(cdiMock, workflowStore, mock(IAgentStore.class));
+
+                assertThrows(ForbiddenException.class, () -> importService.importAgent(
+                        new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+            }
+            verify(workflowStore, never()).create(any());
         }
 
         @Test

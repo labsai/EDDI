@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.mcpcalls.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -166,10 +167,12 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
     @Override
     public Response duplicateMcpCalls(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        McpCallsConfiguration config = restVersionInfo.read(id, version);
+        // VIEW on the original does not carry the credentials stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), McpCallsConfiguration.class);
+        McpCallsConfiguration config = copy.document();
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(config);
-        return withSaveNotice(restVersionInfo.create(config), config);
+        return copy.noted(withSaveNotice(restVersionInfo.create(config), config));
     }
 
     /**

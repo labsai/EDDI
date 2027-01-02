@@ -105,7 +105,9 @@ What the call may contain is checked when the group is saved, and again just
 before every send:
 
 - the configuration and the call exist at the pinned version, and the saver may
-  use that configuration (workspace USE access);
+  use that configuration (workspace USE access). One that stores a credential in plain text needs `EDIT`,
+  because an approval would send it ([why](workspaces.md#view-never-carries-a-stored-credential)). This is asked
+  only when the group is saved, and not for a version the group already named;
 - the call makes exactly one request and sees its outcome — `fireAndForget`,
   batch and `forEach` calls are refused;
 - the call has no `preRequest.propertyInstructions` (even an empty list): the
@@ -124,7 +126,9 @@ before every send:
   context they could mean.
 
 A refused save answers `400` and names the phase and the fix, e.g.
-`phases[2].onApproved needs requiresApproval: true on the same phase`.
+`phases[2].onApproved needs requiresApproval: true on the same phase`. A new
+reference to a configuration whose plain-text credential needs `EDIT` answers
+`403` instead and names the configuration.
 
 ### Who it runs as
 
