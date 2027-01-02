@@ -392,6 +392,10 @@ public final class TeamHandoffFiles {
                 // user wanted it, so this handoff names it.
                 Optional<LibraryEntry> before = library.addedToTeamBy(caller, team, root.rootRef());
                 if (before.isEmpty() && changes.get() >= maxChanges) {
+                    // Another call may have added it just now; naming it changes nothing.
+                    before = library.addedToTeamBy(caller, team, root.rootRef());
+                }
+                if (before.isEmpty() && changes.get() >= maxChanges) {
                     refused.put(root.displayName(), "at most " + maxChanges + " library changes (saves, adds and removals) can be made per turn");
                     continue;
                 }
@@ -416,6 +420,10 @@ public final class TeamHandoffFiles {
                             sanitize(caller.conversationId()), e.getClass().getSimpleName());
                     refused.put(root.displayName(), "The file could not be added to the team library right now." + MAY_HAVE_MOVED);
                     continue;
+                }
+                if (before.isEmpty() && add.before()) {
+                    // Another call was first, so this one changed nothing.
+                    changes.giveBack();
                 }
                 // Only a document of this team's library is ever recorded on a handoff.
                 LibraryEntry entry = add.entry();

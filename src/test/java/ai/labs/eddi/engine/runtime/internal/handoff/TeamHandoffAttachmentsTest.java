@@ -620,6 +620,53 @@ class TeamHandoffAttachmentsTest {
         assertTrue(meters.find(DocumentLibraryService.METER_REFUSED).counters().isEmpty(), "nothing was refused");
     }
 
+    private static final String CHANGES = "documents:library:changes";
+
+    @Test
+    @DisplayName("the second of two calls at once uses up no library change, a call that adds uses exactly one")
+    void onlyACallThatAddsUsesUpALibraryChange() throws Exception {
+        handOffWhile(new SimpleMeterRegistry(),
+                caller -> library.saveToTeam(caller, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL));
+        assertEquals(0, TurnCounter.onStep(memory, CHANGES).get(), "another call added it");
+
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE_2);
+        approvedRun(tool(files()), call("eng", "Review the annex", "[\"annex.pdf\"]"), byUser());
+        assertEquals(1, TurnCounter.onStep(memory, CHANGES).get());
+    }
+
+    @Test
+    @DisplayName("at the turn's limit a file another call adds at the same moment is named, one nobody added is not")
+    void atTheLimitAFileAddedJustNowIsNamed() throws Exception {
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        TurnCounter changes = TurnCounter.onStep(memory, CHANGES);
+        changes.increment();
+        for (boolean addedMeanwhile : new boolean[]{false, true}) {
+            DocumentLibraryService racing = new DocumentLibraryService(store, new SimpleMeterRegistry()) {
+                private boolean asked;
+
+                @Override
+                public Optional<LibraryEntry> addedToTeamBy(Caller by, TeamSpace team, String rootRef) {
+                    if (asked || !addedMeanwhile) {
+                        return super.addedToTeamBy(by, team, rootRef);
+                    }
+                    asked = true;
+                    try {
+                        library.saveToTeam(by, team, rootRef, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+                    } catch (LibraryRefusal e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return Optional.empty();
+                }
+            };
+            var files = new TeamHandoffFiles(memory, store, racing, alice, Map.of(TARGET, ENG), Map.of(), 5, changes, 1, authority());
+            String filed = approvedRun(tool(files), call("eng", "Review " + addedMeanwhile, "[\"handbook.pdf\"]"), byUser());
+            assertEquals(addedMeanwhile, filed.contains("'handbook.pdf' as team:engineering/handbook"), filed);
+            assertEquals(!addedMeanwhile, filed.contains("at most 1 library changes"), filed);
+            assertEquals(1, changes.get());
+        }
+    }
+
     @Test
     @DisplayName("a file added before and removed while the handoff is made is not named as attached")
     void aFileRemovedInBetweenIsNotNamed() throws Exception {

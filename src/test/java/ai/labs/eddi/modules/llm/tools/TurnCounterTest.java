@@ -54,6 +54,19 @@ class TurnCounterTest {
     }
 
     @Test
+    void giveBackTakesOneOff_neverBelowZero() {
+        for (TurnCounter counter : new TurnCounter[]{TurnCounter.onStep(memory, "tools:test"), TurnCounter.local()}) {
+            counter.increment();
+            counter.increment();
+            counter.giveBack();
+            assertEquals(1, counter.get());
+            counter.giveBack();
+            counter.giveBack();
+            assertEquals(0, counter.get());
+        }
+    }
+
+    @Test
     void theNextStepStartsAgainFromZero() {
         var counter = TurnCounter.onStep(memory, "tools:test");
         counter.increment();
