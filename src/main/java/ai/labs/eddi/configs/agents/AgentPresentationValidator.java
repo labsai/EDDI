@@ -4,13 +4,16 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.configs.agents.model.AgentAppearance;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.TitleGeneration;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -165,6 +168,10 @@ public final class AgentPresentationValidator {
         if (negative(titleGeneration.getInputPricePer1M()) || negative(titleGeneration.getOutputPricePer1M())) {
             throw invalid("titleGeneration prices must not be negative");
         }
+        List<String> priceProblems = new ArrayList<>();
+        ConfiguredPrices.checkTokenPrice(titleGeneration.getInputPricePer1M(), "titleGeneration.inputPricePer1M", priceProblems);
+        ConfiguredPrices.checkTokenPrice(titleGeneration.getOutputPricePer1M(), "titleGeneration.outputPricePer1M", priceProblems);
+        PriceSaveCheck.refuseOrWarn(priceProblems);
         if (titleGeneration.isEnabled() && (isBlank(titleGeneration.getLlmProvider()) || isBlank(titleGeneration.getLlmModel()))) {
             throw invalid("titleGeneration.llmProvider and titleGeneration.llmModel are required when titleGeneration is enabled");
         }

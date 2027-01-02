@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.pricing;
 
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.engine.pricing.model.LongContextTier;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 
@@ -21,7 +22,8 @@ import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
  * A cache price that is unknown is charged at the input price — conservative,
  * because over-counting is safe under a hard budget and under-counting is not.
  * A null input or output price contributes nothing for its bucket. Every price
- * that is not finite or is negative is treated as null.
+ * outside {@link ConfiguredPrices}' range (not finite, negative, above the
+ * maximum) is treated as null.
  */
 public record BucketPrices(Double input, Double output, Double cacheRead, Double cacheWrite) {
 
@@ -98,13 +100,18 @@ public record BucketPrices(Double input, Double output, Double cacheRead, Double
                 .orElse(this);
     }
 
-    /** USD for these token buckets at these prices. Never negative, never NaN. */
+    /**
+     * USD for these token buckets at these prices. Never negative and always
+     * finite: the prices are bounded, so even {@code Long.MAX_VALUE} tokens do not
+     * overflow. There is deliberately no "not finite is $0" here, which once made
+     * calls at a price of {@code 1e308} free.
+     */
     public double cost(long inputTokens, long cacheReadTokens, long cacheWriteTokens, long outputTokens) {
         long in = Math.max(0, inputTokens);
         long cr = Math.max(0, cacheReadTokens);
         long cw = Math.max(0, cacheWriteTokens);
         long out = Math.max(0, outputTokens);
-        long uncached = Math.max(0, in - cr - cw);
+        long uncached = Math.max(0, Math.max(0, in - cr) - cw);
         double usd = 0.0;
         if (input != null) {
             usd += uncached * input;
@@ -120,11 +127,10 @@ public record BucketPrices(Double input, Double output, Double cacheRead, Double
         if (output != null) {
             usd += out * output;
         }
-        usd = usd / 1_000_000.0;
-        return Double.isFinite(usd) && usd > 0 ? usd : 0.0;
+        return Math.max(0.0, usd / 1_000_000.0);
     }
 
     private static Double clean(Double price) {
-        return price != null && Double.isFinite(price) && price >= 0 ? price : null;
+        return ConfiguredPrices.isOutOfRange(price) ? null : price;
     }
 }

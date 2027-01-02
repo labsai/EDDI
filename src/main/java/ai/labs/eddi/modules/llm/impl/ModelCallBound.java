@@ -178,7 +178,8 @@ final class ModelCallBound {
             }
             total += prices.cost(usage);
         }
-        return Double.isFinite(total) ? total : 0.0;
+        // A bound that cannot be computed is "too expensive", never "nothing to hold".
+        return Double.isFinite(total) ? total : Double.MAX_VALUE;
     }
 
     static long promptTokens(List<ChatMessage> messages) {

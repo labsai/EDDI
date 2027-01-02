@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
@@ -2093,7 +2094,7 @@ class ToolLoopRunner {
             notExecuted = true;
         } else if (executor != null) {
             int rateLimit = resolveRateLimit(toolRateLimits, toolRequest.name(), canonicalName, defaultRateLimit);
-            Double priceOverride = resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName);
+            Double priceOverride = ConfiguredPrices.clampPerCall(resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName));
             // Read off the task rather than threaded down as a parameter, like
             // toolPricing on the line above and unlike toolRateLimits — the task is
             // already here, and this method's parameter list is long enough.

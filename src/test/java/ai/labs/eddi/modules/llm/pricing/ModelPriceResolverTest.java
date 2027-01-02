@@ -14,12 +14,16 @@ import ai.labs.eddi.modules.llm.model.ModelPricing;
 import dev.langchain4j.model.anthropic.AnthropicTokenUsage;
 import dev.langchain4j.model.output.TokenUsage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ModelPriceResolverTest {
 
@@ -65,6 +69,50 @@ class ModelPriceResolverTest {
         PricedSpend spend = ModelPriceResolver.price(PriceOverride.NONE, anthropicUsage(CATALOG), CATALOG);
         assertEquals((1000 * 3.0 + 2000 * 0.3 + 500 * 3.75 + 100 * 15.0) / 1e6, spend.usd(), EPS);
         assertEquals(PricedSpend.Source.CATALOG, spend.source());
+    }
+
+    private static Map<String, Object> usage(String pricingModel, long in, long out) {
+        Map<String, Object> usage = new HashMap<>();
+        usage.put("inputTokens", in);
+        usage.put("outputTokens", out);
+        usage.put(MeteredTokenUsage.PRICING_MODEL, pricingModel);
+        return usage;
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {1e12, 1e308, 10_000.01, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -1})
+    void aStoredPriceOutsideTheRangeIsNotSet(double price) {
+        // The catalog knows the model: its price, for both sides.
+        PricedSpend known = ModelPriceResolver.price(PriceOverride.of(price, 1.0), usage("anthropic/claude-x", 1000, 100), CATALOG);
+        assertEquals((1000 * 3.0 + 100 * 15.0) / 1e6, known.usd(), EPS);
+
+        // It does not: unpriced, and a refusing unpricedPolicy refuses it - also when
+        // only one of the two prices is unusable.
+        PriceOverride own = PriceOverride.of(1.0, price);
+        PricedSpend unknown = ModelPriceResolver.price(own, usage("openai/x", 1000, 100), CATALOG);
+        assertEquals(PricedSpend.Source.UNPRICED, unknown.source());
+        assertEquals(1, unknown.unpricedCalls());
+        assertFalse(ModelPriceResolver.isPriced(own, "openai", "x", CATALOG));
+    }
+
+    @Test
+    void theArithmeticNeverTurnsALargeCostIntoZero() {
+        double max = Long.MAX_VALUE;
+        var highest = new BucketPrices(10_000.0, 10_000.0, 10_000.0, 10_000.0);
+        assertEquals(max / 1e6 * 10_000 * 2, highest.cost(Long.MAX_VALUE, 0, 0, Long.MAX_VALUE), 1e12);
+        assertEquals(max / 1e6 * 10_000 * 2, highest.cost(0, Long.MAX_VALUE, Long.MAX_VALUE, 0), 1e12);
+        assertEquals(0.0, highest.cost(-1, Long.MIN_VALUE, -1, -1));
+
+        assertEquals(new BucketPrices(null, null, null, null), new BucketPrices(1e308, Double.NaN, Double.POSITIVE_INFINITY, -1.0));
+        // Negative zero is zero, without the sign; a subnormal price stays positive.
+        assertEquals(0.0, new BucketPrices(-0.0, null, null, null).cost(1000, 0, 0, 0));
+        assertTrue(new BucketPrices(Double.MIN_VALUE, null, null, null).cost(Long.MAX_VALUE, 0, 0, 0) > 0);
+
+        for (double broken : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            PricedSpend spend = new PricedSpend(broken, 0, PricedSpend.Source.TASK, 0, 0);
+            assertEquals(PricedSpend.Source.UNPRICED, spend.source(), "a cost that is not finite is never a priced $0");
+            assertEquals(1, spend.unpricedCalls());
+        }
     }
 
     @Test

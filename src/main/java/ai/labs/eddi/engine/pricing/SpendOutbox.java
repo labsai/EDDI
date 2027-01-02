@@ -581,6 +581,10 @@ public class SpendOutbox {
             LOGGER.infof("A tenant charge of $%.6f belongs to %s, which the budget counter has already closed; it is reported to the spend "
                     + "sinks and not added to the current month", charge.usd(), charge.month());
         }
+        if (posting == CostPosting.RECORDED_OVER_BUDGET) {
+            LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was $%.6f for %s %s (group %s)",
+                    sanitize(tenantOf(charge)), charge.usd(), charge.kind(), sanitize(charge.detail()), sanitize(charge.groupId()));
+        }
         if (posting == CostPosting.UNAVAILABLE) {
             return Applied.FAILED;
         }

@@ -259,6 +259,10 @@ public class ConversationTitleService {
             }
             meterRegistry.counter("eddi.tenant.cost.metering", "outcome",
                     recorded == null || recorded.allowed() ? "recorded" : "over_budget").increment();
+            if (recorded != null && !recorded.allowed()) {
+                LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was $%.6f for a title by agent %s (version %s)",
+                        sanitize(tenantId), usd, sanitize(request.agentId()), request.agentVersion());
+            }
             if (spendSinks != null) {
                 spendSinks.fire(new SpendEvent(tenantId, request.conversationId(), request.agentId(), request.agentVersion(), request.userId(),
                         null, null, SpendEvent.Kind.CONVERSATION_TITLE, "title", usd, priced.unpricedCalls(), result.inputTokens(),

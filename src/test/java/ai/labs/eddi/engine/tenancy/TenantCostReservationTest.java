@@ -98,6 +98,15 @@ class TenantCostReservationTest {
     }
 
     @Test
+    @DisplayName("an amount that could not be computed is more than the budget, not nothing to hold")
+    void nonFiniteAmountIsRefused() {
+        assertFalse(service.reserveCost(TENANT, Double.POSITIVE_INFINITY).check().allowed());
+        assertFalse(service.reserveCost(TENANT, Double.NaN).check().allowed());
+        assertTrue(service.reserveCost(TENANT, 0.0).check().allowed());
+        assertTrue(service.reserveCost(TENANT, 1.0).granted(), "a refused one holds nothing");
+    }
+
+    @Test
     @DisplayName("concurrent callers share the budget: holds of other turns count against a new call")
     void holdsOfOtherTurnsCount() {
         assertTrue(service.reserveCost(TENANT, 6.0).granted());

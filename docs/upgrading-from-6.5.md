@@ -954,6 +954,15 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
 Read the catalog with `GET`, change it and send all of it back.
 
+### Prices in configurations have a maximum
+
+*Affects configurations with a model price above 10,000 USD per 1M tokens, or a tool, audio-minute or media-item
+price above 100 USD.* Such a price is usually a typing error. Saving it is now refused with `400`. An agent that already
+has one still deploys, with a warning that names the field, but the price is no longer charged as written: a model or
+audio price is ignored (the price catalog applies, otherwise the call is unpriced, and is refused if `unpricedPolicy`
+refuses unpriced calls), and a tool or media-item price is charged as 100 USD. Correct the price and save. See
+[The range of a configured price](model-pricing.md#the-range-of-a-configured-price).
+
 ### Date filters on knowledge bases need a re-ingest
 
 *Affects knowledge bases you want to filter on `ingestedAt`.* Chunks written before 6.8 carry no numeric ingestion

@@ -17,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -138,6 +140,15 @@ class DreamServiceExtendedTest {
         void negativePriceFallsBack() {
             var result = new SummarizationResult("summary", 100, 50);
             assertEquals(DreamService.estimateCost(result, 0), DreamService.estimateCost(result, 0, -1.0, -1.0), 1e-12);
+        }
+
+        @ParameterizedTest
+        @ValueSource(doubles = {1e12, 1e308, Double.POSITIVE_INFINITY, Double.NaN})
+        @DisplayName("a stored price above the range is estimated at the upper bound and charged as unpriced")
+        void priceAboveTheRangeIsNotCharged(double price) {
+            var result = new SummarizationResult("summary", 100, 50);
+            assertEquals(DreamService.estimateCost(result, 0), DreamService.estimateCost(result, 0, price, price), 1e-12);
+            assertEquals(0.0, DreamService.pricedCost(result, 0, price, price));
         }
     }
 

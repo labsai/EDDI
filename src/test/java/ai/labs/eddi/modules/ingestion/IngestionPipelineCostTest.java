@@ -73,9 +73,9 @@ class IngestionPipelineCostTest {
 
     private static final String KB = "5a8b1c2d3e4f5a6b7c8d9e0f";
     /**
-     * USD per million tokens: one dollar per token, so costs read as token counts.
+     * USD per million tokens: the highest price a source may set, a cent per token.
      */
-    private static final double PRICE = 1_000_000.0;
+    private static final double PRICE = 10_000.0;
     private static final String BODY = "abcd".repeat(25);
 
     private InMemoryIngestionStateStore stateStore;
@@ -597,6 +597,6 @@ class IngestionPipelineCostTest {
 
         IngestionReport report = pipeline(one).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
 
-        assertEquals(7.0, report.costUsd(), 1e-9);
+        assertEquals(7 * PRICE / 1_000_000, report.costUsd(), 1e-9);
     }
 }

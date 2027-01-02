@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
@@ -92,6 +93,11 @@ public class IngestionBudgets {
      */
     public static Double pricePerMillionTokens(RagConfiguration knowledgeBase, IngestionSource source) {
         Double price = source == null ? null : source.settings().getCostPerMillionTokens();
+        if (ConfiguredPrices.isOutOfRange(price)) {
+            // Stored before the range was checked: not set, as everywhere else.
+            ConfiguredPrices.warnIgnored(price, null);
+            price = null;
+        }
         if (price == null && knowledgeBase != null) {
             String provider = knowledgeBase.getEmbeddingProvider() == null
                     ? "openai"
@@ -108,7 +114,7 @@ public class IngestionBudgets {
         }
         // A catalog entry that is not a price prices nothing, rather than turning every
         // cost into NaN.
-        return price != null && Double.isFinite(price) && price >= 0 ? price : null;
+        return ConfiguredPrices.isOutOfRange(price) ? null : price;
     }
 
     /**

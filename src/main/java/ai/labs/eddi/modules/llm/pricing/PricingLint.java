@@ -87,6 +87,11 @@ public final class PricingLint {
                     : PriceOverride.NONE;
             check("tool summarizer", taskType, model, own, catalog, suffix, warnings);
         }
+        // A price stored before the range existed: named here, because it is not used.
+        for (String problem : TaskPriceRanges.problems(task, "task")) {
+            warnings.add(problem + ". The stored value is not charged: a token price is ignored (the catalog applies, else the call is "
+                    + "unpriced), a tool price is charged at the maximum");
+        }
         // An explicit 0 on a hosted provider: priced, so not "unpriced", but its spend
         // is invisible.
         warnings.addAll(ExplicitPrices.zeroPriceWarnings(task));

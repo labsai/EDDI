@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
+
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -126,7 +129,8 @@ public class IngestionSource {
      * that a {@code maxBytesPerPage} saved above the ceiling before it existed is
      * not an error — it is clamped where it is read
      * ({@code maxBytesPerPageOrDefault}, {@code CrawlRequest.Limits}), so the
-     * source keeps crawling within the limit.
+     * source keeps crawling within the limit. A price saved above its range is
+     * treated the same way.
      */
     public void validateStored() {
         validate(false);
@@ -2062,6 +2066,14 @@ public class IngestionSource {
                         + "' must be between 1 and 365 — a change feed with no full listing never notices the "
                         + "events it lost");
             }
+            if (newInput) {
+                List<String> priceProblems = new ArrayList<>();
+                ConfiguredPrices.checkTokenPrice(costPerMillionTokens, "costPerMillionTokens of ingestion source '" + sourceName + "'",
+                        priceProblems);
+                ConfiguredPrices.checkUnitPrice(mediaCostPerItemUsd, "mediaCostPerItemUsd of ingestion source '" + sourceName + "'",
+                        priceProblems);
+                PriceSaveCheck.refuseOrWarn(priceProblems);
+            }
             requireBudget(maxCostPerRunUsd, "maxCostPerRunUsd", sourceName);
             requireBudget(maxCostPerDayUsd, "maxCostPerDayUsd", sourceName);
             if (maxBytesPerPage != null && maxBytesPerPage <= 0) {
@@ -2255,7 +2267,7 @@ public class IngestionSource {
         }
 
         public double mediaCostPerItemUsdOrDefault() {
-            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd;
+            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : ConfiguredPrices.clampPerCall(mediaCostPerItemUsd);
         }
 
         public Double getMaxCostPerMonthUsd() {

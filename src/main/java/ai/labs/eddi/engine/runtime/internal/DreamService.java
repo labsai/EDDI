@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
@@ -1274,14 +1275,14 @@ public class DreamService {
      * @param inputContentLength
      *            length of the input text sent to the LLM
      * @param inputPricePer1M
-     *            the model's input price, or null/negative for the upper bound
+     *            the model's input price, or null/out of range for the upper bound
      * @param outputPricePer1M
-     *            the model's output price, or null/negative for the upper bound
+     *            the model's output price, or null/out of range for the upper bound
      */
     static double estimateCost(SummarizationService.SummarizationResult result, int inputContentLength, Double inputPricePer1M,
                                Double outputPricePer1M) {
-        double inputRate = (inputPricePer1M != null && inputPricePer1M >= 0 ? inputPricePer1M : UPPER_BOUND_INPUT_PRICE_PER_1M) / 1_000_000.0;
-        double outputRate = (outputPricePer1M != null && outputPricePer1M >= 0 ? outputPricePer1M : UPPER_BOUND_OUTPUT_PRICE_PER_1M) / 1_000_000.0;
+        double inputRate = (isPrice(inputPricePer1M) ? inputPricePer1M : UPPER_BOUND_INPUT_PRICE_PER_1M) / 1_000_000.0;
+        double outputRate = (isPrice(outputPricePer1M) ? outputPricePer1M : UPPER_BOUND_OUTPUT_PRICE_PER_1M) / 1_000_000.0;
 
         if (result.totalTokens() > 0) {
             return result.inputTokens() * inputRate + result.outputTokens() * outputRate;
@@ -1291,6 +1292,11 @@ public class DreamService {
         double inputTokens = Math.ceil((double) inputContentLength / CHARS_PER_TOKEN_LOWER_BOUND);
         double outputTokens = Math.ceil((double) outputLength / CHARS_PER_TOKEN_LOWER_BOUND);
         return inputTokens * inputRate + outputTokens * outputRate;
+    }
+
+    /** Whether a price is set and within the range a configuration may charge. */
+    private static boolean isPrice(Double pricePer1M) {
+        return pricePer1M != null && !ConfiguredPrices.isOutOfRange(pricePer1M);
     }
 
     /**
@@ -1372,13 +1378,15 @@ public class DreamService {
 
     /**
      * The billable cost of one consolidation call: {@link #estimateCost} at the
-     * configured prices, with an unconfigured (null or negative) price counting $0
-     * rather than the upper bound. Both unpriced: $0.
+     * configured prices, with an unconfigured (null or out-of-range) price counting
+     * $0 rather than the upper bound. Both unpriced: $0.
      */
     static double pricedCost(SummarizationService.SummarizationResult result, int inputContentLength, Double inputPricePer1M,
                              Double outputPricePer1M) {
-        boolean inputPriced = inputPricePer1M != null && inputPricePer1M >= 0;
-        boolean outputPriced = outputPricePer1M != null && outputPricePer1M >= 0;
+        // One price out of range voids both, as PriceOverride does.
+        boolean usable = !ConfiguredPrices.isOutOfRange(inputPricePer1M) && !ConfiguredPrices.isOutOfRange(outputPricePer1M);
+        boolean inputPriced = usable && inputPricePer1M != null;
+        boolean outputPriced = usable && outputPricePer1M != null;
         if (!(inputPriced && outputPriced) && result != null && result.usage() != null) {
             // a missing price is completed from the catalog, as everywhere else
             return ModelPriceResolver.price(PriceOverride.of(inputPriced ? inputPricePer1M : null, outputPriced ? outputPricePer1M : null),

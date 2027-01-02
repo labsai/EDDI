@@ -561,7 +561,7 @@ class LlmTaskOpenAiCompatibleTest {
             }
             var response = ChatResponse.builder().aiMessage(AiMessage.from(answer));
             if (asked.contains("extract:")) {
-                response.tokenUsage(new TokenUsage(2, 0)); // only the step-only part is priced
+                response.tokenUsage(new TokenUsage(200, 0)); // $2; only the step-only part is priced
             }
             return response.build();
         });
@@ -582,7 +582,7 @@ class LlmTaskOpenAiCompatibleTest {
         params.put("provider", "ollama");
         params.put("model", "shieldgemma:2b");
         params.put("baseUrl", "http://classifier:11434");
-        params.put("inputPricePer1M", "1000000"); // $1 per input token
+        params.put("inputPricePer1M", "10000"); // $1 per 100 input tokens
         if (failMode != null) {
             params.put("failMode", failMode);
         }

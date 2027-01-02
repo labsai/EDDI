@@ -70,6 +70,17 @@ class CascadeConfigValidatorTest {
     }
 
     @Test
+    @DisplayName("a stored price above the range does not stop a deployment: it is reported and not charged")
+    void priceAboveTheRange_deploys() {
+        var c = enabled(List.of(step("openai", null)));
+        c.setInputPricePer1M(1e12);
+        c.getSteps().getFirst().setOutputPricePer1M(1e308);
+        var config = configWith(c, Map.of());
+        config.tasks().getFirst().setInputPricePer1M(1e12);
+        assertDoesNotThrow(() -> CascadeConfigValidator.validate(config));
+    }
+
+    @Test
     @DisplayName("task-level pricing: valid or absent prices load fine without a cascade")
     void taskLevelPrice_ok() {
         var task = new LlmConfiguration.Task();

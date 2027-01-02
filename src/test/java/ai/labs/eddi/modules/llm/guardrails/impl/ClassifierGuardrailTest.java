@@ -771,6 +771,9 @@ class ClassifierGuardrailTest {
                 // 400 characters ~ 100 tokens at $2 per 1M
                 assertEquals(100 * 2.0 / 1_000_000, GuardrailModelClient.expectedCost(messages, input(params()), "openai", "gpt-4o-mini"), 1e-12);
                 assertEquals(0.0, GuardrailModelClient.expectedCost(messages, input(params()), "openai", "unknown-model"));
+                assertEquals(100 * 2.0 / 1_000_000,
+                        GuardrailModelClient.expectedCost(messages, input(params("inputPricePer1M", "1e12")), "openai", "gpt-4o-mini"), 1e-12,
+                        "a stored price above the range is not set");
                 // an own price still wins
                 assertEquals(100 * 5.0 / 1_000_000,
                         GuardrailModelClient.expectedCost(messages, input(params("inputPricePer1M", "5")), "openai", "gpt-4o-mini"), 1e-12);

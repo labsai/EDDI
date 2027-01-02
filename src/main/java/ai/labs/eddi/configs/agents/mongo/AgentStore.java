@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.agents.mongo;
 
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
+import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.configs.agents.AgentPresentationValidator;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -21,6 +22,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
@@ -325,6 +327,12 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
                     "userMemoryConfig.dream.summarizeTargetEntries must be >= 1, got: "
                             + userMemoryConfig.getDream().getSummarizeTargetEntries());
         }
+        List<String> priceProblems = new ArrayList<>();
+        ConfiguredPrices.checkTokenPrice(userMemoryConfig.getDream().getInputPricePer1M(), "userMemoryConfig.dream.inputPricePer1M",
+                priceProblems);
+        ConfiguredPrices.checkTokenPrice(userMemoryConfig.getDream().getOutputPricePer1M(), "userMemoryConfig.dream.outputPricePer1M",
+                priceProblems);
+        PriceSaveCheck.refuseOrWarn(priceProblems);
     }
 
     public List<DocumentDescriptor> getAgentDescriptorsContainingWorkflow(String workflowId, Integer workflowVersion, boolean includePreviousVersions)

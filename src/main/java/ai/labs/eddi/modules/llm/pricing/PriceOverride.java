@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.pricing;
 
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.modules.llm.model.ModelPricing;
 
 /**
@@ -11,6 +12,12 @@ import ai.labs.eddi.modules.llm.model.ModelPricing;
  * a cascade step's, a guardrail's, a summary's, Dream's. Whatever it leaves
  * null is resolved from the deployment price catalog by
  * {@link ModelPriceResolver}.
+ * <p>
+ * This is where every stored price enters the arithmetic, so the range is
+ * enforced here: when the input or the output price is outside
+ * {@link ConfiguredPrices}' range, both count as not set. Keeping the other one
+ * would leave the call "priced" with one side at $0, and a refusing
+ * {@code unpricedPolicy} would admit it.
  *
  * @param inputPer1M
  *            USD per 1M input tokens, or null
@@ -20,6 +27,14 @@ import ai.labs.eddi.modules.llm.model.ModelPricing;
  *            cache and long-context prices, or null
  */
 public record PriceOverride(Double inputPer1M, Double outputPer1M, ModelPricing pricing) {
+
+    public PriceOverride {
+        if (ConfiguredPrices.isOutOfRange(inputPer1M) || ConfiguredPrices.isOutOfRange(outputPer1M)) {
+            ConfiguredPrices.warnIgnored(inputPer1M, outputPer1M);
+            inputPer1M = null;
+            outputPer1M = null;
+        }
+    }
 
     /** Nothing set: the catalog decides. */
     public static final PriceOverride NONE = new PriceOverride(null, null, null);

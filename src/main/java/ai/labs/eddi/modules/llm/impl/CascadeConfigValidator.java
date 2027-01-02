@@ -26,7 +26,10 @@ import java.util.List;
  * a judge) are emitted as <b>warnings</b>, not hard errors, so upgrading does
  * not stop a previously-loading agent from deploying. Only the <b>new</b>
  * pricing/ceiling fields (which no stored config predating this release can
- * contain) are hard errors on an invalid value.
+ * contain) are hard errors on an invalid value. A price <em>above</em> the
+ * range is not one of them: releases up to 6.7 stored it, so it is refused at
+ * save ({@code TaskPriceRanges}), reported at deploy ({@code PricingLint}) and
+ * not charged as written.
  */
 final class CascadeConfigValidator {
     private static final Logger LOGGER = Logger.getLogger(CascadeConfigValidator.class);

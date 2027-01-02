@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.documents.library.LibraryRetention;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -622,7 +623,10 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             return new Bridge.Model(type, parameters, in, out, maxOutput, perMinute, instructions, request);
         }
 
-        /** A designer price: live, finite and not negative, else unset. */
+        /**
+         * A designer price: live and within the range a configuration may charge, else
+         * unset.
+         */
         private Double price(String path, Double designer) {
             if (designer == null) {
                 return null;
@@ -633,6 +637,11 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             }
             if (!Double.isFinite(designer) || designer < 0) {
                 warnings.add("documents." + path + " must not be negative; it is ignored");
+                return null;
+            }
+            double max = path.endsWith(".pricePerMinute") ? ConfiguredPrices.MAX_PER_UNIT : ConfiguredPrices.MAX_PER_1M_TOKENS;
+            if (designer > max) {
+                warnings.add("documents." + path + " must be at most " + (long) max + "; it is ignored");
                 return null;
             }
             return designer;

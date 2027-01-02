@@ -753,8 +753,12 @@ public class TenantQuotaService {
      * in between.
      */
     public CostReservationResult reserveCost(String tenantId, double maxUsd) {
-        if (!costReservationEnabled || !(maxUsd > 0.0) || !Double.isFinite(maxUsd)) {
+        if (!costReservationEnabled || maxUsd <= 0.0) {
             return CostReservationResult.notNeeded();
+        }
+        if (!Double.isFinite(maxUsd)) {
+            // Not a number, or too large for one: more than any budget, not nothing.
+            maxUsd = Double.MAX_VALUE;
         }
         TenantQuota quota;
         try {

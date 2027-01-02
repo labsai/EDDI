@@ -1411,7 +1411,8 @@ public class RagSourceIngestionService {
                     : "Source is disabled");
         }
         try {
-            source.validate();
+            // A stored source: a value saved before its bound existed must not stop it.
+            source.validateStored();
         } catch (IllegalArgumentException e) {
             return IngestionReport.failed(null, source.effectiveId(), e.getMessage());
         }

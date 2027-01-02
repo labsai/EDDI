@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailContext;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailPhase;
@@ -449,6 +450,9 @@ final class GuardrailModelClient {
      */
     static double expectedCost(List<ChatMessage> messages, GuardrailContext context, String provider, String modelName) {
         Double inputPrice = price(context, PARAM_INPUT_PRICE);
+        if (ConfiguredPrices.isOutOfRange(inputPrice)) {
+            inputPrice = null;
+        }
         if (inputPrice == null && provider != null && modelName != null) {
             inputPrice = ModelPriceResolver.resolve(provider, modelName).map(e -> e.inputPricePer1M()).orElse(null);
         }
@@ -478,6 +482,7 @@ final class GuardrailModelClient {
         return parameters != null && (!isBlank(parameters.get(PARAM_INPUT_PRICE)) || !isBlank(parameters.get(PARAM_OUTPUT_PRICE)));
     }
 
+    /** The parameter as written; {@link PriceOverride} drops one out of range. */
     private static Double price(GuardrailContext context, String name) {
         String raw = context.parameter(name, null);
         if (raw == null) {
@@ -485,7 +490,7 @@ final class GuardrailModelClient {
         }
         try {
             double value = Double.parseDouble(raw.trim());
-            return Double.isFinite(value) && value >= 0.0 ? value : null;
+            return value;
         } catch (NumberFormatException e) {
             return null;
         }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.mongo;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -52,6 +53,23 @@ class AgentStoreContinuationValidationTest {
         var e = assertThrows(IllegalArgumentException.class,
                 () -> AgentStore.validateContinuation(with(1, "x".repeat(AgentStore.MAX_CONTINUATION_INPUT_LENGTH + 1))));
         assertTrue(e.getMessage().contains("continuationInput"));
+    }
+
+    @Test
+    @DisplayName("a Dream price above the range is refused, naming the field; an import only warns")
+    void refusesADreamPriceAboveTheRange() {
+        var memoryConfig = new AgentConfiguration.UserMemoryConfig();
+        memoryConfig.getDream().setOutputPricePer1M(1e12);
+        var config = new AgentConfiguration();
+        config.setUserMemoryConfig(memoryConfig);
+
+        var e = assertThrows(IllegalArgumentException.class, () -> AgentStore.validateSettings(config));
+        assertTrue(e.getMessage().startsWith("userMemoryConfig.dream.outputPricePer1M must be a number between 0 and 10000"), e.getMessage());
+
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
+            AgentStore.validateSettings(config);
+            return null;
+        }));
     }
 
     @Test

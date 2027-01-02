@@ -111,6 +111,35 @@ long-context **threshold** is a property of the model and comes from the catalog
 entry, so `longContext.thresholdTokens` is ignored here. Prices must be finite and
 between 0 and 10 000; anything else fails the deployment.
 
+### The range of a configured price
+
+Whoever writes an agent sets prices that are charged to the budget of the whole tenant, so
+every one of them is bounded:
+
+| Price | Range |
+|---|---|
+| `inputPricePer1M` / `outputPricePer1M` of an LLM task, a cascade, its steps and its judge, a guardrail, `titleGeneration`, Dream, a group's `contextWindow`, `stanceSummary`, `lessonConfig.consolidation` and SERVICE judge, `documents.bridge.images`; an ingestion source's `costPerMillionTokens` | 0 to 10 000 USD per 1M tokens, as in the catalog |
+| `toolPricing` (per call), `documents.bridge.audio.pricePerMinute`, an ingestion source's `mediaCostPerItemUsd` | up to 100 USD |
+
+- **A save outside the range is refused** with a `400` that names the field and the range, for
+  administrators too. `NaN` and a number too large to represent (`1e400`) are outside it. A price
+  sent as text (`"12"`) is read as a number. A `${vars:…}` or template expression is not a price and is
+  refused, except in a guardrail's parameters, which are text: there it counts as no price.
+  Import, sync and copy keep the value and log a warning.
+- **A stored price outside the range is not charged as written.** The agent still deploys. For an
+  LLM task the deployment's warnings name the field; for the other documents the log names the ignored price. A token or per-minute price counts as *not set*: the
+  catalog prices the call, otherwise it is unpriced and [`unpricedPolicy`](#strict-mode) decides. When
+  only one of `inputPricePer1M` and `outputPricePer1M` is outside the range, both count as not set. A tool
+  price or media item price is charged at 100 USD, because it has no catalog to fall back to and must not
+  become free.
+- **A high price inside the range is charged.** There is no ceiling at the catalog's price: a
+  configuration may price a model above the catalog, for example to ration it. At 10 000 USD per 1M, a turn of
+  100 000 tokens costs 1 000 USD, so an author can still use up a small shared budget quickly, and the agent's own
+  `maxCostPerConversationUsd` does not prevent that, since the same author sets it. To stop it, turn on
+  [cost reservation](tenant-quotas.md#hard-ceiling-cost-reservation-opt-in), which refuses a call that could cost
+  more than what is left.
+  [Finding what used up the budget](tenant-quotas.md#finding-what-used-up-the-budget) says how to trace it.
+
 ### What gets priced where
 
 | Call | Priced at |

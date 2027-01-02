@@ -504,6 +504,24 @@ class AgentOrchestratorToolCostTest {
                 .build();
     }
 
+    @Test
+    @DisplayName("a stored toolPricing value above the maximum is charged at the maximum, never as written and never as free")
+    void toolPricingAboveTheMaximumIsClamped() throws Exception {
+        var task = webSearchTask();
+        task.setToolPricing(Map.of("websearch", 1e12));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class)))
+                .thenReturn(toolBatch())
+                .thenReturn(text("done"));
+
+        orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), task, memory);
+
+        var costs = costTracker.getConversationCosts(CONVERSATION_ID);
+        assertEquals(100.0 * costs.getToolCallCount(), costs.getTotalCost(), 1e-9);
+        assertTrue(costs.getToolCallCount() > 0);
+    }
+
     /**
      * An operator-supplied negative price must not credit the conversation — that
      * would make any budget ceiling unreachable by design.

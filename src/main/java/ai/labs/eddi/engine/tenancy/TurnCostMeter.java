@@ -157,6 +157,12 @@ public class TurnCostMeter {
                 step.storeData(new Data<>(MemoryKeys.AUDIT_PENDING_SPEND, spendMap(0, 0, 0)));
             }
             count(result.allowed() ? "recorded" : "over_budget");
+            if (!result.allowed()) {
+                // The refusals that follow name only the tenant; this names who used it up.
+                LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was $%.6f by agent %s (version %s), "
+                        + "conversation %s", sanitize(tenantId), charge, sanitize(memory.getAgentId()), memory.getAgentVersion(),
+                        sanitize(memory.getConversationId()));
+            }
             spendSinks.fire(SpendEvents.forTurn(memory, tenantId, charge, carriedSpend));
             return charge;
         } catch (RuntimeException e) {
