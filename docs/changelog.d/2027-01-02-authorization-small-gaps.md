@@ -18,10 +18,11 @@ approval. The MCP twins are in step.
 - Schedules, team cadences, backlogs and test runs stay reachable: what a mail starts there is tainted itself. Deleting
   or stopping one is different, since nothing fires afterwards: a mail may do that only to a schedule, cadence or lesson
   consolidation a mail booked, recorded in the new metadata key `turnOriginBooked`. The taint alone does not decide it,
-  because a mail could taint a schedule by firing it and delete it with the next request. Approval timeouts are
-  off limits.
+  because a mail could taint a schedule by firing it and delete it with the next request. Editing a schedule no mail
+  booked needs a person's approval, since a yearly cron stops it just as well. Approval timeouts are off limits.
 - Exporting or deleting one user's data needs a person's approval, over MCP and REST alike: memories, properties,
-  conversations, group discussions, and `GET /admin/gdpr/{userId}/export`, the only read the guard looks at.
+  conversations, group discussions, and `GET /admin/gdpr/{userId}/export`, the only read the guard looks at. So
+  does deleting a team's backlog task.
 - Endpoints open to `eddi-user` are outside both tests, also when a check inside the method admits only an
   administrator. The two of that shape found in the document library (team settings, moving a document to another team)
   are guarded; the test's Javadoc names the blind spot.

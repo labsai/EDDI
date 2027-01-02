@@ -63,6 +63,8 @@ class EscalationGuardEndpointCoverageTest {
             + "(docs/email-integration.md)";
     private static final String STOPS_OWN_ONLY = "a check-back has to be cancellable; the resource itself refuses a tainted request for a "
             + "schedule no mail booked (TurnOrigin.mayStopSchedule)";
+    private static final String EDITS_OWN_ONLY = "a mail may edit what a mail booked; for any other schedule the resource itself wants a "
+            + "person's approval (EscalationGuard.mayEditSchedule)";
     private static final String TEAM_WORKSPACE = "a team's workspace: what a tainted turn files there is tainted itself";
     private static final String TEST_RUNS = "starts or stops a test run; every conversation of a tainted run is tainted";
     private static final String READS_ONLY = "changes nothing: a read that takes its input in a body";
@@ -73,7 +75,7 @@ class EscalationGuardEndpointCoverageTest {
     private static Map<String, String> reachable() {
         Map<String, String> reachable = new LinkedHashMap<>();
         reachable.put("POST /schedulestore/schedules", TAINTS_SCHEDULE);
-        reachable.put("PUT /schedulestore/schedules/{scheduleId}", TAINTS_SCHEDULE);
+        reachable.put("PUT /schedulestore/schedules/{scheduleId}", EDITS_OWN_ONLY);
         reachable.put("DELETE /schedulestore/schedules/{scheduleId}", STOPS_OWN_ONLY);
         for (String action : List.of("dismiss", "enable", "fire", "retry")) {
             reachable.put("POST /schedulestore/schedules/{scheduleId}/" + action, TAINTS_SCHEDULE);
@@ -84,12 +86,11 @@ class EscalationGuardEndpointCoverageTest {
                 "the schedule keeps firing, in a new conversation; an approval timeout is refused by the resource");
         String group = "/groupstore/groups/{groupId}";
         reachable.put("POST " + group + "/workspace/backlog", TEAM_WORKSPACE);
-        reachable.put("DELETE " + group + "/workspace/backlog/{taskId}", "a team's work list, which its own discussions change too");
         reachable.put("POST " + group + "/workspace/backlog/{taskId}/bet/review", TEAM_WORKSPACE);
         reachable.put("POST " + group + "/workspace/cadences", TEAM_WORKSPACE);
         reachable.put("DELETE " + group + "/workspace/cadences/{cadenceId}", STOPS_OWN_ONLY);
         reachable.put("POST " + group + "/lessons/consolidation/run", TEAM_WORKSPACE);
-        reachable.put("PUT " + group + "/lessons/consolidation/schedule", TEAM_WORKSPACE);
+        reachable.put("PUT " + group + "/lessons/consolidation/schedule", EDITS_OWN_ONLY);
         reachable.put("DELETE " + group + "/lessons/consolidation/schedule", STOPS_OWN_ONLY);
         reachable.put("POST /agenttests/runs", TEST_RUNS);
         reachable.put("POST /agenttests/runs/{runId}/cancel", TEST_RUNS);
@@ -179,7 +180,8 @@ class EscalationGuardEndpointCoverageTest {
             "PATCH, /conversationstore/conversations/c1",
             "PUT, /usermemorystore/memories", "POST, /propertiesstore/properties/alice", "POST, /groups/g1/conversations",
             "POST, /groups/g1/conversations/stream", "POST, /groups/g1/conversations/gc1/continue", "POST, /documentlibrary/documents",
-            "GET, /usermemorystore/memories/alice", "GET, /admin/gdpr/alice", "POST, /v1/chat/completions"})
+            "GET, /usermemorystore/memories/alice", "GET, /admin/gdpr/alice", "GET, /admin/gdpr/a%2Fb",
+            "POST, /groupstore/groups/g1/workspace/backlog", "POST, /v1/chat/completions"})
     @DisplayName("what a conversation is made of stays reachable")
     void conversationsStayReachable(String method, String path) {
         assertTrue(EscalationGuard.refuseInbound(method, path, true, false).isEmpty());
@@ -196,7 +198,13 @@ class EscalationGuardEndpointCoverageTest {
             "PUT, /documentlibrary/teams/team:/sales/settings",
             "PUT, /documentlibrary/documents/ref-1/space",
             "GET, /admin/gdpr/alice/export",
-            "HEAD, /admin/gdpr/alice/export"})
+            "HEAD, /admin/gdpr/alice/export",
+            "GET, /admin/gdpr/a%2Fb/export",
+            "GET, /admin/gdpr/a%252Fb%2Fc@example.com/export",
+            "DELETE, /usermemorystore/memories/a%2Fb",
+            "DELETE, /propertiesstore/properties/a%2Fb",
+            "PUT, /documentlibrary/documents/store:%2F%2Fref-1/space",
+            "DELETE, /groupstore/groups/g1/workspace/backlog/task-1"})
     @DisplayName("control actions behind a user-tier annotation, and the one guarded read, need a person's approval")
     void userTierControlActions(String method, String path) {
         assertEquals(Optional.of(EscalationGuard.CONFIG_REFUSAL), EscalationGuard.refuseInbound(method, path, true, false));

@@ -60,7 +60,8 @@ class EscalationGuardMcpParityTest {
         reachable.put("add_team_task", TEAM_WORKSPACE);
         reachable.put("create_team_cadence", TEAM_WORKSPACE);
         reachable.put("delete_team_cadence", STOPS_OWN_ONLY);
-        reachable.put("schedule_lesson_consolidation", TEAM_WORKSPACE);
+        reachable.put("schedule_lesson_consolidation",
+                "the resource behind it wants a person's approval to replace a schedule no mail booked (EscalationGuard.mayEditSchedule)");
         reachable.put("unschedule_lesson_consolidation", STOPS_OWN_ONLY);
         reachable.put("review_conversation_rating", "a reviewer's mark on user feedback; it can be set again");
         reachable.put("upsert_user_memory", "the entry is stored with the origin taint, and untainted conversations are not shown it");

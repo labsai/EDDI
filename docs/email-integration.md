@@ -876,20 +876,22 @@ refused above. Refused unless approved:
   conversations under `/conversationstore/conversations`, `/userconversationstore`), a team library's settings
   (`/documentlibrary/teams/**`) and moving a document to another team (`/documentlibrary/documents/{ref}/space`);
 - any `DELETE` under `/usermemorystore`, `/propertiesstore` and `/conversationstore`, and of a group discussion
-  (`/groups/{id}/conversations/{id}`);
+  (`/groups/{id}/conversations/{id}`) or a team's backlog task (`/groupstore/groups/{id}/workspace/backlog/{taskId}`);
 - one read: the export of everything stored about a user (`GET /admin/gdpr/{userId}/export`). No other `GET` is refused.
 
 An HTTP or MCP call that a behavior rule triggers has no tool loop to pause in, so nobody can approve it: for a mail's
 turn, a call of this second class from a rule is always refused.
 
-**Schedules: a mail may stop only what a mail booked.** Deleting or disabling a schedule, a team cadence or a lesson
+**Schedules: a mail may stop or change only what a mail booked.** Deleting or disabling a schedule, a team cadence or a lesson
 consolidation is refused (`403`, `EMAIL_ORIGIN`) unless a mail-started turn created it (`metadata.turnOriginBooked`,
-written only by EDDI). Having edited, fired or enabled it is not enough. An approval timeout cannot be changed or
-stopped by a mail at all.
+written only by EDDI). Having edited, fired or enabled it is not enough. Editing such a schedule, or rescheduling such
+a lesson consolidation, needs a person's approval of that call, because a cron that fires once a year stops it just as
+well. An approval timeout cannot be changed or stopped by a mail at all. Firing, enabling and retrying stay possible,
+and taint the schedule for good.
 
 What an email-started turn may still write above the end-user tier is a short list: schedules and team cadences (they
-carry the taint, and the rule above protects those of others), a team's backlog, agent test runs, a reviewer's mark on a rating, and calls that change nothing
-(template preview, parser, export). Two tests keep it that way: a new admin or editor endpoint, or MCP tool, that is
+carry the taint, and the rule above protects those of others), adding to a team's backlog, agent test runs, a
+reviewer's mark on a rating, and calls that change nothing (template preview, parser, export). Two tests keep it that way: a new admin or editor endpoint, or MCP tool, that is
 neither guarded nor on that list fails the build. They see roles, not checks inside a method, so an endpoint open to
 `eddi-user` that lets only an administrator act has to be added by hand.
 

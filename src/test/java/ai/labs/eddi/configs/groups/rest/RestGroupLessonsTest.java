@@ -227,6 +227,34 @@ class RestGroupLessonsTest {
         assertEquals(201, rest.schedule(GROUP, new ScheduleRequest("0 3 * * 1", null)).getStatus());
     }
 
+    /**
+     * The MCP tool {@code schedule_lesson_consolidation} calls this same method.
+     */
+    @Test
+    void aMailsTurnReschedulesOnlyWhatAMailBookedOrAPersonApproved() throws Exception {
+        var theirs = new ScheduleConfiguration();
+        var booked = new ScheduleConfiguration();
+        booked.setMetadata(TurnOrigin.stampBooked(null, TurnOrigin.EMAIL));
+        when(schedules.readScheduleByName(anyString())).thenReturn(Optional.of(theirs));
+        when(schedules.createSchedule(any())).thenReturn("sched-3");
+        var yearly = new ScheduleRequest("0 0 1 1 *", null);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(403, rest.schedule(GROUP, yearly).getStatus());
+            verify(schedules, never()).deleteSchedulesByName(anyString());
+            try (var approval = TurnOriginTestSupport.inboundApproved(true)) {
+                assertEquals(201, rest.schedule(GROUP, yearly).getStatus());
+            }
+            when(schedules.readScheduleByName(anyString())).thenReturn(Optional.of(booked));
+            assertEquals(201, rest.schedule(GROUP, yearly).getStatus());
+        }
+
+        var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(schedules, times(2)).createSchedule(captor.capture());
+        assertFalse(captor.getAllValues().get(0).getMetadata().containsKey(TurnOrigin.BOOKED_KEY), "an approved edit does not make it the mail's");
+        assertTrue(captor.getAllValues().get(1).getMetadata().containsKey(TurnOrigin.BOOKED_KEY));
+    }
+
     @Test
     void aMailsTurnUnschedulesOnlyWhatAMailBooked() throws Exception {
         var theirs = new ScheduleConfiguration();

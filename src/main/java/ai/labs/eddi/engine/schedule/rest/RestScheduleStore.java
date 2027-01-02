@@ -1448,23 +1448,28 @@ public class RestScheduleStore implements IRestScheduleStore {
     }
 
     /**
-     * Refuses a turn an email started to delete or disable a schedule no email
-     * booked, and to change an approval timeout at all: the taint makes what a
-     * schedule starts harmless, but a schedule that is gone starts nothing. An edit
-     * of any other schedule stays possible and taints it ({@link #updateSchedule});
-     * a {@code PUT} never changes {@code enabled}.
+     * Refuses a turn an email started to delete, disable or (unapproved) edit a
+     * schedule no email booked, and to change an approval timeout at all: the taint
+     * makes what a schedule starts harmless, but a schedule that is gone starts
+     * nothing. An edit can do the same, so it needs a person's approval
+     * ({@link EscalationGuard#mayEditSchedule}), and taints the schedule.
      */
     private static Response rejectEmailOriginStop(ScheduleConfiguration stored, String operation) {
         boolean stops = "delete".equals(operation) || "disable".equals(operation);
-        boolean refused = isHitlSchedule(stored)
+        boolean edits = "update".equals(operation);
+        boolean timeout = isHitlSchedule(stored);
+        boolean refused = timeout
                 ? TurnOrigin.current() != null
-                : stops && stored != null && !TurnOrigin.mayStopSchedule(stored.getMetadata());
+                : stored != null && (stops && !TurnOrigin.mayStopSchedule(stored.getMetadata())
+                        || edits && !EscalationGuard.mayEditSchedule(stored.getMetadata()));
         if (!refused) {
             return null;
         }
         LOGGER.warnf("Refused an email-started turn to %s schedule %s", sanitize(operation), sanitize(stored.getName()));
         return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON_TYPE)
-                .entity(Map.of("error", EscalationGuard.SCHEDULE_REFUSAL, "errorCode", "EMAIL_ORIGIN")).build();
+                .entity(Map.of("error", edits && !timeout ? EscalationGuard.SCHEDULE_EDIT_REFUSAL : EscalationGuard.SCHEDULE_REFUSAL,
+                        "errorCode", "EMAIL_ORIGIN"))
+                .build();
     }
 
     /** What a stored system schedule is for, as the refusal tells the caller. */

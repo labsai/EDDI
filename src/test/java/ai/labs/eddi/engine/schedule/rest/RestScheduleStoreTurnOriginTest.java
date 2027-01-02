@@ -123,7 +123,8 @@ class RestScheduleStoreTurnOriginTest {
     void updateFromTaintedRequestTaints() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
 
-        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL);
+                var approval = TurnOriginTestSupport.inboundApproved(true)) {
             assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
         }
 
@@ -234,7 +235,8 @@ class RestScheduleStoreTurnOriginTest {
     void updateFromTaintedRequestGatesAnUngatedSchedule() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
 
-        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL);
+                var approval = TurnOriginTestSupport.inboundApproved(true)) {
             assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
         }
 
@@ -250,7 +252,8 @@ class RestScheduleStoreTurnOriginTest {
                 new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"))));
         when(scheduleStore.readSchedule("s1")).thenReturn(stored);
 
-        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL);
+                var approval = TurnOriginTestSupport.inboundApproved(true)) {
             assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
         }
 
@@ -280,7 +283,8 @@ class RestScheduleStoreTurnOriginTest {
         stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate)));
         when(scheduleStore.readSchedule("s1")).thenReturn(stored);
 
-        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL);
+                var approval = TurnOriginTestSupport.inboundApproved(true)) {
             assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
         }
 

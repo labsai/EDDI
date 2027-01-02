@@ -979,9 +979,10 @@ a turn a mail started there are now [two classes of refused calls](email-integra
 - **Only when a person approved that call:** other administration (branding, cluster, alert rules, GDPR, prompt
   snippets, a resource's name and description, a team library's settings, …), and exporting or deleting a user's data.
 
-A mail can also no longer delete or stop a schedule, team cadence or lesson consolidation that no mail booked, nor
-change an approval timeout. A check-back that a mail booked before this upgrade can no longer be cancelled by a mail's
-HTTP call; cancel it in the Manager.
+A mail can also no longer delete or stop a schedule, team cadence or lesson consolidation that no mail booked. Editing
+such a schedule needs a person's approval of the call, and an approval timeout cannot be changed at all. A check-back
+that a mail booked before this upgrade counts as one that no mail booked: a mail's HTTP call can no longer cancel it, so
+cancel it in the Manager.
 
 What to expect:
 

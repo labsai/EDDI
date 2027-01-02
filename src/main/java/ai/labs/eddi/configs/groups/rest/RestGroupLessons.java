@@ -177,6 +177,10 @@ public class RestGroupLessons implements IRestGroupLessons {
             // across any edit (RestScheduleStore.updateSchedule): read before the
             // delete, so a failed read leaves the old schedule in place.
             Optional<ScheduleConfiguration> replaced = scheduleStore.readScheduleByName(name);
+            if (replaced.isPresent() && !EscalationGuard.mayEditSchedule(replaced.get().getMetadata())) {
+                return Response.status(Response.Status.FORBIDDEN)
+                        .entity(Map.of("error", EscalationGuard.SCHEDULE_EDIT_REFUSAL, "errorCode", "EMAIL_ORIGIN")).build();
+            }
             String storedOrigin = replaced.map(stored -> TurnOrigin.fromMetadata(stored.getMetadata())).orElse(null);
             scheduleStore.deleteSchedulesByName(name);
 

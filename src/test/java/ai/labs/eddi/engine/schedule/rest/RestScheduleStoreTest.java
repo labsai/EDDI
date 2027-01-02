@@ -3029,13 +3029,48 @@ class RestScheduleStoreTest {
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEmailOriginRefusal(rest.deleteSchedule("m-2"));
-            assertEquals(200, rest.updateSchedule("m-2", body).getStatus());
+            try (var approval = TurnOriginTestSupport.inboundApproved(true)) {
+                assertEquals(200, rest.updateSchedule("m-2", body).getStatus());
+                assertEmailOriginRefusal(rest.deleteSchedule("m-2"));
+            }
         }
 
         ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
         verify(scheduleStore).updateSchedule(eq("m-2"), written.capture());
         assertFalse(written.getValue().getMetadata().containsKey(TurnOrigin.BOOKED_KEY), "an edit cannot claim the booking");
         assertTrue(written.getValue().isEnabled(), "and a PUT never disables");
+    }
+
+    /**
+     * A cron that fires once a year stops a schedule as well as a disable does.
+     */
+    @Test
+    void mailTurn_editsAScheduleNoMailBooked_onlyWhenApproved() throws Exception {
+        asAdmin("root");
+        when(scheduleStore.readSchedule("m-5")).thenReturn(makeCronSchedule("m-5"));
+        var yearly = makeCronSchedule("m-5");
+        yearly.setCronExpression("0 0 1 1 *");
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEmailOriginRefusal(rest.updateSchedule("m-5", yearly));
+            verify(scheduleStore, never()).updateSchedule(any(), any());
+            try (var approval = TurnOriginTestSupport.inboundApproved(true)) {
+                assertEquals(200, rest.updateSchedule("m-5", yearly).getStatus());
+            }
+        }
+        assertEquals(200, rest.updateSchedule("m-5", makeCronSchedule("m-5")).getStatus(), "anybody else's edit is not affected");
+    }
+
+    @Test
+    void mailTurn_editsTheScheduleAMailBooked_withoutApproval() throws Exception {
+        asAdmin("root");
+        var booked = makeCronSchedule("m-6");
+        booked.setMetadata(TurnOrigin.stampBooked(null, TurnOrigin.EMAIL));
+        when(scheduleStore.readSchedule("m-6")).thenReturn(booked);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(200, rest.updateSchedule("m-6", makeCronSchedule("m-6")).getStatus());
+        }
     }
 
     @Test
@@ -3062,7 +3097,9 @@ class RestScheduleStoreTest {
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEmailOriginRefusal(rest.deleteSchedule("m-4"));
             assertEmailOriginRefusal(rest.disableSchedule("m-4"));
-            assertEmailOriginRefusal(rest.updateSchedule("m-4", makeCronSchedule("m-4")));
+            try (var approval = TurnOriginTestSupport.inboundApproved(true)) {
+                assertEmailOriginRefusal(rest.updateSchedule("m-4", makeCronSchedule("m-4")));
+            }
         }
         verify(scheduleStore, never()).updateSchedule(any(), any());
     }
