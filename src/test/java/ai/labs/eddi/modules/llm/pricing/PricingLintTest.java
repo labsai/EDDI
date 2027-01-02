@@ -49,6 +49,16 @@ class PricingLintTest {
     }
 
     @Test
+    void aStoredPriceAboveTheRangeIsReportedAndTheModelCountsAsUnpriced() {
+        var task = task("openai", "my-finetune");
+        task.setInputPricePer1M(1e12);
+        List<String> warnings = PricingLint.lint(task, catalog(UnpricedPolicy.REFUSE));
+        assertEquals(2, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("has no price"), warnings.toString());
+        assertTrue(warnings.get(1).startsWith("task.inputPricePer1M must be a number between 0 and 1000 "), warnings.toString());
+    }
+
+    @Test
     void anExplicitZeroOnAHostedProviderIsWarnedAbout() {
         var free = task("openai", "my-finetune");
         free.setInputPricePer1M(0.0);

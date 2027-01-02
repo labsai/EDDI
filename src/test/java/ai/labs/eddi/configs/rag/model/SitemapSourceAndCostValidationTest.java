@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.model;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource.SitemapSource;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -75,6 +76,26 @@ class SitemapSourceAndCostValidationTest {
         settings.setMaxCostPerMonthUsd(monthly);
         source.setSettings(settings);
         return source;
+    }
+
+    @Test
+    void aPriceAboveTheRangeIsRefusedAtSaveButAStoredSourceStillRuns() {
+        assertDoesNotThrow(() -> withCost(1_000.0, null).validate());
+        var tooHigh = withCost(1e12, null);
+        assertTrue(refusal(tooHigh).contains("costPerMillionTokens of ingestion source 'docs' must be a number between 0 and 1000 "));
+        assertDoesNotThrow(tooHigh::validateStored);
+
+        var media = withCost(null, null);
+        media.getSettings().setMediaCostPerItemUsd(1e12);
+        assertTrue(refusal(media).contains("mediaCostPerItemUsd"));
+        assertDoesNotThrow(media::validateStored);
+        assertEquals(10.0, media.settings().mediaCostPerItemUsdOrDefault(), "a stored one is charged at the maximum, not as written");
+        try {
+            ConfiguredPrices.setMaximums(ConfiguredPrices.DEFAULT_MAX_PER_1M_TOKENS, 0.001);
+            assertEquals(0.001, withCost(null, null).settings().mediaCostPerItemUsdOrDefault(), "the default keeps to a lower maximum as well");
+        } finally {
+            ConfiguredPrices.setMaximums(ConfiguredPrices.DEFAULT_MAX_PER_1M_TOKENS, ConfiguredPrices.DEFAULT_MAX_PER_UNIT);
+        }
     }
 
     @Test

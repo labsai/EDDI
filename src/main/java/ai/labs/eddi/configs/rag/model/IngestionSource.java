@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
+import ai.labs.eddi.utils.LogSanitizer;
+
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -126,7 +130,8 @@ public class IngestionSource {
      * that a {@code maxBytesPerPage} saved above the ceiling before it existed is
      * not an error — it is clamped where it is read
      * ({@code maxBytesPerPageOrDefault}, {@code CrawlRequest.Limits}), so the
-     * source keeps crawling within the limit.
+     * source keeps crawling within the limit. A price saved above its range is
+     * treated the same way.
      */
     public void validateStored() {
         validate(false);
@@ -2062,6 +2067,12 @@ public class IngestionSource {
                         + "' must be between 1 and 365 — a change feed with no full listing never notices the "
                         + "events it lost");
             }
+            if (newInput) {
+                PriceSaveCheck.refuseOrWarn(priceProblems(sourceName));
+            } else {
+                priceProblems(sourceName).forEach(problem -> ConfiguredPrices.warnOnce(LogSanitizer.sanitize(problem)
+                        + ". The stored price is not charged as written"));
+            }
             requireBudget(maxCostPerRunUsd, "maxCostPerRunUsd", sourceName);
             requireBudget(maxCostPerDayUsd, "maxCostPerDayUsd", sourceName);
             if (maxBytesPerPage != null && maxBytesPerPage <= 0) {
@@ -2107,6 +2118,14 @@ public class IngestionSource {
 
         /** The smallest: one micro-dollar, the unit the budget ledger counts in. */
         public static final double MIN_BUDGET_USD = 0.000_001;
+
+        /** One message per price above its range. */
+        public List<String> priceProblems(String sourceName) {
+            List<String> problems = new ArrayList<>();
+            ConfiguredPrices.checkTokenPrice(costPerMillionTokens, "costPerMillionTokens of ingestion source '" + sourceName + "'", problems);
+            ConfiguredPrices.checkUnitPrice(mediaCostPerItemUsd, "mediaCostPerItemUsd of ingestion source '" + sourceName + "'", problems);
+            return problems;
+        }
 
         private static void requireBudget(Double value, String field, String sourceName) {
             if (value == null) {
@@ -2255,7 +2274,9 @@ public class IngestionSource {
         }
 
         public double mediaCostPerItemUsdOrDefault() {
-            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd;
+            // The default too: an operator may set a maximum below it.
+            return ConfiguredPrices.clampPerCall(mediaCostPerItemUsd == null ? (Double) DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd,
+                    "a media item (mediaCostPerItemUsd of an ingestion source)");
         }
 
         public Double getMaxCostPerMonthUsd() {

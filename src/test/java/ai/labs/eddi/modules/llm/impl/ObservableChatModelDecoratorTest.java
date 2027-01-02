@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.modules.llm.pricing.UsageNormalizer;
+import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.ModelProvider;
@@ -55,7 +58,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("ObservableChatModel decorator contract")
 class ObservableChatModelDecoratorTest {
 
-    private static final ChatResponse RESPONSE = ChatResponse.builder().aiMessage(AiMessage.from("Hello!")).build();
+    /**
+     * With metered usage, which the decorator leaves alone; none would be
+     * estimated.
+     */
+    private static final ChatResponse RESPONSE = ChatResponse.builder().aiMessage(AiMessage.from("Hello!"))
+            .tokenUsage(UsageNormalizer.normalize(new TokenUsage(1, 1), "openai", null, "m", PriceCatalogSnapshot.EMPTY, true)).build();
 
     private static ChatRequest request() {
         return ChatRequest.builder().messages(UserMessage.from("hi")).build();

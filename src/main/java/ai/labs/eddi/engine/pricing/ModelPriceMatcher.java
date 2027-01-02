@@ -28,10 +28,9 @@ import java.util.Optional;
  * {@code gpt-4o-mini*} beats {@code gpt-4o*};</li>
  * <li>the same two steps over entries for provider {@code *}.</li>
  * </ol>
- * Names compare case-insensitively. {@link #match(String, String, String)}
- * tries the name the provider reported first (OpenAI's dated snapshots, the
- * model behind an Azure deployment, the model OpenRouter routed to) and the
- * requested name second.
+ * Names compare case-insensitively. Which of a call's two names prices it, the
+ * one requested or the one the provider reported, is {@code UsageNormalizer}'s
+ * decision.
  */
 public final class ModelPriceMatcher {
 
@@ -87,15 +86,6 @@ public final class ModelPriceMatcher {
     /** Number of compiled entries. */
     public int size() {
         return size;
-    }
-
-    /**
-     * The entry pricing {@code responseModel} if one matches, else the one pricing
-     * {@code requestModel}.
-     */
-    public Optional<ModelPriceEntry> match(String provider, String responseModel, String requestModel) {
-        Optional<ModelPriceEntry> byResponse = match(provider, responseModel);
-        return byResponse.isPresent() ? byResponse : match(provider, requestModel);
     }
 
     /** The entry pricing {@code model} on {@code provider}, if any. */

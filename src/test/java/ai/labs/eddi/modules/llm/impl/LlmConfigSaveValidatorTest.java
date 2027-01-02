@@ -5,7 +5,9 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.LenientConfigWrite;
+import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -58,6 +60,52 @@ class LlmConfigSaveValidatorTest {
         assertEquals(1, problems.size(), problems.toString());
         assertTrue(problems.getFirst().startsWith("tasks[0].type 'nonexistent-provider' is not a known LLM provider"), problems.getFirst());
         assertTrue(problems.getFirst().contains("openai"), "the message lists the providers: " + problems.getFirst());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1000000000000", "1e308", "1e400", "1000.01", "\"1e12\"", "\"NaN\"", "\"Infinity\""})
+    @DisplayName("M9/L9: a price above the maximum, one that overflows, NaN and Infinity are refused, naming the field and the range")
+    void priceAboveTheRange(String price) throws Exception {
+        LlmConfiguration config = json("{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{},\"inputPricePer1M\":" + price + "}]}");
+        var e = assertThrows(IllegalArgumentException.class, () -> LlmConfigSaveValidator.validate(config));
+        assertTrue(e.getMessage().contains("tasks[0].inputPricePer1M must be a number between 0 and 1000 "), e.getMessage());
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
+            LlmConfigSaveValidator.validate(config);
+            return null;
+        }), "an import of an old configuration is logged, not refused");
+    }
+
+    @Test
+    @DisplayName("every price of a task is checked, a disabled cascade's included")
+    void everyPriceField() throws Exception {
+        List<String> problems = problems("""
+                {"tasks":[{"id":"t","type":"openai","parameters":{},"outputPricePer1M":1e12,
+                  "toolPricing":{"websearch":10.5,"calculator":10},
+                  "inputGuardrails":[{"type":"classifier","parameters":{"inputPricePer1M":"1e12","outputPricePer1M":"{vars.price}"}}],
+                  "outputGuardrails":[{"type":"judge","parameters":{"outputPricePer1M":"1e308"}}],
+                  "modelCascade":{"enabled":false,"inputPricePer1M":1e12,
+                    "judgeModel":{"type":"openai","outputPricePer1M":1e12},
+                    "steps":[{"type":"openai","inputPricePer1M":1e12}]}}]}""");
+        for (String field : List.of("outputPricePer1M", "toolPricing.websearch", "inputGuardrails[0].parameters.inputPricePer1M",
+                "outputGuardrails[0].parameters.outputPricePer1M", "modelCascade.inputPricePer1M",
+                "modelCascade.judgeModel.outputPricePer1M", "modelCascade.steps[0].inputPricePer1M")) {
+            assertEquals(1, problems.stream().filter(p -> p.startsWith("tasks[0]." + field + " must be a number between 0 and ")).count(),
+                    field + " in " + problems);
+        }
+        assertEquals(7, problems.size(), problems.toString());
+    }
+
+    @Test
+    @DisplayName("the limits themselves and a price sent as text pass; a variable is not a number and is refused when it is read")
+    void pricesInRange() throws Exception {
+        assertTrue(problems("{\"tasks\":[{\"type\":\"openai\",\"parameters\":{},\"inputPricePer1M\":1000,\"outputPricePer1M\":\"12\"}]}").isEmpty());
+        assertThrows(JsonProcessingException.class,
+                () -> json("{\"tasks\":[{\"type\":\"openai\",\"inputPricePer1M\":\"${vars:price}\"}]}"));
+    }
+
+    /** Read as the REST layer reads it. */
+    private static LlmConfiguration json(String json) throws Exception {
+        return SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false).readValue(json, LlmConfiguration.class);
     }
 
     @Test

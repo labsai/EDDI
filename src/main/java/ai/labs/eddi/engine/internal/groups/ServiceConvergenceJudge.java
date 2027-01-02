@@ -175,7 +175,7 @@ public class ServiceConvergenceJudge {
         // cannot be read — admit() fails closed) or an unpriced model under strict
         // pricing refuses the call. Like a narrowed grant, a refusal fails this judge
         // (outcome=error, not converged), never the discussion.
-        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(priceOverride(service), service.llmProvider(), service.llmModel(), null,
+        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(priceOverride(service, gc), service.llmProvider(), service.llmModel(), null,
                 false, SITE) != null) {
             LOGGER.warnf("Group %s phase '%s': the service convergence judge is not run — the tenant cost budget is reached or the "
                     + "judge model is unpriced under strict pricing", LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(phaseName(phase)));
@@ -197,7 +197,7 @@ public class ServiceConvergenceJudge {
         // tenant the increase; a quota store that cannot take the charge carries it to
         // the next group system charge rather than failing the judge.
         String costKey = costKey(gc.getRound(), phaseIdx, repeat);
-        SystemSpendMeter.charge(gc, costKey, priceOverride(service),
+        SystemSpendMeter.charge(gc, costKey, priceOverride(service, gc),
                 JudgeCallPricing.usage(service.llmProvider(), service.llmModel(), result.inputTokens(), result.outputTokens()), costKey);
         // After the ledger write returned — announceCost's contract.
         MemberTurnExecutor.announceCost(gc, costKey, DISPLAY_NAME, listener);
@@ -268,8 +268,9 @@ public class ServiceConvergenceJudge {
         return params;
     }
 
-    private static PriceOverride priceOverride(ServiceJudgeConfig service) {
-        return PriceOverride.of(service.inputPricePer1M(), service.outputPricePer1M());
+    private static PriceOverride priceOverride(ServiceJudgeConfig service, GroupConversation gc) {
+        return PriceOverride.ofUnlessNegative(service.inputPricePer1M(), service.outputPricePer1M(),
+                "the convergence judge of group " + LogSanitizer.sanitize(gc.getGroupId()));
     }
 
     private void record(String mode, String outcome, long nanos) {

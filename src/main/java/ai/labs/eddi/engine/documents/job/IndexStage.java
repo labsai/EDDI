@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Admission;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
+import ai.labs.eddi.modules.llm.pricing.ReportedUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.rag.ConnectionFailure;
 import ai.labs.eddi.modules.rag.PreparedSegment;
@@ -175,7 +176,7 @@ public class IndexStage implements DocumentJobStage {
                 IngestionResult result = ingestion.appendPrepared(index.id(), config, segments, sourceKey, root, ingestionId);
                 spent = true;
                 double usd = SystemSpendMeter.charge(spendOwner, "document index " + DocumentParts.windowUnit(part.firstPage(), part.lastPage()),
-                        null, usage(config, tokens(result, estimatedTokens)), "document index");
+                        null, usage(config, tokens(result, estimatedTokens, config)), "document index");
                 progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
                         progress.costUsd() + usd);
                 if (!context.heartbeat(progress)) {
@@ -322,10 +323,10 @@ public class IndexStage implements DocumentJobStage {
     }
 
     /** What the provider reported, else the estimate: never nothing. */
-    private static long tokens(IngestionResult result, long estimated) {
+    private static long tokens(IngestionResult result, long estimated, RagConfiguration config) {
         TokenUsage usage = result != null ? result.tokenUsage() : null;
         Integer reported = usage != null ? usage.inputTokenCount() : null;
-        return reported != null && reported > 0 ? reported : estimated;
+        return ReportedUsage.embeddingTokens(reported, estimated, config.getEmbeddingProvider(), config.getName());
     }
 
     private static long characters(List<PreparedSegment> segments) {

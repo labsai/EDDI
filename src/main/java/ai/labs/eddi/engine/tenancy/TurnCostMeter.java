@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.pricing.SpendEvents;
 import ai.labs.eddi.engine.pricing.SpendSinks;
@@ -157,6 +158,13 @@ public class TurnCostMeter {
                 step.storeData(new Data<>(MemoryKeys.AUDIT_PENDING_SPEND, spendMap(0, 0, 0)));
             }
             count(result.allowed() ? "recorded" : "over_budget");
+            if (!result.allowed()) {
+                // The refusals that follow name only the tenant; this names who used it up.
+                LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was %s by agent %s (version %s), "
+                        + "conversation %s", sanitize(tenantId), DocumentSpendGate.usd(charge), sanitize(memory.getAgentId()),
+                        memory.getAgentVersion(),
+                        sanitize(memory.getConversationId()));
+            }
             spendSinks.fire(SpendEvents.forTurn(memory, tenantId, charge, carriedSpend));
             return charge;
         } catch (RuntimeException e) {

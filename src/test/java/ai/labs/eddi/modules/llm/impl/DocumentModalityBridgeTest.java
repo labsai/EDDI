@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.model.chat.request.ChatRequestParameters;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
@@ -1157,6 +1159,29 @@ class DocumentModalityBridgeTest {
         verify(chat).chat(sent.capture());
         assertEquals(SystemMessage.from("In German."), sent.getValue().messages().get(0));
         assertEquals(TextContent.from("Now."), ((UserMessage) sent.getValue().messages().get(1)).contents().get(0));
+    }
+
+    @Test
+    @DisplayName("an endpoint that reports no usage is charged the bridge's estimate, which counts the image; a reported one its usage")
+    void describedWithoutReportedUsage() throws Exception {
+        ChatModel endpoint = mock(ChatModel.class);
+        when(endpoint.defaultRequestParameters()).thenReturn(ChatRequestParameters.builder().build());
+        when(endpoint.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("A chart.")).build());
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        // As the registry builds it: the decorator estimates a missing usage from the
+        // text.
+        when(registry.getOrCreate(any(), any(), any())).thenReturn(ObservableChatModel.wrap(endpoint, "openai", null, null, null, null));
+        var bridge = onPassClock(new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> DocumentModalityBridge.describeWith(registry, model, image, mime, access),
+                (model, audio, mime, access) -> () -> null));
+
+        assertNotNull(part(bridge, memory(OWNER_CONV, OWNER_USER), FIGURES, true).describe(figure("i-1"), LOADER).text());
+        assertEquals(ESTIMATE, spent(), 1e-12);
+
+        when(endpoint.chat(any(ChatRequest.class)))
+                .thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("A chart.")).tokenUsage(new TokenUsage(900, 20)).build());
+        assertNotNull(part(bridge, memory(OWNER_CONV, OWNER_USER), FIGURES, true).describe(figure("i-2"), LOADER).text());
+        assertEquals(ESTIMATE + 920 / 1_000_000.0, spent(), 1e-12);
     }
 
     @Test

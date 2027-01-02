@@ -53,14 +53,6 @@ class ModelPriceMatcherTest {
     }
 
     @Test
-    void responseModelIsTriedBeforeRequestModel() {
-        var m = ModelPriceMatcher.compile(List.of(e("openrouter", "openrouter/auto", 15), e("openrouter", "anthropic/claude*", 3)));
-        assertEquals(3, m.match("openrouter", "anthropic/claude-sonnet-4.5", "openrouter/auto").orElseThrow().inputPricePer1M());
-        assertEquals(15, m.match("openrouter", "something/unknown", "openrouter/auto").orElseThrow().inputPricePer1M());
-        assertEquals(15, m.match("openrouter", null, "openrouter/auto").orElseThrow().inputPricePer1M());
-    }
-
-    @Test
     void providerSpecificBeatsWildcardProvider() {
         var m = ModelPriceMatcher.compile(List.of(e("*", "llama3*", 0.5), e("ollama", "*", 0)));
         assertEquals(0, inputOf(m, "ollama", "llama3.1:8b"));

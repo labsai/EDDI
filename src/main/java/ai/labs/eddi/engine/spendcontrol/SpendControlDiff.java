@@ -34,8 +34,8 @@ import java.util.Set;
  * unpriced calls — a price admits calls that are refused today — and otherwise
  * unless its lowest price of every kind is at least the highest price of every
  * existing entry of the same provider (or of provider {@code *}): a call is
- * priced by its reported name before its requested name, so a new entry can
- * take over a call whatever the two patterns look like;</li>
+ * priced by the cheaper of its reported and its requested name, so a new entry
+ * can take over a call whatever the two patterns look like;</li>
  * <li>a <b>changed</b> entry is stricter only if no price goes down, no price
  * is cleared, and the long-context threshold only moves down over a tier that
  * costs at least the base price;</li>
@@ -392,13 +392,13 @@ public final class SpendControlDiff {
     /**
      * Whether both entries could price one call — decided on the provider alone,
      * never on the model patterns. A call is priced by the name the provider
-     * reported first and the requested name second
+     * reported or the one requested, whichever is cheaper
      * ({@code ModelPriceMatcher#match(String, String, String)}), and the two names
      * can be unrelated (a dated snapshot, an Azure deployment, an OpenRouter
      * route). So a new entry that matches no name an existing entry matches can
      * still take over a call that entry prices today: the call's reported name,
-     * unpriced so far, now matches the new entry first. The same provider, or
-     * provider {@code *} on either side, is enough.
+     * unpriced so far, now matches the new entry. The same provider, or provider
+     * {@code *} on either side, is enough.
      */
     static boolean mayPriceSameCall(ModelPriceEntry a, ModelPriceEntry b) {
         String pa = lower(a.provider());

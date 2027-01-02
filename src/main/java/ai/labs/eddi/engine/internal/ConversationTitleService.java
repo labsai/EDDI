@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.TitleGeneration;
@@ -195,7 +196,8 @@ public class ConversationTitleService {
      */
     void generate(Request request) {
         TitleGeneration generation = request.generation();
-        PriceOverride prices = PriceOverride.of(generation.getInputPricePer1M(), generation.getOutputPricePer1M());
+        PriceOverride prices = PriceOverride.of(generation.getInputPricePer1M(), generation.getOutputPricePer1M(),
+                "titleGeneration of agent " + sanitize(request.agentId()));
         try {
             if (UnpricedCallPolicy.check(prices, generation.getLlmProvider(), generation.getLlmModel(), null, false, "title") != null) {
                 count("llm_refused_unpriced");
@@ -259,6 +261,10 @@ public class ConversationTitleService {
             }
             meterRegistry.counter("eddi.tenant.cost.metering", "outcome",
                     recorded == null || recorded.allowed() ? "recorded" : "over_budget").increment();
+            if (recorded != null && !recorded.allowed()) {
+                LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was %s for a title by agent %s (version %s)",
+                        sanitize(tenantId), DocumentSpendGate.usd(usd), sanitize(request.agentId()), request.agentVersion());
+            }
             if (spendSinks != null) {
                 spendSinks.fire(new SpendEvent(tenantId, request.conversationId(), request.agentId(), request.agentVersion(), request.userId(),
                         null, null, SpendEvent.Kind.CONVERSATION_TITLE, "title", usd, priced.unpricedCalls(), result.inputTokens(),

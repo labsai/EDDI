@@ -138,5 +138,11 @@ class AgentPresentationValidatorTest {
         generation.setInstructions(null);
         generation.setInputPricePer1M(-1.0);
         assertInvalid(configuration, "prices");
+        generation.setInputPricePer1M(1_000.0);
+        assertDoesNotThrow(() -> AgentPresentationValidator.validate(configuration), "the maximum itself is allowed");
+        for (double price : new double[]{1e12, 1e308, Double.POSITIVE_INFINITY}) {
+            generation.setInputPricePer1M(price);
+            assertInvalid(configuration, "titleGeneration.inputPricePer1M must be a number between 0 and 1000 ");
+        }
     }
 }

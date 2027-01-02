@@ -39,7 +39,8 @@ public final class JudgeCallPricing {
      */
     public static double cost(String provider, String model, Double inputPricePer1M, Double outputPricePer1M, int inputTokens,
                               int outputTokens) {
-        return ModelPriceResolver.price(PriceOverride.of(inputPricePer1M, outputPricePer1M), usage(provider, model, inputTokens, outputTokens))
+        return ModelPriceResolver
+                .price(PriceOverride.ofUnlessNegative(inputPricePer1M, outputPricePer1M), usage(provider, model, inputTokens, outputTokens))
                 .usd();
     }
 

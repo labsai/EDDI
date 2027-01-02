@@ -934,6 +934,11 @@ const BODY_COST = `Cost and model prices:
   prices), then the deployment's price catalog, then fallbacks (cache at the
   input price, long-context at the base price). No price anywhere is
   UNPRICED: it costs $0 and is counted. An explicit 0 is a price.
+- A configured price above the operator's maximum (docs model-pricing) is refused
+  at save. A stored one is not charged as written: a token price is ignored (next
+  in the order above), a tool price is charged at the maximum. The WARN
+  "monthly cost budget … is used up" in the server log names the agent or group
+  whose charge reached the limit.
 - Tokens: input includes cached tokens for every provider; output includes
   thinking (Gemini). \`audit:token_usage\` has cacheReadTokens and
   cacheWriteTokens.

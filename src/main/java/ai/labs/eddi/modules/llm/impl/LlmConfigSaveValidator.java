@@ -10,6 +10,7 @@ import ai.labs.eddi.modules.llm.bootstrap.LlmModule;
 import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.pricing.TaskPriceRanges;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
@@ -56,6 +57,9 @@ import java.util.Set;
  * <li>a {@code documents.bridge.images.type} the engine has no builder for:
  * every figure description fails ({@code DocumentModalityBridge.describeWith}).
  * Not templated: that type is never expanded;</li>
+ * <li>a price above the range of {@code ConfiguredPrices}
+ * ({@link TaskPriceRanges}): it would be charged to the budget the whole tenant
+ * shares, so the runtime does not use it as written;</li>
  * <li>the deploy-time hard errors of {@link CascadeConfigValidator} and
  * {@link OpenAiCompatibleConfigValidator}, which refuse the deployment.</li>
  * </ul>
@@ -145,6 +149,7 @@ public final class LlmConfigSaveValidator {
             }
             checkCascade(path, task, taskModelRuns, dropRejected, problems);
             checkImageBridge(path, task, problems);
+            problems.addAll(TaskPriceRanges.problems(task, path));
         }
         try {
             CascadeConfigValidator.validate(config);

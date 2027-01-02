@@ -109,7 +109,74 @@ summed rounds of a tool loop never move a short call into the tier.
 Every field is optional; absent means the catalog (then the fallbacks) decides. The
 long-context **threshold** is a property of the model and comes from the catalog
 entry, so `longContext.thresholdTokens` is ignored here. Prices must be finite and
-between 0 and 10 000; anything else fails the deployment.
+between 0 and 10 000; anything else fails the deployment. The maximum a save accepts is [lower by default](#the-range-of-a-configured-price).
+
+### The range of a configured price
+
+Whoever writes an agent sets prices that are charged to the budget of the whole tenant. Every
+such price is held to a range. The maximums are operator settings:
+
+| Price | Default maximum | Setting |
+|---|---|---|
+| `inputPricePer1M` / `outputPricePer1M` of an LLM task, a cascade, its steps and its judge, a guardrail, `titleGeneration`, Dream, a group's `contextWindow`, `stanceSummary`, `lessonConfig.consolidation` and SERVICE judge, `documents.bridge.images`; the `pricing` object; an ingestion source's `costPerMillionTokens` | 1 000 USD per 1M tokens | `eddi.llm.pricing.max-configured-price-per-1m`, up to 10 000 |
+| `toolPricing` (per call), `documents.bridge.audio.pricePerMinute`, an ingestion source's `mediaCostPerItemUsd` | 10 USD | `eddi.llm.pricing.max-configured-price-per-unit`, up to 100 |
+
+Raise a maximum if a model or tool really costs more. The price catalog is for administrators and keeps its own
+limit of 10 000, so a model above the maximum can also be priced there.
+
+- **A save above the maximum is refused** with a `400` that names the field and the range, for
+  administrators too. `NaN` and a number too large to represent (`1e400`) are refused as well. A price
+  sent as text (`"12"`) is read as a number. A `${vars:…}` or template expression is not a price and is
+  refused, except in a guardrail's parameters, which are text: there it counts as no price.
+  Import, sync and copy keep the value and log a warning, with one exception: importing a knowledge base with a
+  dollar budget (`maxCostPerRunUsd`, `maxCostPerDayUsd`) fails when its source's price is above the maximum and the
+  catalog has no price for the embedding model, because nothing then enforces the budget.
+- **A stored price above the maximum is not charged as written.** The agent still deploys. For an
+  LLM task the deployment's warnings name the field; for the other documents the log names the document.
+  - A token or per-minute price counts as *not set*: the catalog prices the call, otherwise it is unpriced and
+    [`unpricedPolicy`](#strict-mode) decides. Under the default `ALLOW` such a call **costs $0 and counts against no
+    budget**. When only one of `inputPricePer1M` and `outputPricePer1M` is unusable, a negative one in a guardrail
+    included, both count as not set.
+    The catalog has no prices for audio transcription: one whose `pricePerMinute` is above the maximum stays unpriced until
+    that price is corrected or the maximum raised. In Dream and a group's settings a negative price means "not set" and leaves the
+    other one in use.
+  - A tool price or media item price is charged at the maximum, because it has no catalog to fall back to. That holds
+    for the default of a media item as well, if the maximum is below it.
+  - An ingestion source with a budget per run or day (`maxCostPerRunUsd`, `maxCostPerDayUsd`) and no catalog price stops
+    running, and its run says which price to correct. With `maxCostPerMonthUsd` alone it goes on with a warning in the log, and
+    the monthly budget then does not count its embeddings.
+- **A high price inside the range is charged.** The range catches typing errors and invented numbers. It does not
+  keep one agent from using up the tenant's budget: at 1 000 USD per 1M tokens, a turn of 100 000 tokens costs 100 USD.
+  The agent's own `maxCostPerConversationUsd` does not prevent that, since the same author sets it. EDDI has no budget per
+  agent that an operator sets. The tenant's budget is the limit, and the log
+  [names the charge that reached it](tenant-quotas.md#finding-what-used-up-the-budget).
+  [Cost reservation](tenant-quotas.md#hard-ceiling-cost-reservation-opt-in) largely keeps the total from going past the budget: what it
+  holds for a call is an estimate, false usage within the caps below can exceed it, and a call that fits into what is left is allowed.
+
+### Reported token counts are checked
+
+A provider reports how many tokens a call used, and an agent's author can choose the endpoint (`baseUrl`) that reports it.
+A count is therefore charged only up to what the call can plausibly have used:
+
+| Count | Most that is charged |
+|---|---|
+| Input, text-only request | 2 × the UTF-8 bytes EDDI sent (messages, tool definitions, response schema) + 10 000 |
+| Output, when the call sets an output limit | 2 × that limit + 10 000 |
+| Any call; the only cap with images, audio or files, or without an output limit | `eddi.llm.pricing.max-input-tokens-per-call` (2 000 000) and `eddi.llm.pricing.max-output-tokens-per-call` (200 000) |
+| Embedding tokens | 2 × the characters embedded + 10 000 |
+
+Cached, reasoning and long-context tokens are parts of the input or output and are held to the same cap. A call above its
+cap succeeds and is **charged at the cap**. A WARN names the agent, the conversation and both numbers, and
+`eddi.llm.usage.capped` counts it.
+
+The cap can be wrong: a provider may add a long hidden prompt or run its own tools, and some do not count reasoning
+against the output limit. Real spend above the cap is then undercounted. Watch the metric, and compare with the provider's
+bill if it rises. The two settings move only the absolute caps.
+
+A provider that reports **no usage** is charged for an estimate of one token per three UTF-8 bytes of text: somewhat high
+for English, about one token per character for Chinese, Japanese and Korean. `eddi.llm.usage.estimated` counts it.
+Images, audio and files are not part of the estimate. A figure description by the
+[document bridge](document-handover.md) is charged for the bridge's own estimate instead, which counts the image.
 
 ### What gets priced where
 
@@ -185,9 +252,13 @@ The prices above illustrate the shape; take real prices from the provider.
    `gpt-4o-mini*` beats `gpt-4o*`;
 3. the same over entries for provider `*`.
 
-The name the provider **reported** is tried first (OpenAI's dated snapshots, the
-model behind an Azure deployment, the model OpenRouter routed to), then the name
-that was requested. So an exact `gpt-4o` entry also prices a response from
+Both the name the provider **reported** (OpenAI's dated snapshots, the model behind an
+Azure deployment, the model OpenRouter routed to) and the name that was requested are
+looked up. When only one has an entry, that one prices the call. When both have one, the
+entry that makes the call cheaper does: without prices of the configuration's own, the requested
+model's entry is then the most a call can cost, so an endpoint cannot name a more expensive model than the one configured, and a
+router's cap price still gives way to the price of the model it chose. If a more expensive model
+really answered, the call is undercounted; `eddi.llm.usage.capped` with `kind="model"` counts these calls. So an exact `gpt-4o` entry also prices a response from
 `gpt-4o-2024-08-06` requested as `gpt-4o`.
 
 ### Reference prices

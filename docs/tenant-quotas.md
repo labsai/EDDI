@@ -104,6 +104,25 @@ Group transcript window summaries, stance summaries and the
 spent the summaries are skipped (plain truncation, an extracted stance) and the judge is not run — that
 check counts as "not converged" and the discussion goes on.
 
+Prices in a configuration are [held to a range](model-pricing.md#the-range-of-a-configured-price), and token counts to
+[what a call can have used](model-pricing.md#reported-token-counts-are-checked). Neither keeps one agent from
+spending the whole budget: a high price inside the range is charged, and there is no budget per agent that an
+operator sets. The tenant's budget is the limit.
+
+### Finding what used up the budget
+
+The budget is one counter for the tenant, so one agent can stop all the others. `GET …/usage` shows the
+total, not who spent it. To find the cause:
+
+- The server log has a WARN when a charge uses the budget up: `The monthly cost budget of tenant '…' is
+  used up: the last charge was $… by agent … (version …), conversation …`. A conversation title, a group's own
+  calls and document work are named too; Dream, lesson consolidation and ingestion charges are not.
+- That charge need not be the largest one. [Agent Health](agent-health.md) shows each agent's cost over time, and
+  the [audit ledger](audit-ledger.md) the cost of every task.
+
+Correct the price or undeploy the agent first, then reset the usage or raise the limit; otherwise the next
+message spends the budget again.
+
 ### Charges the store could not take
 
 A system charge (the calls above, and [document work](langchain.md)) that the tenant counter cannot

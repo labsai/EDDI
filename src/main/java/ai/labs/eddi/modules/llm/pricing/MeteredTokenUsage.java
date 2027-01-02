@@ -63,10 +63,18 @@ public class MeteredTokenUsage extends TokenUsage {
     private final int calls;
     private final int uncataloguedCalls;
     private final double catalogUsd;
+    private final boolean estimated;
 
     public MeteredTokenUsage(Integer inputTokens, Integer outputTokens, Integer totalTokens, int cacheReadTokens, int cacheWriteTokens,
             int reasoningTokens, int lcInputTokens, int lcCacheReadTokens, int lcCacheWriteTokens, int lcOutputTokens, String pricingModel,
             int calls, int uncataloguedCalls, double catalogUsd) {
+        this(inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, lcInputTokens, lcCacheReadTokens,
+                lcCacheWriteTokens, lcOutputTokens, pricingModel, calls, uncataloguedCalls, catalogUsd, false);
+    }
+
+    private MeteredTokenUsage(Integer inputTokens, Integer outputTokens, Integer totalTokens, int cacheReadTokens, int cacheWriteTokens,
+            int reasoningTokens, int lcInputTokens, int lcCacheReadTokens, int lcCacheWriteTokens, int lcOutputTokens, String pricingModel,
+            int calls, int uncataloguedCalls, double catalogUsd, boolean estimated) {
         super(inputTokens, outputTokens, totalTokens);
         this.cacheReadTokens = cacheReadTokens;
         this.cacheWriteTokens = cacheWriteTokens;
@@ -79,6 +87,7 @@ public class MeteredTokenUsage extends TokenUsage {
         this.calls = calls;
         this.uncataloguedCalls = uncataloguedCalls;
         this.catalogUsd = Double.isFinite(catalogUsd) && catalogUsd > 0 ? catalogUsd : 0.0;
+        this.estimated = estimated;
     }
 
     public int cacheReadTokens() {
@@ -130,6 +139,22 @@ public class MeteredTokenUsage extends TokenUsage {
     }
 
     /**
+     * Whether the provider reported no usage and these counts are
+     * {@link ReportedUsage}'s estimate from the text. An image, audio or a file
+     * counts as nothing in it, so a caller that knows what it sent should prefer
+     * its own. Not kept in a sum or in the map.
+     */
+    public boolean isEstimated() {
+        return estimated;
+    }
+
+    /** These counts, marked as an estimate. */
+    MeteredTokenUsage asEstimate() {
+        return new MeteredTokenUsage(inputTokenCount(), outputTokenCount(), totalTokenCount(), cacheReadTokens, cacheWriteTokens, reasoningTokens,
+                lcInputTokens, lcCacheReadTokens, lcCacheWriteTokens, lcOutputTokens, pricingModel, calls, uncataloguedCalls, catalogUsd, true);
+    }
+
+    /**
      * Sums two usages field by field. Either side may be null or a plain
      * {@link TokenUsage} (which contributes its base counts and one uncatalogued
      * call of unknown model); the result is metered whenever either side is.
@@ -149,10 +174,11 @@ public class MeteredTokenUsage extends TokenUsage {
         MeteredTokenUsage y = metered(b);
         String model = Objects.equals(x.pricingModel, y.pricingModel) ? x.pricingModel : MIXED;
         return new MeteredTokenUsage(add(x.inputTokenCount(), y.inputTokenCount()), add(x.outputTokenCount(), y.outputTokenCount()),
-                add(x.totalTokenCount(), y.totalTokenCount()), x.cacheReadTokens + y.cacheReadTokens, x.cacheWriteTokens + y.cacheWriteTokens,
-                x.reasoningTokens + y.reasoningTokens, x.lcInputTokens + y.lcInputTokens, x.lcCacheReadTokens + y.lcCacheReadTokens,
-                x.lcCacheWriteTokens + y.lcCacheWriteTokens, x.lcOutputTokens + y.lcOutputTokens, model, x.calls + y.calls,
-                x.uncataloguedCalls + y.uncataloguedCalls, x.catalogUsd + y.catalogUsd);
+                add(x.totalTokenCount(), y.totalTokenCount()), plus(x.cacheReadTokens, y.cacheReadTokens),
+                plus(x.cacheWriteTokens, y.cacheWriteTokens), plus(x.reasoningTokens, y.reasoningTokens), plus(x.lcInputTokens, y.lcInputTokens),
+                plus(x.lcCacheReadTokens, y.lcCacheReadTokens), plus(x.lcCacheWriteTokens, y.lcCacheWriteTokens),
+                plus(x.lcOutputTokens, y.lcOutputTokens), model, plus(x.calls, y.calls), plus(x.uncataloguedCalls, y.uncataloguedCalls),
+                x.catalogUsd + y.catalogUsd);
     }
 
     @Override
@@ -193,7 +219,20 @@ public class MeteredTokenUsage extends TokenUsage {
         if (a == null && b == null) {
             return null;
         }
-        return (a != null ? a : 0) + (b != null ? b : 0);
+        return plus(a != null ? a : 0, b != null ? b : 0);
+    }
+
+    /**
+     * Saturating: a sum past {@code int} used to wrap to a negative count, which
+     * was charged as nothing.
+     */
+    public static int plus(int a, int b) {
+        return saturated((long) a + b);
+    }
+
+    /** {@code value} as an {@code int}, held to its range. */
+    static int saturated(long value) {
+        return (int) Math.clamp(value, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
     @Override

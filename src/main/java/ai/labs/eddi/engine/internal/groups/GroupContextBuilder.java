@@ -697,7 +697,8 @@ public class GroupContextBuilder {
                 ? "## Summary of entries 1-" + alreadyCovered + ":\n" + PeerContentGuard.fenced(previousSummary) + "\n\n## New entries:\n" + newSlice
                 : newSlice;
 
-        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(window.inputPricePer1M(), window.outputPricePer1M()),
+        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.ofUnlessNegative(window.inputPricePer1M(), window.outputPricePer1M(),
+                "contextWindow of group " + LogSanitizer.sanitize(gc.getGroupId())),
                 window.llmProvider(), window.llmModel(), null, false, "group_window") != null) {
             LOGGER.warnf(
                     "Group %s: tenant cost budget reached or summary model unpriced under strict pricing — plain truncation instead of a window summary",
@@ -725,7 +726,7 @@ public class GroupContextBuilder {
             String costKey = "system:summarizer:" + (anonymous ? "anon" : "full") + ":" + coverThrough;
             // priced through the one resolver, recorded in the ledger AND charged to the
             // tenant
-            double cost = SystemSpendMeter.charge(gc, costKey, PriceOverride.of(window.inputPricePer1M(), window.outputPricePer1M()),
+            double cost = SystemSpendMeter.charge(gc, costKey, PriceOverride.ofUnlessNegative(window.inputPricePer1M(), window.outputPricePer1M()),
                     result.tokenUsage(), costKey);
             // recordSystemCost drops a non-positive or non-finite cost, so an
             // unpriced window bills nothing — report no key rather than inviting

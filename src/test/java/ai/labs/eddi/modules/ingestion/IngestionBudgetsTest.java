@@ -73,6 +73,9 @@ class IngestionBudgetsTest {
                     source(7.0, null, null)));
             assertEquals(0.2, IngestionBudgets.pricePerMillionTokens(knowledgeBase("gemini", null),
                     source(null, null, null)), "the factory's default model, priced by the catalog");
+            assertEquals(0.2, IngestionBudgets.pricePerMillionTokens(knowledgeBase("gemini", null),
+                    source(1e12, null, null)), "a stored price above the range is not set");
+            assertNull(IngestionBudgets.pricePerMillionTokens(knowledgeBase("ollama", "no-such-model"), source(1e12, null, null)));
             assertNull(IngestionBudgets.pricePerMillionTokens(knowledgeBase("ollama", "no-such-model"),
                     source(null, null, null)),
                     "a model the catalog does not price is unpriced, not priced at a neighbour's rate");
@@ -114,6 +117,11 @@ class IngestionBudgetsTest {
 
         kb.setSources(new ArrayList<>(List.of(source(1.0, null, 5.0))));
         assertNull(IngestionBudgets.findUnpricedBudget(kb), "an explicit price prices it");
+
+        kb.setSources(new ArrayList<>(List.of(source(20_000.0, null, 5.0))));
+        String tooHigh = IngestionBudgets.findUnpricedBudget(kb);
+        assertTrue(tooHigh.contains("its own price is not used")
+                && tooHigh.contains("settings.costPerMillionTokens must be a number between 0 and 1000"), tooHigh);
     }
 
     @Test

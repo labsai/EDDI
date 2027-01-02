@@ -1,0 +1,3 @@
+Knows that a configured price above the operator's maximum is refused at save and
+not charged as written when stored, and which log line names the agent or group
+that used up the monthly cost budget.

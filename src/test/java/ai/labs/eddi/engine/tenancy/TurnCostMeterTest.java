@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -53,6 +54,21 @@ class TurnCostMeterTest {
         verify(quotaService).recordCost(TENANT, 0.25);
         assertEquals(0.25, (Double) memory.getCurrentStep().getData(MemoryKeys.AUDIT_METERED_COST).getResult(), 1e-12);
         assertEquals(1.0, meterRegistry.counter(TurnCostMeter.METRIC, "outcome", "recorded").count());
+    }
+
+    @Test
+    @DisplayName("the charge that uses up the budget is logged with its agent and amount")
+    void exhaustingChargeNamesTheAgent() {
+        when(quotaService.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.denied("Monthly cost budget exceeded"));
+        IConversationMemory memory = new ConversationMemory(CONVERSATION_ID, "costly-agent", 3, "user");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 12.5));
+
+        var logged = LogCaptureSupport.captureRecordsOf(TurnCostMeter.class, () -> assertEquals(12.5, meter.meterSettledStep(memory), 1e-12));
+
+        assertTrue(
+                logged.stream()
+                        .anyMatch(line -> line.message().contains("$12.50 by agent costly-agent (version 3), conversation " + CONVERSATION_ID)),
+                logged.toString());
     }
 
     @Test

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.pricing;
 
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGdprParticipant;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
@@ -171,6 +172,18 @@ class SpendOutboxTest {
     @AfterEach
     void tearDown() {
         SystemSpendMeter.install(null);
+    }
+
+    @Test
+    void theChargeThatUsesUpTheBudgetIsLoggedWithWhatIncurredIt() {
+        var logged = LogCaptureSupport.captureRecordsOf(SpendOutbox.class,
+                () -> SystemSpendMeter.charge(OWNER, "k", PriceOverride.of(200.0, null), Map.of("inputTokens", 1_000_000, "outputTokens", 0),
+                        "summary:leaf"));
+
+        assertTrue(
+                logged.stream()
+                        .anyMatch(line -> line.message().contains("tenant 'acme' is used up: the last charge was $200.00 for DOCUMENT summary:leaf")),
+                logged.toString());
     }
 
     private static void chargeOneDollar() {

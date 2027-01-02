@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.model;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -11,10 +12,12 @@ import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
 import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.summary.SummaryModel;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -236,6 +239,17 @@ public final class DocumentsConfigValidator {
         }
         checkBridgeModel(bridge.getImages(), fieldPath + ".bridge.images");
         checkBridgeModel(bridge.getAudio(), fieldPath + ".bridge.audio");
+        List<String> priceProblems = new ArrayList<>();
+        if (bridge.getImages() != null) {
+            ConfiguredPrices.checkTokenPrice(bridge.getImages().getInputPricePer1M(), fieldPath + ".bridge.images.inputPricePer1M",
+                    priceProblems);
+            ConfiguredPrices.checkTokenPrice(bridge.getImages().getOutputPricePer1M(), fieldPath + ".bridge.images.outputPricePer1M",
+                    priceProblems);
+        }
+        if (bridge.getAudio() != null) {
+            ConfiguredPrices.checkUnitPrice(bridge.getAudio().getPricePerMinute(), fieldPath + ".bridge.audio.pricePerMinute", priceProblems);
+        }
+        PriceSaveCheck.refuseOrWarn(priceProblems);
     }
 
     private static void checkBridgeModel(DocumentsConfig.Bridge.Model model, String field) {

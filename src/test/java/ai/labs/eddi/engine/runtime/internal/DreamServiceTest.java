@@ -2030,6 +2030,30 @@ class DreamServiceTest {
         assertEquals(3.0, DreamService.pricedCost(usage, 0, 3.0, null), 1e-12);
         assertEquals(5.0, DreamService.pricedCost(usage, 0, null, 5.0), 1e-12);
         assertEquals(0.0, DreamService.pricedCost(usage, 0, -1.0, -1.0));
+        assertEquals(5.0, DreamService.pricedCost(usage, 0, -1.0, 5.0), 1e-12, "a negative price is not set; the other one stays");
+        assertEquals(0.0, DreamService.pricedCost(usage, 0, 1e12, 5.0), "one that is too high voids both");
+    }
+
+    @Test
+    void runCost_isNeverLessThanWhatIsBilled() {
+        var catalog = PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "dear", 100.0, 100.0))),
+                UnpricedPolicy.ALLOW);
+        ModelPriceCatalogs.publish(catalog);
+        try {
+            var raw = new TokenUsage(1_000, 1_000);
+            var usage = ToolContextBudget.tokenUsageMap(UsageNormalizer.normalize(raw, "openai", null, "dear", catalog, true));
+            var result = new SummarizationService.SummarizationResult("x", 1_000, 1_000, usage);
+            // A stored price that is too high is not used: the catalog bills the call, and
+            // the run's ceiling has to count the same.
+            assertEquals(0.2, DreamService.pricedCost(result, 0, 2_000.0, 0.0), 1e-9);
+            assertEquals(0.2, DreamService.runCost(result, 0, 2_000.0, 0.0), 1e-9);
+            // Nothing billed: the upper bound counts, as before.
+            var unpriced = new SummarizationService.SummarizationResult("x", 1_000, 1_000);
+            assertEquals(DreamService.estimateCost(unpriced, 0, null, null), DreamService.runCost(unpriced, 0, null, null), 1e-12);
+        } finally {
+            ModelPriceCatalogs.publish(null);
+        }
     }
 
     @Test

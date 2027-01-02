@@ -44,9 +44,9 @@ The classification errs towards "loosening": a change it cannot prove stricter g
 | `asOf`, `source`, `note` | always (they change no price) | — |
 
 The comparison is by provider, not by model pattern, because a call is priced by the model name the provider
-reported first and the requested name second, and the two can be unrelated (a dated snapshot, the model behind an
+reported or by the requested name, whichever entry is cheaper, and the two can be unrelated (a dated snapshot, the model behind an
 Azure deployment, an OpenRouter route). A new `gpt-4o-2024*` entry overlaps no name the `gpt-4o` entry matches, yet
-it takes over every call that requested `gpt-4o` and got a dated snapshot back — so a cheaper one is loosening.
+a cheaper one takes over every call that requested `gpt-4o` and got a dated snapshot back — so it is loosening.
 Provider `*` counts as every provider.
 
 Prices are compared as metering charges them, unset ones included: an unset cache price is the input price, and an

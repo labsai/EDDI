@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.rag.rest;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -1733,6 +1734,14 @@ public class RestRagStore implements IRestRagStore {
         // document must not be refused just because the rules tightened after it was
         // stored.
         normalizeLegacyChunkStrategy(config);
+        // Kept for the same reason, and said: it is not charged as written.
+        if (config.getSources() != null) {
+            for (IngestionSource source : config.getSources()) {
+                if (source != null) {
+                    PriceSaveCheck.warn(source.settings().priceProblems(source.getName()));
+                }
+            }
+        }
         // A copy must not inherit its original's ingestion identity. When a copy could
         // share the original's store (6.5.0 keyed stores by the NAME a duplicate
         // inherits; an explicit table is copied too), a copied source with the same id

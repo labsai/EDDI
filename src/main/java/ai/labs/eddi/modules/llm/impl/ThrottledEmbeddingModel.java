@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.configs.shared.FailureClass;
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -334,7 +335,7 @@ public final class ThrottledEmbeddingModel implements EmbeddingModel {
             Response<List<Embedding>> response = call(() -> delegate.embedAll(batch), limit);
             embeddings.addAll(response.content());
             if (response.tokenUsage() != null) {
-                usage = usage == null ? response.tokenUsage() : usage.add(response.tokenUsage());
+                usage = MeteredTokenUsage.sum(usage, response.tokenUsage());
             }
         }
         return Response.from(embeddings, usage);

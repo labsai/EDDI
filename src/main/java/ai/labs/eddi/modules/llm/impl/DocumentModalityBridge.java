@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import dev.langchain4j.model.output.TokenUsage;
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.attachments.Derivation;
@@ -1415,7 +1416,11 @@ public class DocumentModalityBridge {
         return () -> {
             ChatResponse response = chat.chat(request);
             String text = response.aiMessage() != null ? response.aiMessage().text() : null;
-            return new ModelAnswer(text, response.tokenUsage() != null ? ToolContextBudget.tokenUsageMap(response.tokenUsage()) : null);
+            TokenUsage usage = response.tokenUsage();
+            // An estimate made from the text leaves the image out; without a usage the
+            // charge is this class's own, which counts it.
+            boolean reported = usage != null && !(usage instanceof MeteredTokenUsage metered && metered.isEstimated());
+            return new ModelAnswer(text, reported ? ToolContextBudget.tokenUsageMap(usage) : null);
         };
     }
 

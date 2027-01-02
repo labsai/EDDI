@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import org.jboss.logging.MDC;
+import dev.langchain4j.model.output.TokenUsage;
+import ai.labs.eddi.modules.llm.pricing.ReportedUsage;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
@@ -32,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -100,9 +105,49 @@ class ObservableChatModelMeteringTest {
     }
 
     @Test
-    void aResponseWithoutUsageIsReturnedUnchanged() {
+    void aResponseWithoutUsageIsEstimatedAndAMeteredOneIsLeftAlone() {
         var raw = ChatResponse.builder().aiMessage(AiMessage.from("ok")).build();
-        assertSame(raw, UsageMetering.meter(raw, "openai", REQUEST));
+        ChatResponse metered = UsageMetering.meter(raw, "openai", REQUEST);
+        assertEquals(1, metered.tokenUsage().outputTokenCount());
+        assertSame(metered, UsageMetering.meter(metered, "openai", REQUEST));
+    }
+
+    @Test
+    void aStreamedCountIsCappedAndLoggedWithTheAgentOfTheCallingThread() throws Exception {
+        var raw = ChatResponse.builder().aiMessage(AiMessage.from("ok")).tokenUsage(new TokenUsage(2_000_000_000, 2_000_000_000)).build();
+        StreamingChatModel delegate = mock(StreamingChatModel.class);
+        when(delegate.defaultRequestParameters()).thenReturn(ChatRequestParameters.builder().build());
+        when(delegate.listeners()).thenReturn(List.of());
+        doAnswer(inv -> {
+            // The answer completes on the HTTP client's thread, which has no MDC.
+            Thread client = new Thread(() -> inv.<StreamingChatResponseHandler>getArgument(1).onCompleteResponse(raw));
+            client.start();
+            client.join();
+            return null;
+        }).when(delegate).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        AtomicReference<ChatResponse> completed = new AtomicReference<>();
+
+        var logged = LogCaptureSupport.captureRecordsOf(ReportedUsage.class, () -> {
+            MDC.put("agentId", "agent-mdc");
+            try {
+                ObservableStreamingChatModel.wrap(delegate, "openai", null, null, null).chat(REQUEST, new StreamingChatResponseHandler() {
+                    @Override
+                    public void onCompleteResponse(ChatResponse completeResponse) {
+                        completed.set(completeResponse);
+                    }
+
+                    @Override
+                    public void onError(Throwable error) {
+                    }
+                });
+            } finally {
+                MDC.remove("agentId");
+            }
+        });
+
+        assertTrue(completed.get().tokenUsage().inputTokenCount() < 11_000, completed.get().tokenUsage().toString());
+        assertEquals(200_000, completed.get().tokenUsage().outputTokenCount());
+        assertTrue(logged.stream().anyMatch(line -> line.message().contains("agent-mdc")), logged.toString());
     }
 
     @Test

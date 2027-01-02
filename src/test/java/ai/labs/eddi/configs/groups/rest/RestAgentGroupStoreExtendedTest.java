@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -383,6 +385,21 @@ class RestAgentGroupStoreExtendedTest {
                     .thenThrow(new IResourceStore.ResourceNotFoundException("not found"));
 
             restStore.duplicateGroup("group1", 1);
+        }
+
+        @Test
+        @DisplayName("a copy is the write of an existing group: a price stored before its range is logged, not refused")
+        void duplicateIsALenientWrite() throws Exception {
+            when(groupStore.read("group1", 1)).thenReturn(new AgentGroupConfiguration());
+            IResourceId newResId = createResourceId("new123456789012345678", 1);
+            var lenient = new AtomicBoolean();
+            when(groupStore.create(any())).thenAnswer(i -> {
+                lenient.set(LenientConfigWrite.isActive());
+                return newResId;
+            });
+
+            restStore.duplicateGroup("group1", 1);
+            assertTrue(lenient.get());
         }
 
         @Test

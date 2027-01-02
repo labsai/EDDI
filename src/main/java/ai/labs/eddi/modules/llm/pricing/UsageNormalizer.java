@@ -85,11 +85,22 @@ public final class UsageNormalizer {
      */
     public static TokenUsage normalize(TokenUsage raw, String eddiType, String responseModel, String requestModel, PriceCatalogSnapshot catalog,
                                        boolean normalize) {
+        return normalize(raw, eddiType, responseModel, requestModel, catalog, normalize, null);
+    }
+
+    /**
+     * As above, charging at most {@code caps} (null: whatever was reported). The
+     * cached, reasoning and long-context counts are parts of the input or output
+     * and are held to it.
+     */
+    static TokenUsage normalize(TokenUsage raw, String eddiType, String responseModel, String requestModel, PriceCatalogSnapshot catalog,
+                                boolean normalize, ReportedUsage.Caps caps) {
         if (raw == null || raw instanceof MeteredTokenUsage) {
             return raw;
         }
-        int in = nz(raw.inputTokenCount());
-        int out = nz(raw.outputTokenCount());
+        // long: the sums below can pass int, and a wrapped count is charged as nothing.
+        long reportedIn = nz(raw.inputTokenCount());
+        long reportedOut = nz(raw.outputTokenCount());
         int cacheRead = 0;
         int cacheWrite = 0;
         int reasoning = 0;
@@ -98,11 +109,11 @@ public final class UsageNormalizer {
             if (raw instanceof AnthropicTokenUsage a) {
                 cacheRead = nz(a.cacheReadInputTokens());
                 cacheWrite = nz(a.cacheCreationInputTokens());
-                in += cacheRead + cacheWrite;
+                reportedIn += (long) cacheRead + cacheWrite;
             } else if (raw instanceof BedrockTokenUsage b) {
                 cacheRead = nz(b.cacheReadInputTokens());
                 cacheWrite = nz(b.cacheWriteInputTokens());
-                in += cacheRead + cacheWrite;
+                reportedIn += (long) cacheRead + cacheWrite;
             } else if (raw instanceof OpenAiTokenUsage o) {
                 if (o.inputTokensDetails() != null) {
                     cacheRead = nz(o.inputTokensDetails().cachedTokens());
@@ -114,18 +125,22 @@ public final class UsageNormalizer {
             } else if (raw instanceof GoogleAiGeminiTokenUsage g) {
                 cacheRead = nz(g.cachedContentTokenCount());
                 reasoning = nz(g.thoughtsTokenCount());
-                out += reasoning;
+                reportedOut += reasoning;
             } else if (GEMINI_VERTEX.equalsIgnoreCase(eddiType) && raw.totalTokenCount() != null) {
-                reasoning = Math.max(0, raw.totalTokenCount() - in - out);
-                out += reasoning;
+                reasoning = (int) Math.max(0, raw.totalTokenCount() - reportedIn - reportedOut);
+                reportedOut += reasoning;
             }
-            // the cached subsets can never exceed the prompt they are part of
-            cacheRead = Math.min(cacheRead, in);
-            cacheWrite = Math.min(cacheWrite, in - cacheRead);
         }
+        int in = MeteredTokenUsage.saturated(caps == null ? reportedIn : caps.input(reportedIn, eddiType));
+        int out = MeteredTokenUsage.saturated(caps == null ? reportedOut : caps.output(reportedOut, eddiType));
+        boolean capped = in < reportedIn || out < reportedOut;
+        // the cached subsets can never exceed the prompt they are part of
+        cacheRead = Math.min(cacheRead, in);
+        cacheWrite = Math.min(cacheWrite, in - cacheRead);
+        reasoning = Math.min(reasoning, out);
         Integer total = raw.totalTokenCount() == null && raw.inputTokenCount() == null && raw.outputTokenCount() == null
                 ? null
-                : Math.max(nz(raw.totalTokenCount()), in + out);
+                : Integer.valueOf(Math.max(capped ? 0 : nz(raw.totalTokenCount()), MeteredTokenUsage.plus(in, out)));
 
         PriceCatalogSnapshot snapshot = catalog != null ? catalog : PriceCatalogSnapshot.EMPTY;
         String matchedName = null;
@@ -134,26 +149,35 @@ public final class UsageNormalizer {
         if (byResponse.isPresent()) {
             entry = byResponse.get();
             matchedName = responseModel;
-        } else {
-            Optional<ModelPriceEntry> byRequest = snapshot.match(eddiType, requestModel);
-            if (byRequest.isPresent()) {
-                entry = byRequest.get();
-                matchedName = requestModel;
+        }
+        // The configured model's entry is the most a call is priced at: the endpoint
+        // names the model that answered, and could name the most expensive one. The
+        // answered name still counts when it is no dearer, which is what it is there
+        // for:
+        // a dated snapshot, or a router whose own entry is a cap price.
+        Optional<ModelPriceEntry> byRequest = snapshot.match(eddiType, requestModel);
+        if (byRequest.isPresent()
+                && (entry == null
+                        || catalogCost(byRequest.get(), in, cacheRead, cacheWrite, out) < catalogCost(entry, in, cacheRead, cacheWrite, out))) {
+            if (entry != null) {
+                ReportedUsage.countDearerModel(eddiType);
             }
+            entry = byRequest.get();
+            matchedName = requestModel;
         }
         String name = matchedName != null ? matchedName : responseModel != null && !responseModel.isBlank() ? responseModel : requestModel;
         String pricingModel = name == null || name.isBlank() ? null : (eddiType == null ? "" : eddiType) + "/" + name;
 
         boolean longContext = isLongContext(entry, in);
-        double catalogUsd = 0.0;
-        if (entry != null) {
-            BucketPrices base = BucketPrices.of(entry);
-            BucketPrices prices = longContext ? base.tier(entry.longContext()) : base;
-            catalogUsd = prices.cost(in, cacheRead, cacheWrite, out);
-        }
+        double catalogUsd = entry == null ? 0.0 : catalogCost(entry, in, cacheRead, cacheWrite, out);
         return new MeteredTokenUsage(raw.inputTokenCount() == null && in == 0 ? null : in, raw.outputTokenCount() == null && out == 0 ? null : out,
                 total, cacheRead, cacheWrite, reasoning, longContext ? in : 0, longContext ? cacheRead : 0, longContext ? cacheWrite : 0,
                 longContext ? out : 0, pricingModel, 1, entry == null ? 1 : 0, catalogUsd);
+    }
+
+    private static double catalogCost(ModelPriceEntry entry, int in, int cacheRead, int cacheWrite, int out) {
+        BucketPrices base = BucketPrices.of(entry);
+        return (isLongContext(entry, in) ? base.tier(entry.longContext()) : base).cost(in, cacheRead, cacheWrite, out);
     }
 
     /**

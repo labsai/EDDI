@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailContext;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailPhase;
@@ -14,6 +16,7 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.impl.ChatModelRegistry;
 import ai.labs.eddi.modules.llm.impl.LlmTask;
 import ai.labs.eddi.modules.llm.impl.TokenPricing;
+import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
@@ -208,7 +211,8 @@ final class GuardrailModelClient {
             providerTag = provider.trim();
             // strict pricing mode: an unpriced guardrail call is "could not decide", so
             // failMode applies
-            if (UnpricedCallPolicy.check(PriceOverride.of(price(context, PARAM_INPUT_PRICE), price(context, PARAM_OUTPUT_PRICE)), providerTag,
+            if (UnpricedCallPolicy.check(PriceOverride.of(price(context, PARAM_INPUT_PRICE), price(context, PARAM_OUTPUT_PRICE),
+                    "a guardrail of task '" + LogSanitizer.sanitize(context.taskId()) + "'"), providerTag,
                     LlmTask.resolveModelName(modelParameters, providerTag), null, context.spend().ceilingApplies(), "guardrail") != null) {
                 outcome = UnpricedCallPolicy.REASON;
                 throw new GuardrailUndecidedException(UnpricedCallPolicy.REASON, 0.0);
@@ -449,10 +453,13 @@ final class GuardrailModelClient {
      */
     static double expectedCost(List<ChatMessage> messages, GuardrailContext context, String provider, String modelName) {
         Double inputPrice = price(context, PARAM_INPUT_PRICE);
-        if (inputPrice == null && provider != null && modelName != null) {
-            inputPrice = ModelPriceResolver.resolve(provider, modelName).map(e -> e.inputPricePer1M()).orElse(null);
+        if (ConfiguredPrices.isOutOfRange(inputPrice)) {
+            inputPrice = null;
         }
-        if (inputPrice == null || messages == null) {
+        Double catalogPrice = inputPrice == null && provider != null && modelName != null
+                ? ModelPriceResolver.resolve(provider, modelName).map(e -> e.inputPricePer1M()).orElse(null)
+                : null;
+        if (inputPrice == null && catalogPrice == null || messages == null) {
             return 0.0;
         }
         long chars = 0;
@@ -466,6 +473,12 @@ final class GuardrailModelClient {
         Map<String, Object> tokenUsage = new HashMap<>();
         tokenUsage.put("inputTokens", chars / 4);
         tokenUsage.put("outputTokens", 0);
+        // The catalog's price through its entry, not as a configured one: it may be
+        // above
+        // what a configuration can set.
+        if (catalogPrice != null) {
+            tokenUsage.put(MeteredTokenUsage.PRICING_MODEL, provider + "/" + modelName);
+        }
         double cost = TokenPricing.cost(inputPrice, null, tokenUsage);
         return Double.isFinite(cost) && cost > 0.0 ? cost : 0.0;
     }
@@ -478,6 +491,7 @@ final class GuardrailModelClient {
         return parameters != null && (!isBlank(parameters.get(PARAM_INPUT_PRICE)) || !isBlank(parameters.get(PARAM_OUTPUT_PRICE)));
     }
 
+    /** The parameter as written; {@link PriceOverride} drops one out of range. */
     private static Double price(GuardrailContext context, String name) {
         String raw = context.parameter(name, null);
         if (raw == null) {
@@ -485,7 +499,7 @@ final class GuardrailModelClient {
         }
         try {
             double value = Double.parseDouble(raw.trim());
-            return Double.isFinite(value) && value >= 0.0 ? value : null;
+            return value;
         } catch (NumberFormatException e) {
             return null;
         }

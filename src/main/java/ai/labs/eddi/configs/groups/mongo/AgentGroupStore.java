@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.mongo;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.configs.groups.ArtifactValidators;
@@ -25,6 +26,7 @@ import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
@@ -130,6 +132,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
             throws IResourceStore.ResourceStoreException {
         HitlConfigValidation.validate(groupConfiguration.getHitlConfig());
         validateMembersAndLimits(groupConfiguration);
+        validatePrices(groupConfiguration);
         validateServiceJudgeGrants(groupConfiguration);
         validateConsolidationCredentials(null, null, groupConfiguration);
         validateApprovedResultActions(groupConfiguration);
@@ -161,6 +164,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
             IResourceStore.ResourceNotFoundException {
         HitlConfigValidation.validate(groupConfiguration.getHitlConfig());
         validateMembersAndLimits(groupConfiguration);
+        validatePrices(groupConfiguration);
         validateServiceJudgeGrants(groupConfiguration);
         validateConsolidationCredentials(id, version, groupConfiguration);
         rejectNestingCycle(id, groupConfiguration);
@@ -199,6 +203,40 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
         }
+    }
+
+    /**
+     * The prices of the group's own model calls: the transcript window, the
+     * stances, lesson consolidation and each phase's SERVICE judge. A negative
+     * price keeps its documented meaning (not set).
+     */
+    static void validatePrices(AgentGroupConfiguration config) {
+        List<String> problems = new ArrayList<>();
+        var window = config.getContextWindow();
+        if (window != null) {
+            checkPrices("contextWindow", window.inputPricePer1M(), window.outputPricePer1M(), problems);
+        }
+        var stance = config.getStanceSummary();
+        if (stance != null) {
+            checkPrices("stanceSummary", stance.inputPricePer1M(), stance.outputPricePer1M(), problems);
+        }
+        var consolidation = config.getLessonConfig() == null ? null : config.getLessonConfig().consolidation();
+        if (consolidation != null) {
+            checkPrices("lessonConfig.consolidation", consolidation.inputPricePer1M(), consolidation.outputPricePer1M(), problems);
+        }
+        for (int i = 0; config.getPhases() != null && i < config.getPhases().size(); i++) {
+            var phase = config.getPhases().get(i);
+            var service = phase != null && phase.convergence() != null ? phase.convergence().service() : null;
+            if (service != null) {
+                checkPrices("phases[" + i + "].convergence.service", service.inputPricePer1M(), service.outputPricePer1M(), problems);
+            }
+        }
+        PriceSaveCheck.refuseOrWarn(problems);
+    }
+
+    private static void checkPrices(String at, Double input, Double output, List<String> problems) {
+        ConfiguredPrices.checkTokenPrice(input, at + ".inputPricePer1M", problems);
+        ConfiguredPrices.checkTokenPrice(output, at + ".outputPricePer1M", problems);
     }
 
     /**
