@@ -67,6 +67,7 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.request.ToolChoice;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.jboss.logging.Logger;
@@ -676,7 +677,11 @@ class ToolLoopRunner {
                     // to run. They are answered after the admitted calls, which keeps the
                     // results in the order the model listed the calls (the refused ones are
                     // always the tail).
-                    CallAdmission admission = admitWithinCallCaps(aiMessage, perResponseCap, perTurnCap, toolCallsThisTurn);
+                    // A response cut off at the output token limit may hold a call that was
+                    // not finished, and nothing says which: none of them runs.
+                    CallAdmission admission = chatResponse.metadata() != null && chatResponse.metadata().finishReason() == FinishReason.LENGTH
+                            ? refuseCutOffCalls(aiMessage)
+                            : admitWithinCallCaps(aiMessage, perResponseCap, perTurnCap, toolCallsThisTurn);
                     toolCallsThisTurn += admission.admitted().size();
                     List<ToolExecutionRequest> admitted = admission.admitted();
                     // LAZY: a lazily-managed tool the model calls without discover_tools
@@ -1437,6 +1442,22 @@ class ToolLoopRunner {
             return "{\"error\":\"refused\"}";
         }
     }
+
+    /**
+     * Admits none of the calls of a response that was cut off at the output token
+     * limit. Arguments that stop half-way are usually not JSON and fail later
+     * anyway, but not always, and a call can be complete JSON and still not be all
+     * the model meant to send. The model reads why and can send less at once.
+     */
+    static CallAdmission refuseCutOffCalls(AiMessage aiMessage) {
+        List<ToolExecutionRequest> requested = aiMessage.toolExecutionRequests();
+        LOGGER.warnf("The model's response was cut off at its output token limit; refusing its %d tool call(s). "
+                + "Raise the model's output token limit if this repeats.", requested.size());
+        return new CallAdmission(List.of(), requested, CUT_OFF_REFUSAL, "outputTokenLimit");
+    }
+
+    private static final String CUT_OFF_REFUSAL = "{\"status\":\"NOT_EXECUTED\",\"reason\":\"your response was cut off at the output token "
+            + "limit, so this call may be incomplete and was not run. Send it again, with shorter arguments or fewer calls at once.\"}";
 
     /**
      * Splits one model response at the call caps. Nothing is appended here — see

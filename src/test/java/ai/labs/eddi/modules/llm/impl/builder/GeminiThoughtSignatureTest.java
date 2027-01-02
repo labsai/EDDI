@@ -146,8 +146,8 @@ class GeminiThoughtSignatureTest {
     }
 
     @Test
-    @DisplayName("an explicit opt-out still reproduces the live API's 400 — proving the stub enforces the rule")
-    void explicitOptOutStillReproducesTheLiveApi400() {
+    @DisplayName("an explicit opt-out keeps tools working: since langchain4j 1.26.0 the flags control only the thought text")
+    void explicitOptOutStillEchoesTheSignature() {
         GeminiApiStub stub = new GeminiApiStub();
         Map<String, String> optedOut = params();
         optedOut.put("returnThinking", "false");
@@ -155,8 +155,18 @@ class GeminiThoughtSignatureTest {
         ChatModel model = builder.build(optedOut, stub);
 
         ChatResponse first = model.chat(firstTurn());
-        AiMessage modelTurn = first.aiMessage();
-        assertTrue(modelTurn.attributes().isEmpty(), "returnThinking=false must not capture the signature");
+        ChatResponse second = model.chat(followUpTurn(first.aiMessage()));
+
+        assertEquals("The platform is healthy.", second.aiMessage().text());
+        assertEquals(SIGNATURE, stub.replayedSignature());
+    }
+
+    @Test
+    @DisplayName("a turn without its signature reproduces the live API's 400 — proving the stub enforces the rule")
+    void missingSignatureReproducesTheLiveApi400() {
+        GeminiApiStub stub = new GeminiApiStub();
+        ChatModel model = builder.build(params(), stub);
+        AiMessage modelTurn = AiMessage.from(model.chat(firstTurn()).aiMessage().toolExecutionRequests());
 
         RuntimeException thrown = assertThrows(RuntimeException.class, () -> model.chat(followUpTurn(modelTurn)),
                 "replaying a functionCall with no signature is exactly what Gemini 3.x rejects");

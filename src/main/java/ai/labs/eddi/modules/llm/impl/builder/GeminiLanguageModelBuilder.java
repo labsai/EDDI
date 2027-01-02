@@ -81,30 +81,18 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
 
     /**
      * Both thinking flags default to {@code true}, the opposite of langchain4j's
-     * defaults, because without them <strong>no Gemini 3.x model can use
-     * tools</strong>.
+     * defaults. Before langchain4j 1.26.0 <strong>no Gemini 3.x model could use
+     * tools</strong> without them. Since 1.26.0 (langchain4j#7647) the signatures
+     * are always kept and sent back in their original parts, and the flags control
+     * only the thought text. The defaults stay, so stored conversations keep what
+     * they have.
      * <p>
      * Gemini 3.x attaches an opaque {@code thoughtSignature} to each
      * {@code functionCall} part and requires it echoed back on the follow-up
      * request carrying the {@code functionResponse}; otherwise
      * {@code 400 INVALID_ARGUMENT — Function call is missing a thought_signature}.
      * No thinking budget avoids it — the signature is emitted and demanded even at
-     * {@code thinkingBudget = 0}. langchain4j (as analysed at 1.20.0; the pom now
-     * pins a later release) models the field but gates it:
-     * {@code PartsAndContentsMapper} captures it into
-     * {@code AiMessage.attributes()} only when {@code returnThinking} is
-     * {@code TRUE}, and re-sends it only when {@code sendThinking} is {@code true}.
-     * Both halves are needed.
-     * <p>
-     * <b>Re-check before exposing {@code thinkingConfig}.</b> The mapper collects a
-     * {@code thoughtSignature} from <em>every</em> part, joins them with
-     * {@code "\n\n"} into one attribute, and re-sends that on the first
-     * {@code functionCall} part — faithful only while a turn carries exactly one
-     * signed part. Measured once against the live API (Gemini 3.8/3.5 Flash), it
-     * does: parallel calls sign only part 0, and a narrating text part is unsigned.
-     * Thought parts, which appear only with a {@code thinkingConfig} (not exposed
-     * here), could add more, and the joined value would then not be what the model
-     * issued.
+     * {@code thinkingBudget = 0}.
      * <p>
      * Overridable, since it is configuration, but an explicit {@code "false"} is
      * <em>not</em> the pre-fix state: EDDI used to leave {@code returnThinking}
@@ -112,8 +100,7 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
      * {@code text()}", whereas {@code false} drops thought text. The difference is
      * unobservable today — this builder exposes no {@code thinkingConfig}, so
      * Gemini returns no thought text parts, and {@code true} merely routes them to
-     * {@code AiMessage.thinking()} if it ever did. Either flag set to {@code false}
-     * breaks tool calling on Gemini 3.x.
+     * {@code AiMessage.thinking()} if it ever did.
      *
      * @see <a href=
      *      "https://ai.google.dev/gemini-api/docs/thought-signatures">thought
