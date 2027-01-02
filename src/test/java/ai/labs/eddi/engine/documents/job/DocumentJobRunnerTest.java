@@ -275,6 +275,31 @@ class DocumentJobRunnerTest {
     }
 
     @Test
+    @DisplayName("pages that were charged and then not read are given back")
+    void refundedPagesAreNotCounted() throws Exception {
+        DocumentJob job = request(USER);
+        DocumentJob claimed = jobs.claim(job.id(), ME, clock.instant()).orElseThrow();
+        DocumentJobStage busy = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.OUTLINE;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                assertTrue(context.chargePages(10));
+                assertTrue(context.chargePages(10));
+                context.refundPages(10);
+                return context.progress();
+            }
+        };
+
+        runner.run(claimed, ME, Map.of(Stage.OUTLINE, busy, Stage.STRUCTURE, busy));
+
+        assertEquals(20, jobs.pageCountsOfUser(USER).values().stream().mapToLong(Long::longValue).sum(), "two stages, ten pages each");
+    }
+
+    @Test
     @DisplayName("a run whose root was promoted to a library publishes no further part")
     void noPartsAfterPromotion() throws Exception {
         DocumentJob job = request(USER);

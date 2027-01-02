@@ -278,6 +278,16 @@ class OfficeHostileFileTest {
     }
 
     @Test
+    @DisplayName("the limit of a paragraph never cuts a character in two")
+    void paragraphLimitKeepsWholeCharacters() {
+        String run = "<w:r><w:t xml:space=\"preserve\">%s</w:t></w:r>";
+        byte[] file = file(OpenXmlPackage.WORD_MIME, "<w:body><w:p>" + run.formatted("a" + " ".repeat(MarkupCompatibilityReader.MAX_TEXT - 2))
+                + run.formatted("\uD83D\uDE00") + "</w:p></w:body>");
+
+        assertEquals("a", new WordTextExtractor().extract(file, ExtractionLimits.defaults()).strip());
+    }
+
+    @Test
     @DisplayName("styles that cannot be read hide nothing, so the whole file is refused when hidden text must stay out")
     void unreadableStyles() {
         String word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
