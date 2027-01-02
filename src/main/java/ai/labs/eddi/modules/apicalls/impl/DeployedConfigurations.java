@@ -29,20 +29,20 @@ import java.util.Set;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * The httpcalls configurations the deployed agents run, by the exact version
- * each agent pins. That is often not the current one, and it is the one whose
- * calls are sent.
+ * The httpcalls and LLM configurations the deployed agents run, by the exact
+ * version each agent pins. That is often not the current one, and it is the one
+ * whose calls are sent.
  * <p>
  * Reads the deployment records, which all nodes share, and this node's running
  * agents. An agent deployed on another node with {@code autoDeploy=false} is in
  * neither.
  */
 @ApplicationScoped
-public class DeployedApiCalls {
+public class DeployedConfigurations {
 
-    private static final Logger LOGGER = Logger.getLogger(DeployedApiCalls.class);
+    private static final Logger LOGGER = Logger.getLogger(DeployedConfigurations.class);
 
-    private static final Set<String> CONFIG_HOSTS = Set.of("ai.labs.apicalls", "ai.labs.httpcalls");
+    private static final Set<String> CONFIG_HOSTS = Set.of("ai.labs.apicalls", "ai.labs.httpcalls", "ai.labs.llm");
 
     /**
      * @param resources
@@ -59,7 +59,8 @@ public class DeployedApiCalls {
     private final IWorkflowStore workflowStore;
 
     @Inject
-    public DeployedApiCalls(IDeploymentStore deploymentStore, IAgentFactory agentFactory, IAgentStore agentStore, IWorkflowStore workflowStore) {
+    public DeployedConfigurations(IDeploymentStore deploymentStore, IAgentFactory agentFactory, IAgentStore agentStore,
+            IWorkflowStore workflowStore) {
         this.deploymentStore = deploymentStore;
         this.agentFactory = agentFactory;
         this.agentStore = agentStore;
@@ -148,7 +149,7 @@ public class DeployedApiCalls {
 
     /** Always false, for the caller's {@code complete}. */
     private static boolean unread(String what, String name, Exception e) {
-        LOGGER.debugf("Could not read %s %s while looking for deployed httpcalls: %s", what, sanitize(name), sanitize(e.getMessage()));
+        LOGGER.debugf("Could not read %s %s while looking for deployed configurations: %s", what, sanitize(name), sanitize(e.getMessage()));
         return false;
     }
 }

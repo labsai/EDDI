@@ -10,9 +10,11 @@ import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard.Placement;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.CredentialPlacement.DataUse;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -56,8 +58,9 @@ class ApiCallVaultPlacementGuardTest {
     private ISecretProvider secretProvider;
     private IApiCallsStore store;
     private IDocumentDescriptorStore descriptors;
+    private ILlmStore llmStore;
     private GlobalVariableResolver variables;
-    private DeployedApiCalls deployed;
+    private DeployedConfigurations deployed;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -70,13 +73,14 @@ class ApiCallVaultPlacementGuardTest {
                 .getMetadata(new SecretReference("default", "open"));
 
         store = mock(IApiCallsStore.class);
+        llmStore = mock(ILlmStore.class);
         descriptors = mock(IDocumentDescriptorStore.class);
         when(descriptors.readDescriptors(anyString(), anyString(), anyInt(), any(), anyBoolean())).thenReturn(List.of());
         var descriptor = new DocumentDescriptor();
         descriptor.setResource(RESOURCE);
         when(descriptors.readDescriptors("ai.labs.apicalls", "", 0, IDescriptorStore.NO_LIMIT, false)).thenReturn(List.of(descriptor));
-        deployed = mock(DeployedApiCalls.class);
-        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(), true));
+        deployed = mock(DeployedConfigurations.class);
+        when(deployed.find()).thenReturn(new DeployedConfigurations.Found(List.of(), true));
         variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValueWithin(anyString(), anyInt()))
                 .thenAnswer(inv -> ((String) inv.getArgument(0)).replace("${vars:indirect}", "${vault:strict}"));
@@ -88,7 +92,8 @@ class ApiCallVaultPlacementGuardTest {
     }
 
     private ApiCallVaultPlacementGuard guard(String mode) {
-        return new ApiCallVaultPlacementGuard(new VaultDataPlacement(secretProvider, mode), secretProvider, descriptors, store, variables, deployed);
+        return new ApiCallVaultPlacementGuard(new VaultDataPlacement(secretProvider, mode), secretProvider, descriptors, store, llmStore, variables,
+                deployed);
     }
 
     private static ApiCallsConfiguration config(String server, String path, String body) {
@@ -144,6 +149,8 @@ class ApiCallVaultPlacementGuardTest {
                 "query parameter 'text'", with("/a", Map.of(), Map.of("text", "${vault:strict}")),
                 "query parameter 'q'", with("/a?q=${vault:strict}", Map.of(), Map.of()),
                 "header 'X-Title'", with("/a", Map.of("X-Title", "${vault:strict}"), Map.of()),
+                "header 'Authorization'", with("/a", Map.of("Authorization", "Token a=1\r\nX-Title: ${vault:strict}"), Map.of()),
+                "header 'X-Amp-Id'", with("/a", Map.of("X-Amp-Id", "${vault:strict}"), Map.of()),
                 "header 'X-Key'", with("/a", Map.of("X-Key", "my key is ${vault:strict}"), Map.of())).entrySet()) {
             var error = assertThrows(BadRequestException.class, () -> guard("enforce").requireNone(refused.getValue()), refused.getKey());
             assertTrue(error.getMessage().contains("in " + refused.getKey()), error.getMessage());
@@ -196,15 +203,51 @@ class ApiCallVaultPlacementGuardTest {
         URI old = URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + ID + "?version=1");
         when(store.read(ID, 1)).thenReturn(config("https://h", "/a", "k=${vault:strict}"));
         when(store.read(ID, 3)).thenReturn(config("https://h", "/a", "{}"));
-        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(old, RESOURCE), true));
+        when(deployed.find()).thenReturn(new DeployedConfigurations.Found(List.of(old, RESOURCE), true));
 
         assertEquals(Set.of(old.toString()), guard("enforce").scan().keySet());
         var placing = guard("enforce").callsPlacing(new SecretReference("default", "strict"));
         assertEquals(List.of(old + " call 'login' in the request body"), placing.calls());
         assertTrue(placing.complete());
 
-        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(), false));
+        when(deployed.find()).thenReturn(new DeployedConfigurations.Found(List.of(), false));
         assertFalse(guard("enforce").callsPlacing(new SecretReference("default", "strict")).complete());
+    }
+
+    @Test
+    @DisplayName("an authorization scheme with parameters passes at save and in the inventory, unless a template writes part of it")
+    void authorizationParameters() throws Exception {
+        var written = with("/a", Map.of("Authorization", "Token token=${vault:strict}"), Map.of());
+        var templated = with("/a", Map.of("Authorization", "Token user={properties.u} token=${vault:strict}"), Map.of());
+        assertDoesNotThrow(() -> guard("enforce").requireNone(written));
+        assertDoesNotThrow(() -> guard("enforce").requireNone(templated), "left to run time");
+
+        when(store.read(ID, 3)).thenReturn(written);
+        assertTrue(guard("enforce").scan().isEmpty());
+        when(store.read(ID, 3)).thenReturn(templated);
+        assertEquals(1, guard("enforce").scan().size());
+    }
+
+    @Test
+    @DisplayName("startup: reads the custom headers of LLM configurations too, cascade steps included")
+    void inventoryOfModels() throws Exception {
+        URI llm = URI.create("eddi://ai.labs.llm/llmstore/llms/68a1b2c3d4e5f60718293a4d?version=2");
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(llm);
+        when(descriptors.readDescriptors("ai.labs.llm", "", 0, IDescriptorStore.NO_LIMIT, false)).thenReturn(List.of(descriptor));
+        var step = new LlmConfiguration.CascadeStep();
+        step.setParameters(Map.of("customHeaders", "{\"X-Title\":\"${vars:indirect}\",\"X-Api-Key\":\"${vault:strict}\"}"));
+        var cascade = new LlmConfiguration.ModelCascadeConfig();
+        cascade.setSteps(List.of(step));
+        var task = new LlmConfiguration.Task();
+        task.setType("openai");
+        task.setParameters(Map.of("customQueryParams", "{\"api-key\":\"${vault:strict}\"}"));
+        task.setModelCascade(cascade);
+        when(llmStore.read("68a1b2c3d4e5f60718293a4d", 2)).thenReturn(new LlmConfiguration(List.of(task)));
+
+        var expected = new Placement("tasks[0].modelCascade.steps[0].parameters",
+                new DataUse("header 'X-Title'", new SecretReference("default", "strict")));
+        assertEquals(Map.of(llm.toString(), Set.of(expected)), guard("enforce").scan());
     }
 
     @Test
@@ -221,7 +264,7 @@ class ApiCallVaultPlacementGuardTest {
 
         var found = guard("enforce").scan();
 
-        var expected = new Placement("login", new DataUse(CredentialPlacement.BODY_FIELD, new SecretReference("default", "strict")));
+        var expected = new Placement("call 'login'", new DataUse(CredentialPlacement.BODY_FIELD, new SecretReference("default", "strict")));
         assertEquals(Map.of(RESOURCE.toString(), Set.of(expected)), found);
         String enforced = ApiCallVaultPlacementGuard.warning(found, Mode.ENFORCE);
         assertTrue(enforced.contains(RESOURCE + " call 'login': default/strict in the request body"), enforced);
@@ -271,7 +314,7 @@ class ApiCallVaultPlacementGuardTest {
         // where the constructor rejects the value.
         var placement = mock(VaultDataPlacement.class);
         when(placement.mode()).thenThrow(new IllegalArgumentException("Unknown eddi.vault.data-placement value"));
-        var guard = new ApiCallVaultPlacementGuard(placement, secretProvider, descriptors, store, variables, deployed);
+        var guard = new ApiCallVaultPlacementGuard(placement, secretProvider, descriptors, store, llmStore, variables, deployed);
 
         assertThrows(IllegalArgumentException.class, () -> guard.onStartup(new StartupEvent()));
     }

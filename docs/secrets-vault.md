@@ -69,7 +69,7 @@ In the parameters of a chat model (an LLM task, a cascade step, a judge model, a
 
 | Provider type | Parameters that may hold a reference |
 | --- | --- |
-| `openai`, the OpenAI-compatible presets, `openai-compatible` | `apiKey`, `customHeaders`, `customQueryParams` (for a gateway that authenticates with a query key such as `?api-key=`) |
+| `openai`, the OpenAI-compatible presets, `openai-compatible` | `apiKey`, `customHeaders`, `customQueryParams` (for a gateway that authenticates with a query key such as `?api-key=`). For a secret restricted to hosts, which entries of the two maps may hold it is a [further rule](#where-in-an-httpcall-a-secret-may-go-sendasdata), for every provider |
 | `anthropic`, `gemini`, `mistral` | `apiKey`, `customHeaders` |
 | `azure-openai` | `apiKey`, `nonAzureApiKey`, `customHeaders` |
 | `huggingface` | `accessToken` |
@@ -554,27 +554,36 @@ curl -X PUT "$EDDI/secretstore/secrets/default/openai-key/grant" \
 
 ### Where in an httpcall a secret may go (`sendAsData`)
 
-`allowedHosts` protects a key from **other hosts**. It does not protect it from the **author of a call** to an allowed host. What an API takes as input it may return in another spelling (every LLM API does: "repeat this with a space between the characters"), store, or forward: a Slack token sent as the `text` of `chat.postMessage` arrives in the author's own channel. The [echo redaction](#secret-references) looks for the exact value and its usual encodings in the response, which helps against none of that. So a secret restricted by `allowedHosts` is sent only where it is unmistakably the **credential** of the request, as it is for [model parameters](#model-parameters-credentials-only). Anywhere else it is sent as **data**, and that needs `sendAsData: true` on the secret:
+`allowedHosts` protects a key from **other hosts**. It does not protect it from the **author of a call** to an allowed host. What an API takes as input it may return in another spelling (every LLM API does: "repeat this with a space between the characters"), store, or forward: a Slack token sent as the `text` of `chat.postMessage` arrives in the author's own channel. The [echo redaction](#secret-references) looks for the exact value and its usual encodings in the response, which helps against none of that. So a secret restricted by `allowedHosts` is sent only where it is unmistakably the **credential** of the request. Anywhere else it is sent as **data**, and that needs `sendAsData: true` on the secret:
 
 | Place | Without `sendAsData` |
 | --- | --- |
-| A header whose value is the reference alone, or one scheme word and the reference (`Bearer ${vault:k}`, `ApiKey ${vault:k}`, `Basic ${vault:k}`) | Sent |
+| A header with a credential name whose value is the reference alone, or one scheme word and the reference (`Bearer ${vault:k}`, `ApiKey ${vault:k}`, `Basic ${vault:k}`) | Sent |
+| `Authorization` and `Proxy-Authorization` with a scheme that has parameters: `Token token=${vault:k}`, `PVEAPIToken=user@pam!id=${vault:k}`, `key="${vault:k}", secret="${vault:s}"` | Sent, within the limits below |
 | `Cookie`: each reference is the whole value of a `name=value` pair | Sent |
 | A query parameter with a credential name whose value is the reference alone (`queryParams`, or after the `?` of `path`) | Sent |
-| A header with other text around the reference (`user:${vault:k}`, `Token token=${vault:k}`, two references) | Refused |
-| A header that carries content, whatever its value: `User-Agent`, `Referer`, `HTTP-Referer`, `Origin`, `Accept*`, `Content-*`, `Title`, `Subject`, `Message`, `From`, `To` and similar message fields, `*-Meta-*`, request and correlation ids, `Idempotency-Key`, `traceparent`, `X-Goog-FieldMask`; each with or without `X-` | Refused |
-| Any other query parameter (`q`, `text`, `channel`), or text next to the reference | Refused |
+| Any other header (`User-Agent`, `X-Title`, `X-Request-Id`, and also a vendor's own `X-Amp-Id`) | Refused |
+| A credential header or parameter with other text around the reference, or a line break or another control character in a header | Refused |
+| Any other query parameter (`q`, `text`, `channel`) | Refused |
 | The request body; the URL before the `?`, host included | Refused |
 
-A credential name for a query parameter is the one for which a [configuration read](#configuration-read-redaction) hides a literal: `key`, `api_key`, `token`, `access_token`, `sig`, `signature`, `subscription-key`, `password` and the like; `appid` counts as well.
+**Credential header names** are the ones for which EDDI hides a literal: a name that contains `token`, `secret`, `password`, `credential`, `signature` or `cookie`, one with the word `auth`, `authorization`, `session` or `sig`, and one that ends in `key` (`X-Api-Key`, `Ocp-Apim-Subscription-Key`). In addition names ending in `passphrase`, names with the word `jwt`, and `CF-Access-Client-Id`. Not among them, although the name reads like it: a name with the word `meta`, `forward`, `forwarded` or `property` (the author of the call makes up the rest of such a name), `Idempotency-Key`, cache, surrogate, routing and partition keys, and a session id, name or path. **For a vendor header with an unusual name** an administrator allows the secret as data.
+
+**In `Authorization` and `Proxy-Authorization`** other text may stand around the references when the configuration wrote all of it (no template expression or section in the value; a `${vars:…}` is fine), it is at most 64 characters in total, and each reference is a whole parameter value: after the start, a space, `=`, `:`, `!`, `,` or `"`, and before the end, a space, `,`, `;` or `"`. In the custom headers of a model this form is not available.
+
+Why so little text: a host may echo a value cut to a fixed length, and only the whole secret is recognised and removed from an answer. Text in front of the reference moves the cut into the secret. With a limit of 100 characters and a key of 51, 50 characters of padding leave 50 of the 51 readable.
+
+A credential name for a query parameter is the one for which a [configuration read](#configuration-read-redaction) hides a literal: `key`, `api_key`, `token`, `access_token`, `sig`, `signature`, `subscription-key`, `password` and the like; `appid` counts as well. A name with a `[` or a `.` does not (`metadata[token]`): what stands inside such a container is a name the author makes up.
 
 For **Basic authentication** store the base64 of `user:password` as the secret and write `Basic ${vault:k}`, or use a [`BASIC` connection](connections.md), which builds the header from a user name and a vaulted password.
 
 **The rule applies to secrets restricted by `allowedHosts` only.** One without a host list can already be sent to any host in a header by whoever may use it, so refusing it elsewhere would protect nothing. It starts to apply when you pin the secret to hosts.
 
+**An LLM task is held to the same rule** in `customHeaders` and `customQueryParams`, in the task, a cascade step, the judge model and a model-backed guardrail: each entry is judged as the header or query parameter it is sent as. Under `enforce` a save is a `400` and the model is not built. A parameter that is one reference and nothing else names a secret that holds the whole JSON object, header names included; that is accepted. An agent is still deployed, and the refusal comes with the turn that builds the model.
+
 The same holds for a `${vars:…}` that expands to a vault reference. A refused call fails **before anything is sent**, with an error that names the call, the field, the secret and the call below; a tool call that needs approval is refused before anybody is asked. Saving an httpcalls configuration in which such a reference is certain to be sent as data is a `400` naming the field. Where that depends on a `${vars:…}`, a template expression or a `{#if}`, the save goes through and the call is judged when it runs. A secret that does not exist yet, or one of a [space](#secrets-that-belong-to-a-space) (`${vault:<tenant>/…}`), does not stop a save: that call is refused when it runs.
 
-Some APIs take a credential nowhere else: an OAuth token endpoint that wants `client_secret` in the form body, a webhook URL or a bot API with the token in the path, a header scheme with parameters. An administrator allows it per secret, without needing its value:
+Some APIs take a credential nowhere else: an OAuth token endpoint that wants `client_secret` in the form body, a webhook URL or a bot API with the token in the path, a vendor header with an unusual name. An administrator allows it per secret, without needing its value:
 
 ```bash
 # allowedAgents is required on this endpoint and replaces the grant: send the secret's current list
@@ -583,13 +592,19 @@ curl -X PUT "$EDDI/secretstore/secrets/default/crm-client-secret/grant" \
   -d '{"allowedAgents": ["*"], "sendAsData": true}'
 ```
 
-`sendAsData` can also be sent when the secret is created. It is `false` unless somebody set it, is returned in the metadata, the listing and the grant response, and is kept by a rotation, a grant edit and a host edit that do not send it; `false` takes it away. Every change is in the audit ledger with the grant. Whoever may write an httpcall with such a secret should be trusted to read it, so narrow its `allowedAgents` and `allowedHosts` too. A [space's secret](#secrets-that-belong-to-a-space) gets it the same way, from an `eddi-admin` under the space's tenant; the space endpoints do not accept it. The setup wizard never sets it: it writes the `apiAuth` it vaults into a header. In the database the permission is a [keyed tag](#grant-lists-are-tagged), so it cannot be granted there; a tag that no longer verifies (after a lost master key, for example) means "not allowed", and it is set again with the call above.
+`sendAsData` can also be sent when the secret is created. It is `false` unless somebody set it, is returned in the metadata, the listing and the grant response, and is kept by a rotation, a grant edit and a host edit that do not send it; `false` takes it away. Every change is in the audit ledger with the grant. Whoever may write an httpcall with such a secret should be trusted to read it, so narrow its `allowedAgents` and `allowedHosts` too. A [space's secret](#secrets-that-belong-to-a-space) gets it the same way, from an `eddi-admin` under the space's tenant; the space endpoints do not accept it. The setup wizard never sets it: it writes the `apiAuth` it vaults into a header, and refuses an `apiAuthHeader` that is no credential header before it stores anything. In the database the permission is a [keyed tag](#grant-lists-are-tagged), so it cannot be granted there; a tag that no longer verifies (after a lost master key, for example) means "not allowed", and it is set again with the call above.
 
-- **What is left.** An allowed host that gives back a credential-named query parameter or a credential-shaped header as *content*, in another form, cut short, or stored where the author can read it, still hands the secret to the author of the call. An echo of request headers does that, for example. EDDI cannot tell from the request. Restrict such a secret to agents whose authors may know it, or do not use it with that host.
-- **Pinning a secret later can cut off a call.** When a `PUT …/grant` gives an unrestricted secret its first `allowedHosts`, every httpcall that sends it as data is refused from then on. The response names the stored ones (`httpcallsSendingAsData`, at most 100; `httpcallsSendingAsDataComplete: false` when the list was cut or something could not be read), also with `?dryRun=true`. Send `sendAsData: true` in the same request to keep them working. Setting `allowedHosts` by storing the secret again (`PUT /{tenantId}/{keyName}`), or through a space, does not list them; the next start does.
+- **What is left.** The rule goes by names and shapes, so it cannot stop an allowed host from treating a credential as content:
+  - a host that echoes request headers or credential-named parameters in another form, cut short, or stores them where the author can read them;
+  - a credential-named parameter that the host *forwards*. GitLab's `POST /projects/:id/hooks?url=…&token=…` sends that `token` in plain text to `url`, so a token pinned to `gitlab.com` reaches whoever owns the project the call names;
+  - a header that contains a credential word and is content on that host. Known families are left out of the credential names: `Upstash-Forward-<Name>`, which QStash sends on to the destination as `<Name>`, and `Helicone-Property-<Name>`, which Helicone shows in its request table. Another host may have one that EDDI does not know;
+  - a cookie of any name.
+
+  Restrict such a secret to agents whose authors may know it, or do not use it with that host.
+- **Pinning a secret later can cut off a call.** When a `PUT …/grant` gives an unrestricted secret its first `allowedHosts`, every httpcall and model that sends it as data is refused from then on. The response names the stored ones (`configurationsSendingAsData`, at most 100; `configurationsSendingAsDataComplete: false` when the list was cut or something could not be read), also with `?dryRun=true`. Send `sendAsData: true` in the same request to keep them working. Setting `allowedHosts` by storing the secret again (`PUT /{tenantId}/{keyName}`), or through a space, does not list them; the next start does.
 - **Values a user typed in the conversation** (`scope: secret`, [auto-vaulted](#secret-input-agent-conversations)) have no `allowedHosts`, so a login call can post them.
 - **`eddi.vault.data-placement`** decides what a violation costs: `enforce` (the default), `warn` (the call is sent and logged once per call) or `off`. An unrecognised value fails startup.
-- **At startup**, unless the rule is `off`, one `[SECURITY]` WARN names every stored httpcalls configuration whose calls are refused, or would be under `enforce`. Like the grant response, it reads the current version of each configuration and the versions that deployed agents pin, with `${vars:…}` expanded and every branch of a template taken as sent. Not read: an agent deployed on another node with `autoDeploy=false`, and a version that only a [group's approved-result action](group-approved-result-actions.md) pins.
+- **At startup**, unless the rule is `off`, one `[SECURITY]` WARN names every stored httpcalls and LLM configuration whose requests are refused, or would be under `enforce`. Like the grant response, it reads the current version of each configuration and the versions that deployed agents pin, with `${vars:…}` expanded and every branch of a template taken as sent. It does not judge the shape of a header or credential parameter that contains a `{#…}` section, nor a reference written inside an expression (`{a ?: '${vault:k}'}`), so a call refused for that alone is not named. Not read: the models of an agent's dream, a group, a knowledge base or a channel; an agent deployed on another node with `autoDeploy=false`, and a version that only a [group's approved-result action](group-approved-result-actions.md) pins.
 
 ### Grant lists are tagged
 

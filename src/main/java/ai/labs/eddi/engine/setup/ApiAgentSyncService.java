@@ -300,6 +300,7 @@ public class ApiAgentSyncService {
         // Every value — the request's or the one the calls already send — goes through
         // the same vault step: a reference (what setup wrote) comes back unchanged, a
         // plaintext is vaulted (or, in a dry run, shown as a placeholder).
+        setupService.requireCredentialHeader(apiAuth, authHeader, request.allowedHosts());
         Map<String, Object> vaulted = new LinkedHashMap<>();
         var targets = built.configsByGroup().values().stream().map(ApiCallsConfiguration::getTargetServerUrl).toList();
         String effectiveApiAuth = setupService.writerFor(dryRun).vaultApiAuth(apiAuth, "agent-" + agentId, vaulted,

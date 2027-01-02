@@ -776,23 +776,28 @@ startup continues: check the migration log, fix the cause and restart to retry.
 ### A host-restricted vault secret is sent in an httpcall only as its credential, unless it allows more
 
 A secret **restricted by `allowedHosts`** is now resolved in an httpcall (also through a `${vars:…}`) only as the whole
-value of a credential header, alone or after one scheme word, or of a query parameter with a credential name. Anywhere else
-the call is refused before anything is sent, because an allowed host can return, store or forward the secret to whoever
+value of a header with a credential name, alone or after one scheme word, or of a query parameter with a credential name.
+The entries of a model's `customHeaders` and `customQueryParams` are held to the same rule. Anywhere else the call is refused before anything is sent, because an allowed host can return, store or forward the secret to whoever
 wrote the call ([Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata)).
 
 - **What does not change:** `Authorization: Bearer ${vault:k}`, `X-Api-Key: ${vault:k}`, `?api_key=${vault:k}` and the like;
+  a scheme with parameters in `Authorization` or `Proxy-Authorization` (`Token token=${vault:k}`,
+  `PVEAPIToken=user@pam!id=${vault:k}`, `key="${vault:k}", secret="${vault:s}"`) with at most 64 characters around the references;
   and a secret without `allowedHosts`, which includes what a user types into a conversation (`scope: secret`). It comes
   under the rule once you give it a host list; the grant response then names the stored calls.
 - **What breaks,** for host-restricted secrets only. The turn fails with an error naming the call, the field and the
   secret, and saving or importing such a configuration answers `400`:
   - an OAuth `client_secret`, a password or an API key in the **body**;
   - a token in the **URL path** (webhook URLs, `/bot<token>/…`);
-  - a **header value with more in it** than a scheme word and the reference: `Token token=${vault:k}`,
-    `user:${vault:k}`, `key=${vault:k}, secret=${vault:s}`, a quoted reference;
+  - a **vendor header whose name does not say credential**, such as `X-Amp-Id` or `X-Client-Id`, an httpcall's or one in a
+    model's `customHeaders`;
+  - a **header value with more in it** than a scheme word and the reference, in any header but those two, in a model's
+    `customHeaders`, or where a template expression writes part of it: `X-Auth: user:${vault:k}`,
+    `Authorization: Token user={properties.u} token=${vault:k}`;
   - a **query parameter whose name does not say credential**, such as `hash`, `code`, `id` or `user`, or with text
     next to the reference (`key=Bearer ${vault:k}`);
-  - a secret in a **content header** (`User-Agent`, `Referer`, `Content-*`, `X-Request-Id`, …).
-- **Find them:** the first start logs one `[SECURITY]` warning that names every httpcalls configuration concerned, in its
+  - a secret in a **content header** (`User-Agent`, `X-Title`, `X-Request-Id`, …).
+- **Find them:** the first start logs one `[SECURITY]` warning that names every httpcalls and LLM configuration concerned, in its
   current version and in the versions deployed agents run.
 - **Fix them:** move the reference to such a header or parameter where the API takes one. Where it does not, allow that secret with
   `PUT /secretstore/secrets/{tenantId}/{keyName}/grant` and `{"allowedAgents": [the current list], "sendAsData": true}`.

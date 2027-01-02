@@ -29,16 +29,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class DeployedApiCallsTest {
+class DeployedConfigurationsTest {
 
     private static final String WORKFLOW = "68a1b2c3d4e5f60718293a4c";
+    private static final URI LLM = URI.create("eddi://ai.labs.llm/llmstore/llms/68a1b2c3d4e5f60718293a4d?version=1");
     private static final URI OLD = URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/68a1b2c3d4e5f60718293a4b?version=3");
 
     private final IDeploymentStore deployments = mock(IDeploymentStore.class);
     private final IAgentFactory running = mock(IAgentFactory.class);
     private final IAgentStore agents = mock(IAgentStore.class);
     private final IWorkflowStore workflows = mock(IWorkflowStore.class);
-    private final DeployedApiCalls deployed = new DeployedApiCalls(deployments, running, agents, workflows);
+    private final DeployedConfigurations deployed = new DeployedConfigurations(deployments, running, agents, workflows);
 
     @BeforeEach
     void setUp() throws Exception {
@@ -47,7 +48,8 @@ class DeployedApiCallsTest {
         agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=2")));
         when(agents.read("agent-a", 7)).thenReturn(agent);
         var workflow = new WorkflowConfiguration();
-        workflow.setWorkflowSteps(List.of(step("eddi://ai.labs.llm/llmstore/llms/68a1b2c3d4e5f60718293a4d?version=1"), step(" " + OLD)));
+        workflow.setWorkflowSteps(List.of(step("eddi://ai.labs.llm/llmstore/llms/68a1b2c3d4e5f60718293a4d?version=1"),
+                step("eddi://ai.labs.output/outputstore/outputsets/68a1b2c3d4e5f60718293a4e?version=1"), step(" " + OLD)));
         when(workflows.read(WORKFLOW, 2)).thenReturn(workflow);
     }
 
@@ -64,14 +66,14 @@ class DeployedApiCallsTest {
         record.setAgentId("agent-a");
         record.setAgentVersion(7);
         when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(record));
-        assertEquals(new DeployedApiCalls.Found(List.of(OLD), true), deployed.find());
+        assertEquals(new DeployedConfigurations.Found(List.of(LLM, OLD), true), deployed.find());
 
         when(deployments.readDeploymentInfos(any())).thenReturn(List.of());
         var agent = mock(IAgent.class);
         when(agent.getAgentId()).thenReturn("agent-a");
         when(agent.getAgentVersion()).thenReturn(7);
         when(running.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(agent));
-        assertEquals(List.of(OLD), deployed.find().resources());
+        assertEquals(List.of(LLM, OLD), deployed.find().resources());
     }
 
     @Test

@@ -121,6 +121,22 @@ class AgentSetupAllowedHostsTest {
         }
 
         @Test
+        @DisplayName("an apiAuth for a header that is no credential header is refused before anything is stored")
+        void apiAuthHeaderMustBeACredentialHeader() throws Exception {
+            service.vaultDataPlacement = new VaultDataPlacement(secretProvider, "enforce");
+
+            var refused = assertThrows(AgentSetupService.AgentSetupException.class, () -> service.requireCredentialHeader(KEY, "X-Amp-Id", null));
+            assertTrue(refused.getMessage().contains("'X-Amp-Id'") && refused.getMessage().contains("sendAsData"), refused.getMessage());
+
+            service.requireCredentialHeader(KEY, "X-Api-Key", null);
+            service.requireCredentialHeader(KEY, null, null);
+            service.requireCredentialHeader("${vault:amp-key}", "X-Amp-Id", null);
+            service.requireCredentialHeader(KEY, "X-Amp-Id", List.of("*"));
+            service.vaultDataPlacement = new VaultDataPlacement(secretProvider, "warn");
+            service.requireCredentialHeader(KEY, "X-Amp-Id", null);
+        }
+
+        @Test
         @DisplayName("a key for an admin-supplied base URL is restricted to that host and port")
         void baseUrlHost() throws Exception {
             vaultApiKey(null, derived("openai", "https://LLM.internal.example:8443/v1"));

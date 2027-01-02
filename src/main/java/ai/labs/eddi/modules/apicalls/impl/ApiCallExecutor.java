@@ -2130,7 +2130,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // URL or body already resolved is in the set before this header is
             // reached, so a header reusing it added nothing and went unflagged.
             boolean headerReferencesVault = SecretReference.scanner().containsReference(headerValue);
-            requireSendable(CredentialPlacement.inHeader(headerName, headerValue), call, targetServerUrl);
+            requireSendable(CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()), call,
+                    targetServerUrl);
             headerValue = resolveSecrets(headerValue, resolvedSecrets, "header '" + headerName + "'");
             if (headerReferencesVault) {
                 // A vault ${secret} was substituted into this header.

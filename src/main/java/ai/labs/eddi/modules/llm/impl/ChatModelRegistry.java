@@ -13,11 +13,13 @@ import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
+import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -175,6 +177,14 @@ public class ChatModelRegistry {
     /** Field-injected; null in tests built with {@code new}. */
     @Inject
     ClusterConfig clusterConfig;
+
+    /**
+     * Refuses a vault secret restricted to hosts in a custom header or query
+     * parameter that is not a credential. Field-injected; null in tests built with
+     * {@code new}.
+     */
+    @Inject
+    VaultDataPlacement vaultDataPlacement;
 
     /**
      * Where the credentials handed to a client are recorded for by-value error
@@ -337,8 +347,14 @@ public class ChatModelRegistry {
      * anything is resolved, so neither the model nor its telemetry ever sees the
      * plaintext.
      */
-    private static void requireReferencesInCredentialKeys(String type, ILanguageModelBuilder modelBuilder, Map<String, String> params) {
+    private void requireReferencesInCredentialKeys(String type, ILanguageModelBuilder modelBuilder, Map<String, String> params) {
         VaultReferencePlacement.require(params, modelBuilder.secretParameters(), "LLM provider '" + type + "'");
+        // customHeaders and customQueryParams take a credential as a whole; which of
+        // their entries is one is judged as in an httpcall.
+        if (vaultDataPlacement != null) {
+            vaultDataPlacement.requirePermission(CredentialPlacement.inModelParameters(params), "LLM provider '" + type + "'",
+                    String.valueOf(params.get("modelName")));
+        }
     }
 
     /**

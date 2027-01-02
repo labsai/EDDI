@@ -514,11 +514,11 @@ public class RestSecretStore implements IRestSecretStore {
         }
         try {
             var placing = apiCallPlacementGuard.callsPlacing(ref);
-            response.put("httpcallsSendingAsData", placing.calls());
-            response.put("httpcallsSendingAsDataComplete", placing.complete());
+            response.put("configurationsSendingAsData", placing.calls());
+            response.put("configurationsSendingAsDataComplete", placing.complete());
             if (!placing.calls().isEmpty()) {
                 String warning = placing.calls().size()
-                        + " stored httpcall(s) send this secret as data, outside a credential header or query parameter, which a secret "
+                        + " place(s) in stored httpcalls and LLM configurations send this secret as data, outside a credential header or query parameter, which a secret "
                         + "restricted to hosts does not allow without sendAsData. Under eddi.vault.data-placement=enforce they "
                         + (dryRun ? "would be" : "are now") + " refused. Move the reference to a header, or send \"sendAsData\": true.";
                 response.merge("warning", warning, (first, second) -> first + " " + second);
@@ -529,7 +529,7 @@ public class RestSecretStore implements IRestSecretStore {
         } catch (RuntimeException e) {
             LOGGER.warnf("The httpcalls that send %s as data could not be listed: %s", sanitize(ref.toReferenceString()),
                     sanitize(e.getMessage()));
-            response.put("httpcallsSendingAsDataComplete", false);
+            response.put("configurationsSendingAsDataComplete", false);
         }
     }
 
@@ -547,7 +547,7 @@ public class RestSecretStore implements IRestSecretStore {
         try {
             write = secretProvider.updateSendAsData(ref, allowed);
         } catch (ISecretProvider.WriteOutcomeUnknownException e) {
-            evictAfterFailure(ref, false, e);
+            evictAfterFailure(ref, !allowed, e);
             if (grantService != null) {
                 grantService.recordAttemptedSendAsDataEdit(ref, allowed, actor(), "rest");
             }
@@ -556,7 +556,15 @@ public class RestSecretStore implements IRestSecretStore {
         if (write.before().sendAsData() == allowed) {
             return new SendAsDataWrite(write, true);
         }
-        return new SendAsDataWrite(write, evictThenRecord(() -> secretResolver.invalidateGrant(ref), () -> recordGrantEdit(write)));
+        return new SendAsDataWrite(write, evictThenRecord(() -> {
+            if (allowed) {
+                secretResolver.invalidateGrant(ref);
+            } else {
+                // Checked when a model is built, so the clients built with the permission must
+                // go.
+                secretResolver.invalidateCache(ref);
+            }
+        }, () -> recordGrantEdit(write)));
     }
 
     /**

@@ -7,12 +7,17 @@ package ai.labs.eddi.secrets;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -24,17 +29,23 @@ import java.util.regex.Pattern;
  * <p>
  * A reference is a credential only where that is unmistakable:
  * <ul>
- * <li><b>a header</b> whose value is the reference alone or one scheme word and
- * the reference ({@code Bearer ${vault:k}}), for {@code Cookie} the value of
- * one {@code name=value} pair, and whose name is not one that carries content
- * ({@link #isDataHeaderName}). An allow-list of names is not possible: every
- * API invents its own;</li>
+ * <li><b>a header</b> with a credential name ({@link #isCredentialHeaderName})
+ * whose value is the reference alone or one scheme word and the reference
+ * ({@code Bearer ${vault:k}}). {@code Authorization} and
+ * {@code Proxy-Authorization}, which every server reads as a credential, may
+ * hold a scheme with parameters ({@code Token token=${vault:k}}); a
+ * {@code Cookie} the reference as the value of a {@code name=value} pair;</li>
  * <li><b>a query parameter</b> with a credential name whose value is the
- * reference alone. Here the name decides, because the server and not the author
- * of the call says what {@code text} or {@code q} means.</li>
+ * reference alone.</li>
  * </ul>
+ * The name decides because the server, not the author of the call, says what
+ * {@code text}, {@code q} or {@code X-Title} means. The text around a reference
+ * is kept short because of a server that echoes a value cut to a fixed length:
+ * the whole secret is recognised in an answer and removed, a part of it is not,
+ * and text in front of it moves the cut into the secret.
+ * <p>
  * Everything else is data: the body, the URL before its query, a reference
- * inside longer text, any other parameter.
+ * inside longer text, any other header or parameter.
  * <p>
  * Works on the value as it is sent, templates rendered and variables expanded.
  */
@@ -63,27 +74,34 @@ public final class CredentialPlacement {
 
     private static final Pattern COOKIE_NAME = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}");
 
+    /** The headers that take a scheme with parameters. */
+    private static final Set<String> AUTHORIZATION_HEADERS = Set.of("authorization", "proxy-authorization");
+
+    /** Most characters around the references of such a header, all together. */
+    static final int MAX_AUTHORIZATION_TEXT = 64;
+
+    private static final String BEFORE_PARAMETER_VALUE = " =:!,\"";
+    private static final String AFTER_PARAMETER_VALUE = " ,;\"";
+
     /**
-     * Headers whose value a server shows, stores or sends back, never checks as a
-     * credential. Lower case, without a leading {@code x-}. Extend it when an API
-     * turns up that takes content in a header; a name belongs here only if no API
-     * uses it for a key.
+     * Credential headers the shared name rule does not know. The pass phrase is the
+     * third part of the credential of several exchange APIs, {@code jwt} names a
+     * token without the word, and the client id is half of a Cloudflare Access
+     * service token.
      */
-    private static final Set<String> DATA_HEADERS = Set.of(
-            // who is calling and from where: written to logs and dashboards
-            "user-agent", "referer", "http-referer", "origin", "from",
-            // message fields that notification and mail APIs take as headers
-            "title", "subject", "message", "description", "tags", "filename", "to", "cc", "bcc", "reply-to",
-            // returned with the answer so that the caller can match it
-            "request-id", "correlation-id", "idempotency-key", "traceparent", "tracestate", "baggage",
-            // selects response fields by name, and errors quote it
-            "goog-fieldmask");
+    private static final Pattern MORE_CREDENTIAL_HEADERS = Pattern.compile(".*passphrase|(?:.*-)?jwt(?:-.*)?|cf-access-client-id");
 
-    /** As {@link #DATA_HEADERS}, for families of names. */
-    private static final List<String> DATA_HEADER_PREFIXES = List.of("accept-", "content-");
-
-    /** Object stores keep {@code x-amz-meta-*} and the like with the object. */
-    private static final String METADATA_INFIX = "-meta-";
+    /**
+     * Headers whose name holds a credential word and whose value is content: the
+     * families whose last part the author makes up (object metadata;
+     * {@code Upstash-Forward-Token}, which the host sends on as {@code Token};
+     * {@code Helicone-Property-Token}, which it shows in a table); a key that only
+     * tells two requests or cache entries apart; the id, name or path of a session,
+     * which LLM gateways show in their dashboards.
+     */
+    private static final Pattern CONTENT_HEADERS = Pattern
+            .compile(
+                    "(?:.*-)?(?:meta|forward|forwarded|property)(?:-.*)?|(?:.*-)?(?:idempotency|cache|surrogate|routing|partition)-?key|(?:.*-)?session-?(?:id|name|path)");
 
     /**
      * Credential parameters the shared name rule does not list. {@code appid} is
@@ -95,17 +113,21 @@ public final class CredentialPlacement {
     private CredentialPlacement() {
     }
 
-    /** Whether a header of this name carries content whatever its value. */
-    public static boolean isDataHeaderName(String name) {
-        String lower = name.strip().toLowerCase(Locale.ROOT);
-        String plain = lower.startsWith("x-") ? lower.substring(2) : lower;
-        return "accept".equals(plain) || DATA_HEADERS.contains(plain) || lower.contains(METADATA_INFIX)
-                || DATA_HEADER_PREFIXES.stream().anyMatch(plain::startsWith);
+    /** Whether a header of this name is where a credential goes. */
+    public static boolean isCredentialHeaderName(String name) {
+        String lower = name.strip().toLowerCase(Locale.ROOT).replace('_', '-');
+        return !CONTENT_HEADERS.matcher(lower).matches()
+                && (ConfigSecretRedactor.isRuntimeCredentialHeaderName(name) || MORE_CREDENTIAL_HEADERS.matcher(lower).matches());
     }
 
-    /** Whether a query parameter of this name is where a credential goes. */
+    /**
+     * Whether a query parameter of this name is where a credential goes. Not
+     * {@code metadata[token]} or {@code fields.api_key}: what stands inside such a
+     * container is a name the author makes up.
+     */
     public static boolean isCredentialQueryName(String name) {
-        return ConfigSecretRedactor.isCredentialQueryName(name) || CREDENTIAL_QUERY_NAMES.contains(name.toLowerCase(Locale.ROOT));
+        return name.indexOf('[') < 0 && name.indexOf('.') < 0
+                && (ConfigSecretRedactor.isCredentialQueryName(name) || CREDENTIAL_QUERY_NAMES.contains(name.toLowerCase(Locale.ROOT)));
     }
 
     /** Every reference in a body. */
@@ -150,14 +172,111 @@ public final class CredentialPlacement {
                 : all(value, "query parameter '" + name + "'");
     }
 
-    /** The references in a header that are data: all or none. */
-    public static List<DataUse> inHeader(String name, String value) {
+    /**
+     * The references in a header that are data: all or none.
+     *
+     * @param authorsText
+     *            whether the text around the references is the configuration's own,
+     *            with nothing a template expression or section put there. Only then
+     *            may an authorization header hold a scheme with parameters
+     */
+    public static List<DataUse> inHeader(String name, String value, boolean authorsText) {
         List<DataUse> uses = all(value, "header '" + name + "'");
-        if (uses.isEmpty() || isDataHeaderName(name)) {
+        if (uses.isEmpty() || !isCredentialHeaderName(name) || hasControlCharacter(value)) {
             return uses;
         }
-        boolean credential = "cookie".equals(name.strip().toLowerCase(Locale.ROOT)) ? isCookie(value) : isSchemeAndReference(value);
+        String header = name.strip().toLowerCase(Locale.ROOT);
+        boolean credential = "cookie".equals(header)
+                ? isCookie(value)
+                : isSchemeAndReference(value) || authorsText && AUTHORIZATION_HEADERS.contains(header) && isSchemeWithParameters(value);
         return credential ? List.of() : uses;
+    }
+
+    /**
+     * The references in a model's {@code customHeaders} and
+     * {@code customQueryParams} that are data. Both parameters hold a JSON object
+     * as text, whose entries the client sends one by one, so each entry is judged
+     * as the header or query parameter it becomes. A parameter that is one
+     * reference and nothing else names a secret that holds the whole object, header
+     * names included; that is for whoever stored it to decide.
+     */
+    public static List<DataUse> inModelParameters(Map<String, String> parameters) {
+        List<DataUse> uses = new ArrayList<>();
+        for (String parameter : MAP_PARAMETERS) {
+            String json = parameters.get(parameter);
+            if (!SecretReference.scanner().containsReference(json) || SecretReference.scanner().matchesWhole(json.strip())) {
+                continue;
+            }
+            Map<String, String> entries = jsonEntries(json);
+            if (entries == null) {
+                uses.addAll(all(json, "parameter '" + parameter + "'"));
+                continue;
+            }
+            entries.forEach((name, value) -> {
+                uses.addAll(all(name, "a name in parameter '" + parameter + "'"));
+                uses.addAll(CUSTOM_HEADERS.equals(parameter) ? inHeader(name, value, false) : inQueryParam(name, value));
+            });
+        }
+        return uses;
+    }
+
+    /** The model parameter whose entries are sent as headers. */
+    public static final String CUSTOM_HEADERS = "customHeaders";
+
+    /** The model parameter whose entries are sent as query parameters. */
+    public static final String CUSTOM_QUERY_PARAMS = "customQueryParams";
+
+    private static final List<String> MAP_PARAMETERS = List.of(CUSTOM_HEADERS, CUSTOM_QUERY_PARAMS);
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * The entries of a JSON object as the model clients send them, or null when
+     * {@code json} is none.
+     */
+    public static Map<String, String> jsonEntries(String json) {
+        try {
+            Map<String, Object> parsed = JSON.readValue(json, new TypeReference<LinkedHashMap<String, Object>>() {
+            });
+            if (parsed == null) {
+                return null;
+            }
+            Map<String, String> entries = new LinkedHashMap<>();
+            parsed.forEach((name, value) -> entries.put(name, String.valueOf(value)));
+            return entries;
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Each reference is the whole value of a parameter, and little else stands in
+     * the header: {@code PVEAPIToken=user@pam!id=${vault:k}},
+     * {@code key="${vault:k}", secret="${vault:s}"}.
+     */
+    private static boolean isSchemeWithParameters(String value) {
+        String text = value.strip();
+        int around = text.length();
+        for (ReferenceScanner.Match match : SecretReference.scanner().findAll(text)) {
+            if (match.start() > 0 && BEFORE_PARAMETER_VALUE.indexOf(text.charAt(match.start() - 1)) < 0
+                    || match.end() < text.length() && AFTER_PARAMETER_VALUE.indexOf(text.charAt(match.end())) < 0) {
+                return false;
+            }
+            around -= match.end() - match.start();
+        }
+        // Another reference in the text (a caller id, a context value) is resolved
+        // after
+        // this and may be of any length.
+        String rest = SecretReference.scanner().replaceAll(text, match -> "");
+        return around <= MAX_AUTHORIZATION_TEXT && !rest.contains("${");
+    }
+
+    /**
+     * A line break in a header value can start another header, whose name nobody
+     * judged. Whether it does is up to the HTTP client, so it is not left to it.
+     */
+    private static boolean hasControlCharacter(String value) {
+        return value.chars().anyMatch(c -> c < 0x20 && c != '\t' || c == 0x7F);
     }
 
     private static boolean isSchemeAndReference(String value) {

@@ -16,10 +16,13 @@
 
 - New permission `sendAsData` on a secret, set by an administrator with `PUT …/grant` or when the secret is created. Absent
   means no. Without it a secret restricted by `allowedHosts` is resolved only where it is unmistakably the credential
-  (`CredentialPlacement`): the whole value of a header, alone or after one scheme word, or of a query parameter with a
-  credential name. The body, the URL path, other parameters, content headers such as `User-Agent` or `X-Title`, and a
-  reference inside longer text are refused, after `${vars:…}` expansion and before the vault is asked for the value.
+  (`CredentialPlacement`): the whole value of a header with a credential name, alone or after one scheme word, a parameter
+  of an `Authorization` scheme, or the whole value of a query parameter with a credential name. The body, the URL path,
+  other headers and parameters, and a reference inside longer text are refused, after `${vars:…}` expansion and before the vault is asked for the value.
   A tool call that needs approval is refused at the gate, not after somebody approved it.
+- The entries of a model's `customHeaders` and `customQueryParams` are judged the same way, at save and when the model is
+  built. An OpenRouter key in `X-Title` would be shown as the app's name, in a task as in an httpcall.
+- `setup-api` refuses an `apiAuthHeader` that is no credential header before it vaults `apiAuth`.
 - Saving, patching, duplicating or importing an httpcalls configuration that is certain to do this is a `400`
   naming the call, the field, the secret and the call that allows it (`ApiCallVaultPlacementGuard`). What depends on a
   variable or a template branch is left to run time, so a save never refuses what may be sent.
@@ -33,10 +36,15 @@
 
 - **The permission is stored as its keyed tag and nothing else.** The two grant lists carry such tags because somebody who
   can write the database could otherwise open them; a plain boolean next to them would have been the weaker neighbour.
-- **A query parameter is judged by its name, a header by its shape.** The server decides what `text` or `q` means, and a
-  token sent as the `text` of a chat message reaches its author without any re-spelling. The names are those for which a
-  configuration read hides a literal, plus `appid`. Header names are unbounded, so there is only a short list of those that
-  never carry a credential. What is left is a host that gives a credential header or parameter back as content.
+- **Headers and query parameters are judged by name.** The server decides what `text` or `X-Title` means, and a token sent
+  as the `text` of a chat message reaches its author without any re-spelling. The names are those for which EDDI hides a
+  literal, plus a few (`appid`, `*passphrase`, `jwt`, `CF-Access-Client-Id`). A list of content headers was tried first and
+  missed `X-OpenRouter-Title` and ntfy's `t` at once. Families whose last part the author makes up (`*-Meta-*`,
+  `Upstash-Forward-*`, `Helicone-Property-*`) do not count, and a line break in a header value is refused. A vendor header with an unusual name needs the permission.
+- **`Authorization` may hold a scheme with parameters,** at most 64 characters of the configuration's own text. Text in front
+  of a secret moves the cut of a host that echoes a shortened value into the secret, so it has to stay short.
+- **What is left** is a host that gives a credential header or parameter back as content, or forwards it (GitLab's webhook
+  `token`).
 - **A secret without `allowedHosts` is not held to the rule.** Whoever may use it can send it to any host in a header, so
   refusing it in a body would protect nothing. This keeps the upgrade breakage to secrets an administrator pinned to
   hosts, and login forms that post what a chat user typed keep working. Pinning a secret later brings it under the

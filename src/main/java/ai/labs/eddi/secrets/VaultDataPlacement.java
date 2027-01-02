@@ -21,11 +21,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Where in an httpcall a {@code ${vault:…}} reference to a secret that is
- * restricted to hosts may stand: where it is the request's credential
- * ({@link CredentialPlacement}: a header or a query parameter that is nothing
- * but the credential). Anywhere else it is sent as data, which the secret must
- * allow ({@link SecretMetadata#sendAsData}).
+ * Where in an httpcall, and in the custom headers and query parameters of a
+ * model, a {@code ${vault:…}} reference to a secret that is restricted to hosts
+ * may stand: where it is the request's credential ({@link CredentialPlacement}:
+ * a header or a query parameter that is nothing but the credential). Anywhere
+ * else it is sent as data, which the secret must allow
+ * ({@link SecretMetadata#sendAsData}).
  *
  * <h2>Why</h2> {@code allowedHosts} decides which host may <em>receive</em> a
  * secret. It says nothing about what that host does with it. What an API takes
@@ -34,8 +35,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * messaging token sent as the {@code text} of a message arrives in the author's
  * own channel. The stored response is scrubbed of the exact value and its usual
  * encodings, which covers none of that. So the author of the call, who may not
- * read the secret, read it. {@link VaultReferencePlacement} is the same rule
- * for the parameters of a model.
+ * read the secret, read it. {@link VaultReferencePlacement} says which
+ * parameters of a model take a credential at all.
  * <p>
  * <b>What is left</b> is a host that returns a credential-named query parameter
  * or a credential-shaped header as content. {@code docs/secrets-vault.md} names
@@ -197,13 +198,14 @@ public class VaultDataPlacement {
         return usedFor + " puts " + use.secret().toReferenceString() + " in " + use.field() + ", where it is sent as data. That secret is "
                 + "restricted to certain hosts (allowedHosts), and " + ALLOWED_PLACES + " Elsewhere an allowed host can return, store or forward "
                 + "it, and whoever wrote the call can then read it. Move the reference there, or, if this API takes its credential nowhere "
-                + "else, have an administrator allow it with " + grantCall(use.secret()) + " (an eddi-admin call that needs no secret value).";
+                + "else (a vendor header with an unusual name, for one), have an administrator allow it with " + grantCall(use.secret())
+                + " (an eddi-admin call that needs no secret value).";
     }
 
     /** Where a restricted secret needs no permission, for messages. */
-    public static final String ALLOWED_PLACES = "a restricted secret is sent only as the whole value of a header (alone or after one scheme "
-            + "word, as in 'Bearer ${vault:…}'; not in a header that carries content, such as User-Agent or X-Title) or as the whole value of a "
-            + "query parameter with a credential name, such as api_key.";
+    public static final String ALLOWED_PLACES = "a restricted secret is sent only as the whole value of a credential header such as "
+            + "Authorization, X-Api-Key or X-Auth-Token (alone or after one scheme word, as in 'Bearer ${vault:…}') or of a query parameter with "
+            + "a credential name such as api_key.";
 
     /** The REST call that gives a secret the permission. */
     public static String grantCall(SecretReference reference) {

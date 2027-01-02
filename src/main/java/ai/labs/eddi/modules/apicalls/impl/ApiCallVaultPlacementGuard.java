@@ -10,12 +10,15 @@ import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.CredentialPlacement.DataUse;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -46,8 +49,8 @@ import java.util.function.UnaryOperator;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * What {@link VaultDataPlacement} says about stored httpcalls configurations,
- * before one of their calls runs.
+ * What {@link VaultDataPlacement} says about stored httpcalls and LLM
+ * configurations, before one of their requests is sent.
  * <p>
  * The check in {@link ApiCallExecutor} is the one that holds: it also sees what
  * a {@code ${vars:…}} expands to. This class tells the people concerned
@@ -67,7 +70,9 @@ public class ApiCallVaultPlacementGuard {
 
     private static final Logger LOGGER = Logger.getLogger(ApiCallVaultPlacementGuard.class);
 
-    private static final String DESCRIPTOR_TYPE = "ai.labs.apicalls";
+    /** The descriptor types, which are the hosts of the resource URIs as well. */
+    private static final String API_CALLS_TYPE = "ai.labs.apicalls";
+    private static final String LLM_TYPE = "ai.labs.llm";
 
     /** Pages of descriptors read before the inventory gives up. */
     private static final int MAX_PAGES = 10_000;
@@ -75,26 +80,34 @@ public class ApiCallVaultPlacementGuard {
     /** Lines of the startup warning; the rest is only counted. */
     static final int MAX_LISTED = 100;
 
-    /** One reference in a call that is sent as data. */
-    record Placement(String callName, DataUse use) {
+    /**
+     * One reference that is sent as data.
+     *
+     * @param where
+     *            the call or model in its configuration, as a message names it
+     */
+    record Placement(String where, DataUse use) {
     }
 
     private final VaultDataPlacement placement;
     private final ISecretProvider secretProvider;
     private final IDocumentDescriptorStore descriptorStore;
     private final IApiCallsStore apiCallsStore;
+    private final ILlmStore llmStore;
     private final GlobalVariableResolver globalVariableResolver;
-    private final DeployedApiCalls deployedApiCalls;
+    private final DeployedConfigurations deployedConfigurations;
 
     @Inject
     public ApiCallVaultPlacementGuard(VaultDataPlacement placement, ISecretProvider secretProvider, IDocumentDescriptorStore descriptorStore,
-            IApiCallsStore apiCallsStore, GlobalVariableResolver globalVariableResolver, DeployedApiCalls deployedApiCalls) {
+            IApiCallsStore apiCallsStore, ILlmStore llmStore, GlobalVariableResolver globalVariableResolver,
+            DeployedConfigurations deployedConfigurations) {
         this.placement = placement;
         this.secretProvider = secretProvider;
         this.descriptorStore = descriptorStore;
         this.apiCallsStore = apiCallsStore;
+        this.llmStore = llmStore;
         this.globalVariableResolver = globalVariableResolver;
-        this.deployedApiCalls = deployedApiCalls;
+        this.deployedConfigurations = deployedConfigurations;
     }
 
     // ─── Saving ───
@@ -111,16 +124,10 @@ public class ApiCallVaultPlacementGuard {
         if (!(document instanceof ApiCallsConfiguration configuration) || placement.mode() != Mode.ENFORCE) {
             return;
         }
-        Set<Placement> refused = new LinkedHashSet<>();
-        for (ApiCall call : calls(configuration)) {
-            for (DataUse use : certainUses(configuration.getTargetServerUrl(), call.getRequest())) {
-                if (SecretReference.DEFAULT_TENANT.equals(use.secret().tenantId()) && placement.isKnownUnsendable(use.secret())) {
-                    refused.add(new Placement(call.getName(), use));
-                }
-            }
-        }
-        List<String> problems = refused.stream()
-                .map(found -> VaultDataPlacement.describe(found.use(), "http call '" + found.callName() + "'")).toList();
+        List<String> problems = calls(configuration).stream()
+                .flatMap(call -> certainUses(configuration.getTargetServerUrl(), call.getRequest()).stream().distinct().filter(this::refusedAtSave)
+                        .map(use -> VaultDataPlacement.describe(use, "http call '" + call.getName() + "'")))
+                .toList();
         if (problems.isEmpty()) {
             return;
         }
@@ -129,6 +136,10 @@ public class ApiCallVaultPlacementGuard {
         body.put("problems", problems);
         throw new BadRequestException(message,
                 Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build());
+    }
+
+    private boolean refusedAtSave(DataUse use) {
+        return SecretReference.DEFAULT_TENANT.equals(use.secret().tenantId()) && placement.isKnownUnsendable(use.secret());
     }
 
     // ─── Startup ───
@@ -157,7 +168,7 @@ public class ApiCallVaultPlacementGuard {
                 LOGGER.warn(warning(found, placement.mode()));
             }
         } catch (RuntimeException e) {
-            LOGGER.warnf("[SECURITY] Could not check the httpcalls for vault secrets sent as data: %s", sanitize(e.getMessage()));
+            LOGGER.warnf("[SECURITY] Could not check the configurations for vault secrets sent as data: %s", sanitize(e.getMessage()));
         }
     }
 
@@ -169,7 +180,7 @@ public class ApiCallVaultPlacementGuard {
     Map<String, Set<Placement>> scan() {
         Map<String, Set<Placement>> found = new LinkedHashMap<>();
         if (!collectStored(placed -> placement.isKnownUnsendable(placed.use().secret()), found)) {
-            LOGGER.warn("[SECURITY] Not every httpcalls configuration could be read while looking for vault secrets sent as data "
+            LOGGER.warn("[SECURITY] Not every httpcalls and LLM configuration could be read while looking for vault secrets sent as data "
                     + "(the debug log names them), so a list of them may be incomplete.");
         }
         return found;
@@ -199,7 +210,7 @@ public class ApiCallVaultPlacementGuard {
         boolean complete = collectStored(placed -> placed.use().secret().equals(secret), found);
         List<String> calls = new ArrayList<>();
         found.forEach((resource, placed) -> placed
-                .forEach(place -> calls.add(resource + " call '" + place.callName() + "' in " + place.use().field())));
+                .forEach(place -> calls.add(resource + " " + place.where() + " in " + place.use().field())));
         return calls.size() > MAX_LISTED
                 ? new PlacingCalls(List.copyOf(calls.subList(0, MAX_LISTED)), false)
                 : new PlacingCalls(List.copyOf(calls), complete);
@@ -209,17 +220,25 @@ public class ApiCallVaultPlacementGuard {
     private boolean collectStored(Predicate<Placement> wanted, Map<String, Set<Placement>> sink) {
         Set<String> read = new HashSet<>();
         // An agent runs the version it pins, which need not be the current one.
-        DeployedApiCalls.Found deployed = deployedApiCalls.find();
+        DeployedConfigurations.Found deployed = deployedConfigurations.find();
         boolean complete = deployed.complete();
         for (URI resource : deployed.resources()) {
             complete &= scanOne(resource, wanted, sink, read);
         }
+        for (String type : List.of(API_CALLS_TYPE, LLM_TYPE)) {
+            complete &= collectCurrent(type, wanted, sink, read);
+        }
+        return complete;
+    }
+
+    private boolean collectCurrent(String type, Predicate<Placement> wanted, Map<String, Set<Placement>> sink, Set<String> read) {
+        boolean complete = true;
         for (int page = 0; page < MAX_PAGES; page++) {
             List<DocumentDescriptor> descriptors;
             try {
-                descriptors = descriptorStore.readDescriptors(DESCRIPTOR_TYPE, "", page, IDescriptorStore.NO_LIMIT, false);
+                descriptors = descriptorStore.readDescriptors(type, "", page, IDescriptorStore.NO_LIMIT, false);
             } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
-                LOGGER.debugf("Could not list the httpcalls configurations: %s", sanitize(e.getMessage()));
+                LOGGER.debugf("Could not list the %s configurations: %s", type, sanitize(e.getMessage()));
                 return false;
             }
             if (descriptors == null || descriptors.isEmpty()) {
@@ -242,7 +261,9 @@ public class ApiCallVaultPlacementGuard {
             if (id == null || id.getId() == null || !read.add(id.getId() + "/" + id.getVersion())) {
                 return true;
             }
-            Set<Placement> found = new LinkedHashSet<>(placements(apiCallsStore.read(id.getId(), id.getVersion()), this::expanded));
+            Set<Placement> found = new LinkedHashSet<>(LLM_TYPE.equals(uri.getHost())
+                    ? placements(llmStore.read(id.getId(), id.getVersion()), this::expanded)
+                    : placements(apiCallsStore.read(id.getId(), id.getVersion()), this::expanded));
             found.removeIf(wanted.negate());
             if (!found.isEmpty()) {
                 sink.put(resource, found);
@@ -263,11 +284,11 @@ public class ApiCallVaultPlacementGuard {
     }
 
     static String warning(Map<String, Set<Placement>> found, Mode mode) {
-        var text = new StringBuilder("[SECURITY] ").append(found.size()).append(" httpcalls configuration(s) send a vault secret that is "
+        var text = new StringBuilder("[SECURITY] ").append(found.size()).append(" httpcalls or LLM configuration(s) send a vault secret that is "
                 + "restricted to hosts as data, and the secret does not allow it (sendAsData). ");
         text.append(mode == Mode.ENFORCE
-                ? "These calls are REFUSED (" + VaultDataPlacement.MODE_PROPERTY + "=enforce):"
-                : "These calls are still sent (" + VaultDataPlacement.MODE_PROPERTY + "=warn) and would be refused under enforce:");
+                ? "These requests are REFUSED (" + VaultDataPlacement.MODE_PROPERTY + "=enforce):"
+                : "These requests are still sent (" + VaultDataPlacement.MODE_PROPERTY + "=warn) and would be refused under enforce:");
         int listed = 0;
         int total = 0;
         for (var entry : found.entrySet()) {
@@ -275,7 +296,7 @@ public class ApiCallVaultPlacementGuard {
                 total++;
                 if (listed < MAX_LISTED) {
                     listed++;
-                    text.append("\n  - ").append(sanitize(entry.getKey())).append(" call '").append(sanitize(placement.callName())).append("': ")
+                    text.append("\n  - ").append(sanitize(entry.getKey())).append(" ").append(sanitize(placement.where())).append(": ")
                             .append(sanitize(placement.use().secret().tenantId() + "/" + placement.use().secret().keyName())).append(" in ")
                             .append(sanitize(placement.use().field()));
                 }
@@ -286,7 +307,7 @@ public class ApiCallVaultPlacementGuard {
         }
         return text.append("\nWithout that permission, " + VaultDataPlacement.ALLOWED_PLACES + " Move the reference there, or allow it with PUT "
                 + "/secretstore/secrets/{tenantId}/{keyName}/grant {\"allowedAgents\": [the secret's current list], \"sendAsData\": true}. Whoever "
-                + "may write an httpcall with that secret can then read it if an allowed host returns, stores or forwards what it is sent.")
+                + "may write a configuration with that secret can then read it if an allowed host returns, stores or forwards what it is sent.")
                 .toString();
     }
 
@@ -308,32 +329,24 @@ public class ApiCallVaultPlacementGuard {
         for (ApiCall call : calls(configuration)) {
             Request request = call.getRequest();
             List<DataUse> uses = new ArrayList<>();
-            uses.addAll(CredentialPlacement.inBody(likely(request.getBody(), expand).text()));
-            uses.addAll(CredentialPlacement
-                    .inUrl(likely(ApiCallExecutor.targetDestination(configuration.getTargetServerUrl(), request.getPath()), expand).text()));
-            entries(request.getHeaders()).forEach((name, value) -> {
-                TemplateOutline outline = likely(value, expand);
-                // The branches of a section stand side by side here, one is sent: the value
-                // has no shape to judge, the name still counts.
-                if (!outline.sections() || CredentialPlacement.isDataHeaderName(name)) {
-                    uses.addAll(CredentialPlacement.inHeader(name, outline.text()));
-                }
-            });
-            entries(request.getQueryParams()).forEach((name, value) -> {
-                TemplateOutline outline = likely(value, expand);
-                if (!outline.sections() || !CredentialPlacement.isCredentialQueryName(name)) {
-                    uses.addAll(CredentialPlacement.inQueryParam(name, outline.text()));
-                }
-            });
-            uses.stream().distinct().forEach(use -> found.add(new Placement(call.getName(), use)));
+            uses.addAll(CredentialPlacement.inBody(TemplatePlacement.rendered(TemplatePlacement.expanded(request.getBody(), expand))));
+            uses.addAll(CredentialPlacement.inUrl(TemplatePlacement.rendered(TemplatePlacement
+                    .expanded(ApiCallExecutor.targetDestination(configuration.getTargetServerUrl(), request.getPath()), expand))));
+            entries(request.getHeaders())
+                    .forEach((name, value) -> uses.addAll(TemplatePlacement.likelyHeader(name, value, expand, false)));
+            entries(request.getQueryParams())
+                    .forEach((name, value) -> uses.addAll(TemplatePlacement.likelyQueryParam(name, value, expand)));
+            uses.stream().distinct().forEach(use -> found.add(new Placement("call '" + call.getName() + "'", use)));
         }
         return found;
     }
 
-    private static TemplateOutline likely(String template, UnaryOperator<String> expand) {
-        String expanded = template == null ? null : expand.apply(template);
-        TemplateOutline outline = TemplateOutline.of(expanded == null ? "" : expanded);
-        return new TemplateOutline(outline.text().replace(TemplateOutline.VALUE, 'x'), outline.sections(), outline.mayAddQuery());
+    /** The same for the custom headers and query parameters of each model. */
+    static List<Placement> placements(LlmConfiguration configuration, UnaryOperator<String> expand) {
+        List<Placement> found = new ArrayList<>();
+        VaultReferencePlacementGuard.forEachModel(configuration, (path, type, parameters) -> TemplatePlacement.likelyInModel(parameters, expand)
+                .stream().distinct().forEach(use -> found.add(new Placement(path, use))));
+        return found;
     }
 
     /**
@@ -357,32 +370,18 @@ public class ApiCallVaultPlacementGuard {
             uses.addAll(CredentialPlacement.inUrl(url.mayAddQuery() ? "" : variable < 0 ? path : path.substring(0, variable)));
             if (query >= 0) {
                 for (String pair : url.text().substring(query + 1).split("&")) {
-                    if (!dependsOnValue(pair)) {
+                    if (!TemplatePlacement.dependsOnValue(pair)) {
                         uses.addAll(CredentialPlacement.inQueryPair(pair));
                     }
                 }
             }
         }
-        entries(request.getHeaders()).forEach((name, value) -> {
-            TemplateOutline outline = TemplateOutline.of(value);
-            if (!outline.sections() && (CredentialPlacement.isDataHeaderName(name) || !dependsOnValue(outline.text()))) {
-                uses.addAll(CredentialPlacement.inHeader(name, outline.text()));
-            }
-        });
-        entries(request.getQueryParams()).forEach((name, value) -> {
-            TemplateOutline outline = TemplateOutline.of(value);
-            if (!outline.sections() && (!CredentialPlacement.isCredentialQueryName(name) || !dependsOnValue(outline.text()))) {
-                uses.addAll(CredentialPlacement.inQueryParam(name, outline.text()));
-            }
-        });
+        entries(request.getHeaders()).forEach((name, value) -> uses.addAll(TemplatePlacement.certainHeader(name, value, false)));
+        entries(request.getQueryParams()).forEach((name, value) -> uses.addAll(TemplatePlacement.certainQueryParam(name, value)));
         return uses;
     }
 
     private static final String VARIABLE = "${vars:";
-
-    private static boolean dependsOnValue(String outline) {
-        return outline.indexOf(TemplateOutline.VALUE) >= 0 || outline.contains(VARIABLE);
-    }
 
     /** Without the entries that have no name or no value. */
     private static Map<String, String> entries(Map<String, String> map) {

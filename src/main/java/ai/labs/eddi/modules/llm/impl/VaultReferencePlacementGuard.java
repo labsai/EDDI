@@ -12,7 +12,11 @@ import ai.labs.eddi.modules.llm.guardrails.impl.ClassifierGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.JudgeGuardrail;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.apicalls.impl.TemplatePlacement;
+import ai.labs.eddi.secrets.VaultDataPlacement;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
+import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
@@ -52,6 +56,14 @@ public class VaultReferencePlacementGuard {
 
     private final Map<String, Provider<ILanguageModelBuilder>> builders;
 
+    /** Null when built with {@code new}, where custom headers are not judged. */
+    private VaultDataPlacement vaultDataPlacement;
+
+    @Inject
+    public void useVaultDataPlacement(VaultDataPlacement placement) {
+        this.vaultDataPlacement = placement;
+    }
+
     @Inject
     public VaultReferencePlacementGuard(Map<String, Provider<ILanguageModelBuilder>> builders) {
         this.builders = builders;
@@ -65,6 +77,9 @@ public class VaultReferencePlacementGuard {
      */
     public void requireNone(Object document) {
         List<String> problems = problemsOf(document);
+        if (document instanceof LlmConfiguration llm) {
+            collectSentAsData(llm, problems);
+        }
         if (problems.isEmpty()) {
             return;
         }
@@ -73,6 +88,23 @@ public class VaultReferencePlacementGuard {
         body.put("problems", problems);
         throw new BadRequestException(message,
                 Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build());
+    }
+
+    /**
+     * A secret restricted to hosts in a custom header or query parameter that is
+     * not a credential: refused as in an httpcall, and under the same conditions
+     * (see {@code ApiCallVaultPlacementGuard#requireNone}). Not part of
+     * {@link #problemsOf}, which also decides whether an agent deploys: this one
+     * depends on the secret's grant, which changes without the configuration.
+     */
+    private void collectSentAsData(LlmConfiguration llm, List<String> problems) {
+        if (vaultDataPlacement == null || vaultDataPlacement.mode() != VaultGrantGate.Mode.ENFORCE) {
+            return;
+        }
+        forEachModel(llm, (path, type, parameters) -> TemplatePlacement.certainInModel(parameters).stream().distinct()
+                .filter(use -> SecretReference.DEFAULT_TENANT.equals(use.secret().tenantId())
+                        && vaultDataPlacement.isKnownUnsendable(use.secret()))
+                .forEach(use -> problems.add(VaultDataPlacement.describe(use, path))));
     }
 
     /**
@@ -96,7 +128,26 @@ public class VaultReferencePlacementGuard {
     }
 
     private void collect(LlmConfiguration config, List<String> problems) {
-        if (config.tasks() == null) {
+        forEachModel(config, (path, type, parameters) -> check(path, type, parameters, problems));
+    }
+
+    /** One model an LLM configuration builds. */
+    @FunctionalInterface
+    public interface ModelVisitor {
+        /**
+         * @param path
+         *            where its parameters stand, e.g. {@code tasks[0].parameters}
+         * @param type
+         *            the provider, possibly null
+         * @param parameters
+         *            what reaches its builder, possibly null
+         */
+        void visit(String path, String type, Map<String, String> parameters);
+    }
+
+    /** Visits every model the configuration's tasks build. */
+    public static void forEachModel(LlmConfiguration config, ModelVisitor visitor) {
+        if (config == null || config.tasks() == null) {
             return;
         }
         for (int i = 0; i < config.tasks().size(); i++) {
@@ -105,9 +156,9 @@ public class VaultReferencePlacementGuard {
                 continue;
             }
             String path = "tasks[" + i + "]";
-            check(path + ".parameters", task.getType(), modelParameters(task.getParameters()), problems);
-            checkGuardrails(path + ".inputGuardrails", task.getInputGuardrails(), problems);
-            checkGuardrails(path + ".outputGuardrails", task.getOutputGuardrails(), problems);
+            visitor.visit(path + ".parameters", task.getType(), modelParameters(task.getParameters()));
+            visitGuardrails(path + ".inputGuardrails", task.getInputGuardrails(), visitor);
+            visitGuardrails(path + ".outputGuardrails", task.getOutputGuardrails(), visitor);
             LlmConfiguration.ModelCascadeConfig cascade = task.getModelCascade();
             if (cascade == null) {
                 continue;
@@ -119,12 +170,12 @@ public class VaultReferencePlacementGuard {
                         continue;
                     }
                     String type = step.getType() != null && !step.getType().isBlank() ? step.getType() : task.getType();
-                    check(path + ".modelCascade.steps[" + s + "].parameters", type, step.getParameters(), problems);
+                    visitor.visit(path + ".modelCascade.steps[" + s + "].parameters", type, step.getParameters());
                 }
             }
             LlmConfiguration.JudgeModelConfig judge = cascade.getJudgeModel();
             if (judge != null) {
-                check(path + ".modelCascade.judgeModel.parameters", judge.getType(), judge.getParameters(), problems);
+                visitor.visit(path + ".modelCascade.judgeModel.parameters", judge.getType(), judge.getParameters());
             }
         }
     }
@@ -135,7 +186,7 @@ public class VaultReferencePlacementGuard {
      * parameter but the type's own — so those are judged against that provider's
      * credential keys, not the task's. Other guardrail types build no model.
      */
-    private void checkGuardrails(String path, List<LlmConfiguration.GuardrailConfig> guardrails, List<String> problems) {
+    private static void visitGuardrails(String path, List<LlmConfiguration.GuardrailConfig> guardrails, ModelVisitor visitor) {
         if (guardrails == null) {
             return;
         }
@@ -147,7 +198,7 @@ public class VaultReferencePlacementGuard {
             }
             Map<String, String> model = new HashMap<>(guardrail.getParameters());
             ownParameters.forEach(model::remove);
-            check(path + "[" + g + "].parameters", guardrail.getParameters().get(GUARDRAIL_PROVIDER), model, problems);
+            visitor.visit(path + "[" + g + "].parameters", guardrail.getParameters().get(GUARDRAIL_PROVIDER), model);
         }
     }
 

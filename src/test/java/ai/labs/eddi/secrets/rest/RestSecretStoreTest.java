@@ -295,20 +295,20 @@ class RestSecretStoreTest {
 
         for (boolean dryRun : new boolean[]{true, false}) {
             Map<String, Object> body = entityOf(rest.updateGrant("default", "llm-api-key", dryRun, sendAsData(null)));
-            assertEquals(List.of("eddi://x call 'login' in the request body"), body.get("httpcallsSendingAsData"));
+            assertEquals(List.of("eddi://x call 'login' in the request body"), body.get("configurationsSendingAsData"));
             assertTrue(String.valueOf(body.get("warning")).contains(dryRun ? "would be refused" : "are now refused"), String.valueOf(body));
         }
 
         // Allowed in the same request, or restricted already: nothing is cut off.
-        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(true))).containsKey("httpcallsSendingAsData"));
+        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(true))).containsKey("configurationsSendingAsData"));
         when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(pinned);
-        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(null))).containsKey("httpcallsSendingAsData"));
+        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(null))).containsKey("configurationsSendingAsData"));
 
         when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
         when(rest.apiCallPlacementGuard.callsPlacing(any())).thenThrow(new IllegalStateException("down"));
         Response stored = rest.updateGrant("default", "llm-api-key", false, sendAsData(null));
         assertEquals(200, stored.getStatus());
-        assertEquals(Boolean.FALSE, entityOf(stored).get("httpcallsSendingAsDataComplete"));
+        assertEquals(Boolean.FALSE, entityOf(stored).get("configurationsSendingAsDataComplete"));
     }
 
     @Test

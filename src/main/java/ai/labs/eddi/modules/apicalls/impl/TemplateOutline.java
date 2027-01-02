@@ -26,14 +26,22 @@ import java.util.regex.Pattern;
  *            whether an expression holds a literal {@code ?} that is not its
  *            {@code ?:} operator, so that it may start a URL's query
  */
-record TemplateOutline(String text, boolean sections, boolean mayAddQuery) {
+public record TemplateOutline(String text, boolean sections, boolean mayAddQuery) {
 
     /** Stands for the value of an expression. */
-    static final char VALUE = '\uFFFC';
+    public static final char VALUE = '\uFFFC';
 
     private static final Pattern REFERENCE = Pattern.compile("\\{(?:vault|eddivault|connection|vars|caller|context):[^{}\\s]*}");
 
-    static TemplateOutline of(String template) {
+    /** Whether nothing in the text comes from an expression or a section. */
+    public boolean isAuthorsText() {
+        return !sections && text.indexOf(VALUE) < 0;
+    }
+
+    public static TemplateOutline of(String template) {
+        if (template == null) {
+            return new TemplateOutline("", false, false);
+        }
         var text = new StringBuilder(template.length());
         boolean sections = false;
         boolean mayAddQuery = false;

@@ -18,9 +18,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
+import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
-import ai.labs.eddi.modules.apicalls.impl.DeployedApiCalls;
+import ai.labs.eddi.modules.apicalls.impl.DeployedConfigurations;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -106,7 +107,8 @@ class RestApiCallsStoreCallerTokenTest {
         when(secrets.getMetadata(any())).thenReturn(
                 new SecretMetadata("default", "k", null, null, null, null, "", List.of("*"), List.of("api.example.invalid")));
         rest.vaultPlacementGuard = new ApiCallVaultPlacementGuard(new VaultDataPlacement(secrets, "enforce"), secrets,
-                mock(IDocumentDescriptorStore.class), store, mock(GlobalVariableResolver.class), mock(DeployedApiCalls.class));
+                mock(IDocumentDescriptorStore.class), store, mock(ILlmStore.class), mock(GlobalVariableResolver.class),
+                mock(DeployedConfigurations.class));
         var inBody = config(WITH_USER_ID);
         inBody.getHttpCalls().getFirst().getRequest().setBody("q=${vault:k}");
 

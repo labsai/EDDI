@@ -94,7 +94,10 @@ class ApiCallExecutorDataPlacementTest {
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValue(any())).thenAnswer(inv -> {
             String value = inv.getArgument(0);
-            return value == null ? null : value.replace("${vars:team.key}", "${vault:provider-key}").replace("${vars:endpoint}", "v1/items?x=1");
+            return value == null
+                    ? null
+                    : value.replace("${vars:team.key}", "${vault:provider-key}").replace("${vars:endpoint}", "v1/items?x=1")
+                            .replace("${vars:plain.text}", "hello").replace("${vars:folded}", "a=1\r\n X-Title:");
         });
         CallerIdentityResolver callers = mock(CallerIdentityResolver.class);
         when(callers.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
@@ -214,7 +217,8 @@ class ApiCallExecutorDataPlacementTest {
 
     /** The three variants of the review's script a31c, and their relatives. */
     @ParameterizedTest
-    @ValueSource(strings = {"Authorization|Bearer ${vault:%s}", "X-Custom|${vault:%s}", "Cookie|a=b; session=${vault:%s}"})
+    @ValueSource(strings = {"Authorization|Bearer ${vault:%s}", "X-Custom-Key|${vault:%s}", "Authorization|Token token=${vault:%s}",
+            "Proxy-Authorization|PVEAPIToken=u@pam!id=${vault:%s}", "Cookie|a=b; session=${vault:%s}"})
     @DisplayName("a credential-shaped header resolves, dotted names included")
     void credentialHeaders(String header) throws Exception {
         String[] parts = header.split("\\|");
@@ -238,7 +242,10 @@ class ApiCallExecutorDataPlacementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"X-Title|${vault:provider-key}", "User-Agent|${vault:provider-key}", "X-Api-Key|AAAA BBBB ${vault:provider-key}",
+    @ValueSource(strings = {"X-Title|${vault:provider-key}", "X-OpenRouter-Title|${vault:provider-key}", "X-Custom|${vault:provider-key}",
+            "X-Api-Key|token=${vault:provider-key}", "Authorization|Token u={properties.lang} token=${vault:provider-key}",
+            "Authorization|Token ${vars:folded} ${vault:provider-key}", "Upstash-Forward-Token|${vault:provider-key}",
+            "User-Agent|${vault:provider-key}", "X-Api-Key|AAAA BBBB ${vault:provider-key}",
             "X-Api-Key|${vault:provider-key}x"})
     @DisplayName("a header that carries content, or text around the reference, is data")
     void dataHeaderRefused(String header) throws Exception {
@@ -260,13 +267,19 @@ class ApiCallExecutorDataPlacementTest {
 
     @Test
     @DisplayName("a name the template engine changes is refused, for vault and for variables")
-    void mangledNames() {
+    void mangledNames() throws Exception {
         for (String reference : List.of("${vault:a..b}", "${vars:team..key}")) {
             Request config = post("/v1", null);
             config.getHeaders().put("Authorization", "Bearer " + reference);
             assertThrows(Exception.class, () -> execute(config), reference);
         }
         verify(secretResolver, never()).resolveValue(any(), any());
+
+        // No credential behind it, so only the check of the name itself can see it.
+        Request plain = post("/v1", "{\"note\":\"${vars:plain..text}\"}");
+        var refused = assertThrows(Exception.class, () -> execute(plain));
+        assertTrue(String.valueOf(refused.getMessage()).contains("${vars:plain..text}"), refused.getMessage());
+        verify(request, never()).send();
     }
 
     @Test
