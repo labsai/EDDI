@@ -1,0 +1,2 @@
+Knows evidence sheets (it is not given them: they carry outside text), and why a
+filtered knowledge base is empty.

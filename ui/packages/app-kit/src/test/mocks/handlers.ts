@@ -6361,6 +6361,9 @@ export const backupSyncHandlers = [
   http.post("*/channelstore/channels/:id/watch/poll", () => new HttpResponse(null, { status: 202 })),
   http.post("*/channelstore/channels/:id/watch/items/:itemKey/redeliver", () => new HttpResponse(null, { status: 202 })),
 
+  // ── Evidence sheets (`IRestGroupEvidence`): none unless a test says otherwise ──
+  http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([])),
+
   http.get("*/channelstore/channels/:id", ({ params }) => {
     const channelId = params.id as string;
     const configs: Record<string, object> = {

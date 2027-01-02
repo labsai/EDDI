@@ -79,7 +79,9 @@ public class WorkspaceHandoffs {
         /** A {@code handoffConfig.onDecision} rule on discussion completion. */
         DECISION,
         /** A source watch found a new or changed feed item. */
-        WATCH
+        WATCH,
+        /** A used claim of an evidence sheet was corrected. */
+        CORRECTION
     }
 
     /** How the task entered this team's backlog. */

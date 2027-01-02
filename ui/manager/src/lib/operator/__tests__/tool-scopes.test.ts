@@ -287,6 +287,9 @@ describe("tool-scopes", () => {
       expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/watch/status");
       const granted = [...READ_ENDPOINTS, ...WRITE_ENDPOINTS];
       expect(granted.filter((e) => /watch\/(items|preview|poll)|redeliver/.test(e))).toEqual([]);
+      // Evidence sheets carry text from outside publishers, which must not reach
+      // an agent holding admin tools.
+      expect(granted.filter((e) => /\/evidence(\/|$)/.test(e))).toEqual([]);
     });
 
     it("never creates or revokes an owner report link, and never deletes a health profile", () => {

@@ -155,6 +155,22 @@ class McpGdprToolsTest {
     }
 
     @Test
+    void exportUserData_carriesTheEvidenceSheetsAndTheirCapFlag() throws Exception {
+        var sheets = List.of(new UserDataExport.EvidenceSheetExportEntry("s1", "g1", "Budget", "OPEN", 1, List.of(), null, null));
+        var export = new UserDataExport("user-1", Instant.now(), List.of(), List.of(), List.of(), List.of(), List.of(), 0, false,
+                List.of(), List.of(), Map.of(), List.of(), false, List.of(), false, List.of(), List.of(), false, sheets, true);
+        when(gdprService.exportUserData("user-1")).thenReturn(export);
+
+        tools.exportUserData("user-1");
+
+        ArgumentCaptor<Object> sent = ArgumentCaptor.forClass(Object.class);
+        verify(jsonSerialization).serialize(sent.capture());
+        Map<?, ?> map = (Map<?, ?>) sent.getValue();
+        assertEquals(sheets, map.get("evidenceSheets"));
+        assertEquals(true, map.get("evidenceSheetsTruncated"));
+    }
+
+    @Test
     void exportUserData_failedExportIsRecordedAs500() {
         when(gdprService.exportUserData("user-1")).thenThrow(new RuntimeException("Timeout"));
 

@@ -4,7 +4,7 @@
 
 ### What changed and why
 
-The first engine feature of [`planning/source-watch-and-newsroom-plan.md`](../../planning/source-watch-and-newsroom-plan.md). It knows nothing about news. The other three (evidence sheets, the near-copy check and knowledge base filters) land in a pull request of their own.
+The first engine feature of [`planning/source-watch-and-newsroom-plan.md`](../../planning/source-watch-and-newsroom-plan.md). It knows nothing about news. The other three (evidence sheets, the near-copy check and knowledge base filters) landed before it in their own pull request.
 
 - **Source watch** ([`docs/source-watch.md`](../source-watch.md)). A channel integration of type `watch` reads RSS and Atom feeds on a schedule and gives new (optionally changed) items to an agent, a group, or, with the new target type `BACKLOG`, to a standing team as one task per item. Every seen item is kept in a ledger on MongoDB and PostgreSQL. A delivery that fails or is interrupted is retried under the same delivery id, so an item can arrive twice; one that is given up or dropped is listed as failed. The first read is a baseline. Item, delivery and cost limits apply per watch. Endpoints: preview, status, items, poll now, redeliver.
   `limits.maxAttempts`, `limits.maxWaitingItems` and the deployment's preview rate (`eddi.watch.preview.max-per-minute`) are configurable, and the status answer reports the limits in effect.
@@ -30,4 +30,4 @@ The first engine feature of [`planning/source-watch-and-newsroom-plan.md`](../..
 
 ### What's next
 
-Evidence sheets, the near-copy check and knowledge base filters (their own pull request), then the newsroom example (plan section 8).
+The newsroom example (plan section 8).

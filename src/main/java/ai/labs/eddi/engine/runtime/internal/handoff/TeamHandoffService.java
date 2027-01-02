@@ -20,6 +20,7 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.HandoffOrigin;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.InboxItem;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Intake;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.library.QualifiedName;
@@ -609,10 +610,12 @@ public class TeamHandoffService {
      * receiving team that requires peer verification is then shown the task only
      * while that agent signs verifiably (see {@code TaskRecordView}). A
      * {@code DECISION} handoff renders the source group's decision record and names
-     * no agent; an inbox item a person accepts is not filed here.
+     * no agent; an inbox item a person accepts is not filed here. A
+     * {@code CORRECTION} carries the text of the member that changed the claim
+     * (none when a person did).
      */
     private static String writingAgentOf(HandoffRequest request) {
-        if (request.trigger() != WorkspaceHandoffs.Trigger.TOOL) {
+        if (request.trigger() == WorkspaceHandoffs.Trigger.DECISION) {
             return null;
         }
         if (request.sourceMemberAgentId() != null && !request.sourceMemberAgentId().isBlank()) {
@@ -631,6 +634,10 @@ public class TeamHandoffService {
      */
     private IntakeMode reviewedWhenUnverifiable(HandoffRequest request, AgentGroupConfiguration targetConfig, IntakeMode mode) {
         String writer = writingAgentOf(request);
+        if (writer == null && request.trigger() == WorkspaceHandoffs.Trigger.CORRECTION) {
+            // A person's correction quotes claim text an agent wrote and nobody signed.
+            writer = GroupSigningGuard.UNSIGNED_AUTHOR;
+        }
         if (mode != IntakeMode.AUTO || writer == null || recordsTrustAgentText.test(targetConfig, writer)) {
             return mode;
         }

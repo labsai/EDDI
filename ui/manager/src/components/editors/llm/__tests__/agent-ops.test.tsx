@@ -65,6 +65,12 @@ describe("withOpsTool", () => {
   });
 });
 
+describe("BUILT_IN_TOOLS", () => {
+  it("offers the evidence tools, which a whitelist otherwise withholds", () => {
+    expect(BUILT_IN_TOOLS).toContain("evidence");
+  });
+});
+
 describe("withOpsField", () => {
   it("writes a field and removes it again, leaving no empty block", () => {
     const set = withOpsField({}, "followUp", "maxHorizonDays", 60);

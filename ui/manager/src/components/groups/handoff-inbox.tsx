@@ -134,7 +134,9 @@ export function HandoffInbox({ groupId, items, nameOf, readOnly }: HandoffInboxP
                   ? t("teamHandoff.triggerDecision", "decision rule")
                   : origin.trigger === "WATCH"
                     ? t("teamHandoff.triggerWatch", "new feed item")
-                    : t("teamHandoff.triggerTool", "tool call")}
+                    : origin.trigger === "CORRECTION"
+                      ? t("teamHandoff.triggerCorrection", "corrected evidence")
+                      : t("teamHandoff.triggerTool", "tool call")}
                 {" · "}
                 {t("teamHandoff.hop", "hop {{n}}", { n: origin.hop })}
               </p>

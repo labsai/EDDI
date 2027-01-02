@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { http, HttpResponse } from "msw";
@@ -69,7 +69,8 @@ function LocationProbe() {
 function renderBoard(entry: string | { pathname: string; search?: string; state?: unknown }, user: Partial<AuthUser> | null = null) {
   // StrictMode runs effects twice on mount, as a dev build does: a question
   // handed in must still start one session.
-  return render(
+  const client = createTestQueryClient();
+  const view = render(
     <StrictMode>
     <AuthContext.Provider
       value={
@@ -79,7 +80,7 @@ function renderBoard(entry: string | { pathname: string; search?: string; state?
       }
     >
       <MemoryRouter initialEntries={[entry]}>
-        <QueryClientProvider client={createTestQueryClient()}>
+        <QueryClientProvider client={client}>
           <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test">
             <Routes>
               <Route
@@ -98,6 +99,7 @@ function renderBoard(entry: string | { pathname: string; search?: string; state?
     </AuthContext.Provider>
     </StrictMode>,
   );
+  return { ...view, client };
 }
 
 describe("WorkforceBoard — a question handed in", () => {
@@ -330,5 +332,138 @@ describe("WorkforceBoard — shared artifacts with versions", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("artifacts-drawer")).toBeNull());
     await waitFor(() => expect(toggle).toHaveFocus());
+  });
+});
+
+describe("WorkforceBoard — the team's evidence sheets", () => {
+  const sheet = {
+    id: "s1",
+    ownerGroupId: "grp1",
+    title: "Tram line facts",
+    status: "OPEN",
+    version: 2,
+    claims: [
+      { id: "c1", text: "The council voted 12 to 3.", status: "DISPUTED", note: "The minutes say 11 to 4.", sources: [{ url: "javascript:alert(1)", publisher: "Blog" }, { url: "https://council.example.org/minutes", publisher: "Council" }] },
+    ],
+  };
+  const conversation = () =>
+    http.get("*/groups/:groupId/conversations/:convId", ({ params }) => HttpResponse.json(conversationDoc(String(params.convId))));
+
+  it("shows claims, status, correction and only safe links", async () => {
+    server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([sheet])));
+    renderBoard("/workforce/grp1?conversation=gc-a");
+    const toggle = await screen.findByTestId("evidence-toggle");
+    expect(toggle).toHaveAccessibleName("Evidence sheets (1)");
+    toggle.focus();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByTestId("evidence-drawer-close")).toHaveFocus());
+    fireEvent.click((await screen.findByTestId("evidence-sheet-s1")).querySelector("summary")!);
+    const claim = await screen.findByTestId("evidence-claim-c1");
+    expect(claim).toHaveTextContent("Disputed");
+    expect(claim).toHaveTextContent("The minutes say 11 to 4.");
+    // One link only: the Council's. The javascript: source is plain text.
+    const link = screen.getByTestId("evidence-source-link");
+    expect(link).toHaveTextContent("Council");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("evidence-drawer")).toBeNull());
+  });
+
+  const evidenceQuery = (client: QueryClient) =>
+    client.getQueryCache().getAll().find((query) => JSON.stringify(query.queryKey).includes("evidence"));
+
+  it.each([
+    ["there are none", () => HttpResponse.json([])],
+    ["the caller may not read them", () => new HttpResponse(null, { status: 403 })],
+    ["the team is not found", () => new HttpResponse(null, { status: 404 })],
+  ])("offers no button when %s", async (_name, answer) => {
+    server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", answer));
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
+    await screen.findByText("Yes.");
+    await waitFor(() => expect(evidenceQuery(client)?.state.status).toMatch(/success|error/));
+    expect(screen.queryByTestId("evidence-toggle")).toBeNull();
+  });
+
+  it("offers the button when loading fails, says why in the panel, and loads on retry", async () => {
+    let failing = true;
+    server.use(
+      conversation(),
+      http.get("*/groupstore/groups/:groupId/evidence", () =>
+        failing ? new HttpResponse(null, { status: 500 }) : HttpResponse.json([sheet]),
+      ),
+    );
+    renderBoard("/workforce/grp1?conversation=gc-a");
+    const toggle = await screen.findByTestId("evidence-toggle");
+    expect(toggle).toHaveAccessibleName("Evidence sheets");
+    fireEvent.click(toggle);
+    const retry = await screen.findByTestId("evidence-retry");
+
+    failing = false;
+    fireEvent.click(retry);
+
+    expect(await screen.findByTestId("evidence-sheet-s1")).toBeInTheDocument();
+    expect(screen.getByTestId("evidence-toggle")).toHaveAccessibleName("Evidence sheets (1)");
+  });
+
+  it("closes the panel when the last sheet goes, and does not reopen it by itself", async () => {
+    let sheets: unknown[] = [sheet];
+    server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json(sheets)));
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
+    fireEvent.click(await screen.findByTestId("evidence-toggle"));
+    expect(await screen.findByTestId("evidence-drawer")).toBeInTheDocument();
+
+    sheets = [];
+    await evidenceQuery(client)!.fetch();
+    await waitFor(() => expect(screen.queryByTestId("evidence-toggle")).toBeNull());
+
+    sheets = [sheet];
+    await evidenceQuery(client)!.fetch();
+    expect(await screen.findByTestId("evidence-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("evidence-drawer")).toBeNull();
+  });
+
+  it("looks again when a discussion it polls finishes, also from an empty list", async () => {
+    let state = "IN_PROGRESS";
+    let sheets: unknown[] = [];
+    server.use(
+      http.get("*/groups/:groupId/conversations/:convId", ({ params }) => HttpResponse.json(conversationDoc(String(params.convId), { state }))),
+      http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json(sheets)),
+    );
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
+    await screen.findByText("Yes.");
+    await waitFor(() => expect(evidenceQuery(client)?.state.status).toBe("success"));
+
+    sheets = [sheet];
+    state = "COMPLETED";
+    await client.refetchQueries({ queryKey: ["groupConversations", "grp1", "gc-a"], exact: true });
+
+    expect(await screen.findByTestId("evidence-toggle")).toBeInTheDocument();
+  });
+
+  it("closes the panel when past discussions are opened from the empty board", async () => {
+    server.use(http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([sheet])));
+    renderBoard("/workforce/grp1");
+    const viewPast = await screen.findByTestId("board-view-past");
+    fireEvent.click(await screen.findByTestId("evidence-toggle"));
+    expect(await screen.findByTestId("evidence-drawer")).toBeInTheDocument();
+
+    fireEvent.click(viewPast);
+
+    await waitFor(() => expect(screen.queryByTestId("evidence-drawer")).toBeNull());
+  });
+
+  it("does not ask for them as an end user, who is refused", async () => {
+    let asked = false;
+    server.use(
+      conversation(),
+      http.get("*/groupstore/groups/:groupId/evidence", () => {
+        asked = true;
+        return HttpResponse.json([sheet]);
+      }),
+    );
+    renderBoard("/workforce/grp1?conversation=gc-a", { username: "alice" });
+    await screen.findByText("Yes.");
+    expect(screen.queryByTestId("evidence-toggle")).toBeNull();
+    expect(asked).toBe(false);
   });
 });

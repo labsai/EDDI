@@ -512,6 +512,15 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /groupstore/groups/{groupId}/lessons/consolidation",
   "GET /groupstore/groups/{groupId}/workspace/backlog/due-reviews",
   "GET /hitl/analytics/outcomes",
+  // Deliberately NOT granted: every evidence-sheet endpoint. `GET
+  // /groupstore/groups/{groupId}/evidence` and `…/{sheetId}` both return whole
+  // sheets: titles and claims written by agents, and excerpts quoted from outside
+  // publishers, which must not enter the context of an agent holding admin
+  // tools. Setting a claim's status is a person's judgement, and deleting a sheet
+  // has no undo. The team page shows the sheets.
+  // This does not keep all evidence text away: a correction task quotes the sheet
+  // title, the claim and the note, and the handoff inbox read above returns task
+  // descriptions (docs/evidence-sheets.md, "Known limits").
   // Team budgets (EDDI 6.7.0+): one team's budget this month and its history, and
   // the cross-team listing. Counters and adjustment reasons only, no conversation
   // content; VIEW on each group is checked by the backend.
