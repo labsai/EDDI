@@ -63,10 +63,18 @@ public class MeteredTokenUsage extends TokenUsage {
     private final int calls;
     private final int uncataloguedCalls;
     private final double catalogUsd;
+    private final boolean estimated;
 
     public MeteredTokenUsage(Integer inputTokens, Integer outputTokens, Integer totalTokens, int cacheReadTokens, int cacheWriteTokens,
             int reasoningTokens, int lcInputTokens, int lcCacheReadTokens, int lcCacheWriteTokens, int lcOutputTokens, String pricingModel,
             int calls, int uncataloguedCalls, double catalogUsd) {
+        this(inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, lcInputTokens, lcCacheReadTokens,
+                lcCacheWriteTokens, lcOutputTokens, pricingModel, calls, uncataloguedCalls, catalogUsd, false);
+    }
+
+    private MeteredTokenUsage(Integer inputTokens, Integer outputTokens, Integer totalTokens, int cacheReadTokens, int cacheWriteTokens,
+            int reasoningTokens, int lcInputTokens, int lcCacheReadTokens, int lcCacheWriteTokens, int lcOutputTokens, String pricingModel,
+            int calls, int uncataloguedCalls, double catalogUsd, boolean estimated) {
         super(inputTokens, outputTokens, totalTokens);
         this.cacheReadTokens = cacheReadTokens;
         this.cacheWriteTokens = cacheWriteTokens;
@@ -79,6 +87,7 @@ public class MeteredTokenUsage extends TokenUsage {
         this.calls = calls;
         this.uncataloguedCalls = uncataloguedCalls;
         this.catalogUsd = Double.isFinite(catalogUsd) && catalogUsd > 0 ? catalogUsd : 0.0;
+        this.estimated = estimated;
     }
 
     public int cacheReadTokens() {
@@ -127,6 +136,22 @@ public class MeteredTokenUsage extends TokenUsage {
 
     public double catalogUsd() {
         return catalogUsd;
+    }
+
+    /**
+     * Whether the provider reported no usage and these counts are
+     * {@link ReportedUsage}'s estimate from the text. An image, audio or a file
+     * counts as nothing in it, so a caller that knows what it sent should prefer
+     * its own. Not kept in a sum or in the map.
+     */
+    public boolean isEstimated() {
+        return estimated;
+    }
+
+    /** These counts, marked as an estimate. */
+    MeteredTokenUsage asEstimate() {
+        return new MeteredTokenUsage(inputTokenCount(), outputTokenCount(), totalTokenCount(), cacheReadTokens, cacheWriteTokens, reasoningTokens,
+                lcInputTokens, lcCacheReadTokens, lcCacheWriteTokens, lcOutputTokens, pricingModel, calls, uncataloguedCalls, catalogUsd, true);
     }
 
     /**

@@ -811,8 +811,8 @@ eddi_llm_cost_usd_total                     # Priced LLM spend in USD per model 
 eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|document|…)
 eddi_llm_pricing_explicit_zero_evaluations_total  # Pricing evaluations at an explicit 0 on a hosted (non-local) provider; tag: provider (a known provider type, else `other`). A partial zero counts too. A call can be priced more than once, so this is not a call count. Their spend is invisible to budgets
 eddi_llm_pricing_refused_total              # Calls refused by the strict unpriced policy; tags: site, reason (the policy)
-eddi_llm_usage_capped_total                 # Calls whose provider reported more tokens than the call can plausibly have used, charged at the cap; tags: provider (model type), kind (input|output|embedding)
-eddi_llm_usage_estimated_total              # Calls whose provider reported no usage, charged for an estimate from their characters; tag: provider
+eddi_llm_usage_capped_total                 # Calls whose provider reported more tokens than the call can plausibly have used, charged at the cap; tags: provider (model type), kind (input|output|embedding|model). `model`: the endpoint named a model that is dearer in the price catalog than the configured one, whose price was charged
+eddi_llm_usage_estimated_total              # Calls whose provider reported no usage, charged for an estimate from their text; tag: provider
 eddi_llm_price_catalog_entries              # Entries in the deployment price catalog (gauge)
 eddi_llm_price_catalog_oldest_asof_days     # Age of the oldest asOf in the catalog (gauge)
 eddi_llm_price_catalog_load_failures_total  # Failed catalog reads; the last good catalog is kept

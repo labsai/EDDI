@@ -33,7 +33,7 @@ public class PricingLimitsConfig {
     int maxInputTokensPerCall;
 
     @Inject
-    @ConfigProperty(name = "eddi.llm.pricing.max-output-tokens-per-call", defaultValue = "1000000")
+    @ConfigProperty(name = "eddi.llm.pricing.max-output-tokens-per-call", defaultValue = "200000")
     int maxOutputTokensPerCall;
 
     @PostConstruct

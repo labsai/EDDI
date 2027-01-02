@@ -66,11 +66,6 @@ public record PriceCatalogSnapshot(long revision, ModelPriceMatcher matcher, Unp
         return UnpricedPolicy.stricter(documentPolicy, floorPolicy);
     }
 
-    /** As {@link ModelPriceMatcher#match(String, String, String)}. */
-    public Optional<ModelPriceEntry> match(String provider, String responseModel, String requestModel) {
-        return matcher.match(provider, responseModel, requestModel);
-    }
-
     /** As {@link ModelPriceMatcher#match(String, String)}. */
     public Optional<ModelPriceEntry> match(String provider, String model) {
         return matcher.match(provider, model);

@@ -23,7 +23,8 @@ import org.jboss.logging.Logger;
  * The counts are the provider's word, so they are held to what the call can
  * have used, and estimated when there are none ({@link ReportedUsage}).
  * <p>
- * Metering never fails a call: any problem returns the response unchanged.
+ * Metering never fails a call: any problem returns the response with the
+ * reported counts held to the absolute maximums.
  */
 public final class UsageMetering {
 
@@ -72,15 +73,19 @@ public final class UsageMetering {
             if (raw instanceof MeteredTokenUsage) {
                 return response;
             }
-            if (isMissing(raw)) {
+            boolean estimated = isMissing(raw);
+            if (estimated) {
                 raw = ReportedUsage.estimate(request, response.aiMessage(), eddiType);
             }
             TokenUsage metered = UsageNormalizer.normalize(raw, eddiType, metadata.modelName(), requestModel(request), catalog, normalizeUsage,
                     ReportedUsage.Caps.of(request, origin));
+            if (estimated && metered instanceof MeteredTokenUsage counts) {
+                metered = counts.asEstimate();
+            }
             return response.toBuilder().metadata(withUsage(metadata, metered)).build();
         } catch (RuntimeException e) {
-            LOGGER.debugf("Token usage metering skipped: %s", e.getMessage());
-            return response;
+            LOGGER.warnf("Token usage metering failed (%s); the reported counts are held to the absolute maximums", e.getClass().getSimpleName());
+            return withCappedUsage(response);
         }
     }
 
@@ -99,6 +104,18 @@ public final class UsageMetering {
         }
         return ChatResponseMetadata.builder().id(metadata.id()).modelName(metadata.modelName()).finishReason(metadata.finishReason())
                 .tokenUsage(usage).build();
+    }
+
+    /** The way out when metering failed: never the counts as they were reported. */
+    private static ChatResponse withCappedUsage(ChatResponse response) {
+        try {
+            TokenUsage raw = response.metadata().tokenUsage();
+            return raw == null
+                    ? response
+                    : response.toBuilder().metadata(withUsage(response.metadata(), ReportedUsage.atMostTheMaximums(raw))).build();
+        } catch (RuntimeException e) {
+            return ChatResponse.builder().aiMessage(response.aiMessage()).build();
+        }
     }
 
     /** No counts at all: an answered call used some. */

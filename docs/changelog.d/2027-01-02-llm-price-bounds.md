@@ -20,8 +20,10 @@ Security review findings M9 (A8-1) and L9 (A8-2), and the related trust in repor
 - **Token counts** ([`ReportedUsage`](../../src/main/java/ai/labs/eddi/modules/llm/pricing/ReportedUsage.java)): charged up to what the
   request and its output limit allow, and never above two operator settings. A count above its cap is charged at the cap, logged
   with agent and conversation, and counted. The same holds for embeddings.
-- **Missing usage** is estimated from characters.
-- **Model name**: the configured model's catalog entry is the most a call is priced at.
+- **Missing usage** is estimated from the UTF-8 bytes of the text. The document bridge keeps its own estimate, which counts
+  the image.
+- **Model name**: the configured model's catalog entry is the most a call is priced at. A call whose endpoint named a dearer
+  one is counted (`eddi.llm.usage.capped`, `kind="model"`).
 - **Arithmetic**: token sums saturate. A cost that is not finite is unpriced instead of a priced $0. A reservation that
   cannot be computed is refused instead of skipped.
 - **Attribution**: the WARN for the charge that reaches the budget names the agent or group and the amount.

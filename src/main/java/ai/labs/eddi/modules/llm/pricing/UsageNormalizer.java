@@ -159,6 +159,9 @@ public final class UsageNormalizer {
         if (byRequest.isPresent()
                 && (entry == null
                         || catalogCost(byRequest.get(), in, cacheRead, cacheWrite, out) < catalogCost(entry, in, cacheRead, cacheWrite, out))) {
+            if (entry != null) {
+                ReportedUsage.countDearerModel(eddiType);
+            }
             entry = byRequest.get();
             matchedName = requestModel;
         }

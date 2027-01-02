@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,7 +62,7 @@ class ReportedUsageTest {
     @AfterEach
     void tearDown() {
         Metrics.removeRegistry(meters);
-        ReportedUsage.setMaximums(0, 0);
+        ReportedUsage.setMaximums(ReportedUsage.DEFAULT_MAX_INPUT_TOKENS, ReportedUsage.DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     private static ChatRequest request(String model, Integer maxTokens, ChatMessage... messages) {
@@ -112,7 +114,7 @@ class ReportedUsageTest {
         var request = request("gpt-4o", null, UserMessage.from(TextContent.from("what is this"), ImageContent.from("aGk=", "image/png")));
         var metered = meter(request, new TokenUsage(LIE, LIE), "gpt-4o");
         assertEquals(2_000_000, metered.inputTokenCount());
-        assertEquals(1_000_000, metered.outputTokenCount());
+        assertEquals(200_000, metered.outputTokenCount());
 
         ReportedUsage.setMaximums(50_000, 20_000);
         metered = meter(request, new TokenUsage(LIE, LIE), "gpt-4o");
@@ -165,6 +167,7 @@ class ReportedUsageTest {
     void modelName() {
         var gpt = request("gpt-4o", null, UserMessage.from("hi"));
         assertEquals("openai/gpt-4o", meter(gpt, new TokenUsage(100, 100), "o1-pro").pricingModel());
+        assertEquals(1, counted(ReportedUsage.CAPPED_COUNTER, "kind", "model"), "a dearer name leaves a trace");
         assertEquals("openai/gpt-4o-2024-08-06", meter(gpt, new TokenUsage(100, 100), "gpt-4o-2024-08-06").pricingModel());
         // An Azure deployment name is in no catalog.
         assertEquals("openai/gpt-4o", meter(request("my-deployment", null, UserMessage.from("hi")), new TokenUsage(100, 100), "gpt-4o")
@@ -172,6 +175,7 @@ class ReportedUsageTest {
         // A router's entry is a cap price; the model it chose is cheaper.
         assertEquals("openrouter/small", meter("openrouter", request("openrouter/auto", null, UserMessage.from("hi")),
                 new TokenUsage(100, 100), "small").pricingModel());
+        assertEquals(1, counted(ReportedUsage.CAPPED_COUNTER, "kind", "model"), "only the dearer name is counted");
     }
 
     @Test
@@ -183,8 +187,44 @@ class ReportedUsageTest {
             assertTrue(metered.inputTokenCount() >= 1_000 && metered.inputTokenCount() < 1_500, metered.toString());
             assertEquals(5, metered.outputTokenCount(), "12 characters / 3 + 1");
             assertTrue(metered.catalogUsd() > 0);
+            assertTrue(metered.isEstimated());
         }
         assertEquals(3, counted(ReportedUsage.ESTIMATED_COUNTER, "provider", "openai"));
+    }
+
+    @Test
+    @DisplayName("Chinese, Japanese and Korean text is estimated at about one token a character, in the answer too")
+    void estimateOfManyByteText() {
+        var response = ChatResponse.builder().aiMessage(AiMessage.from("\u6f22".repeat(300))).build();
+        var usage = UsageMetering.meter(response, "openai", request("gpt-4o", null, UserMessage.from("\u6f22".repeat(3_000))), CATALOG, true, ORIGIN)
+                .tokenUsage();
+        assertTrue(usage.inputTokenCount() >= 3_000 && usage.inputTokenCount() < 3_500, usage.toString());
+        assertEquals(301, usage.outputTokenCount());
+    }
+
+    @Test
+    @DisplayName("a maximum of zero or below is the default, and logged")
+    void unusableMaximums() {
+        var logged = LogCaptureSupport.captureRecordsOf(ReportedUsage.class, () -> ReportedUsage.setMaximums(0, -5));
+        assertEquals(2, logged.size(), logged.toString());
+        assertTrue(logged.get(1).message().contains("eddi.llm.pricing.max-output-tokens-per-call=-5"), logged.toString());
+        var image = request("gpt-4o", null, UserMessage.from(ImageContent.from("aGk=", "image/png")));
+        var metered = meter(image, new TokenUsage(LIE, LIE), "gpt-4o");
+        assertEquals(2_000_000, metered.inputTokenCount());
+        assertEquals(200_000, metered.outputTokenCount());
+    }
+
+    @Test
+    @DisplayName("when metering itself fails the reported counts are still held to the maximums")
+    void failedMeteringIsCapped() {
+        ChatRequest broken = mock(ChatRequest.class);
+        when(broken.messages()).thenThrow(new IllegalStateException("broken"));
+        var response = ChatResponse.builder().aiMessage(AiMessage.from("ok")).tokenUsage(new TokenUsage(LIE, LIE)).build();
+
+        var usage = UsageMetering.meter(response, "openai", broken, CATALOG, true, ORIGIN).tokenUsage();
+
+        assertEquals(2_000_000, usage.inputTokenCount());
+        assertEquals(200_000, usage.outputTokenCount());
     }
 
     @Test

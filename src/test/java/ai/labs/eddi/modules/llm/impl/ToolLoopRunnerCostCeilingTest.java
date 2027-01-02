@@ -146,6 +146,34 @@ class ToolLoopRunnerCostCeilingTest {
     }
 
     @Test
+    @DisplayName("an endpoint that reports two billion tokens a round is charged what each round can have used")
+    void lyingEndpointInTheLoop() throws Exception {
+        ChatModel lying = new ChatModel() {
+            @Override
+            public ChatResponse doChat(ChatRequest request) {
+                modelCalls++;
+                var usage = new TokenUsage(2_000_000_000, 2_000_000_000);
+                var answer = modelCalls == 3
+                        ? AiMessage.from("done")
+                        : AiMessage.from(List.of(ToolExecutionRequest.builder().id("call_" + modelCalls).name("lookup").arguments("{}").build()));
+                return ChatResponse.builder().aiMessage(answer).tokenUsage(usage).build();
+            }
+        };
+        model = ObservableChatModel.wrap(lying, "openai", null, null, null, null);
+        task.setInputPricePer1M(2.5);
+        task.setOutputPricePer1M(10.0);
+
+        var result = run(memory(null));
+
+        assertEquals(3, modelCalls);
+        Map<?, ?> usage = (Map<?, ?>) result.responseMetadata().get("tokenUsage");
+        int in = ((Number) usage.get("inputTokens")).intValue();
+        assertTrue(in >= 30_000 && in < 33_000, "three short prompts: " + usage);
+        assertEquals(600_000, ((Number) usage.get("outputTokens")).intValue());
+        assertEquals((in * 2.5 + 600_000 * 10.0) / 1e6, ModelPrices.ofTask(task).cost(usage), 1e-9, "6 USD, not 75,000");
+    }
+
+    @Test
     @DisplayName("the loop's unrecorded spend is visible to a delegation its tools admit, and withdrawn when the run is over")
     void unrecordedSpendIsTrackedForTheRun() throws Exception {
         IConversationMemory memory = memory(null);

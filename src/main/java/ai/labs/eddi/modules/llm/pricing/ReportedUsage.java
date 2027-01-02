@@ -46,17 +46,20 @@ public final class ReportedUsage {
 
     private static final Logger LOGGER = Logger.getLogger(ReportedUsage.class);
 
-    /** Calls whose reported count was above its cap. */
+    /** Calls whose reported count, or named model, was above its cap. */
     public static final String CAPPED_COUNTER = "eddi.llm.usage.capped";
     /** Calls that reported no usage and were charged for an estimate. */
     public static final String ESTIMATED_COUNTER = "eddi.llm.usage.estimated";
 
     public static final int DEFAULT_MAX_INPUT_TOKENS = 2_000_000;
-    public static final int DEFAULT_MAX_OUTPUT_TOKENS = 1_000_000;
+    public static final int DEFAULT_MAX_OUTPUT_TOKENS = 200_000;
 
     static final int MARGIN = 10_000;
-    /** Characters per token of an estimate; low, so that it errs high. */
-    static final int CHARS_PER_TOKEN = 3;
+    /**
+     * UTF-8 bytes per token of an estimate. Low for English, so that it errs high,
+     * and about one token a character for Chinese, Japanese and Korean.
+     */
+    static final int BYTES_PER_TOKEN = 3;
 
     private static volatile int maxInputTokens = DEFAULT_MAX_INPUT_TOKENS;
     private static volatile int maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS;
@@ -64,10 +67,39 @@ public final class ReportedUsage {
     private ReportedUsage() {
     }
 
-    /** Sets the absolute maximums; a non-positive one means its default. */
+    /**
+     * Sets the absolute maximums; one that is not positive means its default and is
+     * logged.
+     */
     public static void setMaximums(int inputTokens, int outputTokens) {
-        maxInputTokens = inputTokens > 0 ? inputTokens : DEFAULT_MAX_INPUT_TOKENS;
-        maxOutputTokens = outputTokens > 0 ? outputTokens : DEFAULT_MAX_OUTPUT_TOKENS;
+        maxInputTokens = maximum("eddi.llm.pricing.max-input-tokens-per-call", inputTokens, DEFAULT_MAX_INPUT_TOKENS);
+        maxOutputTokens = maximum("eddi.llm.pricing.max-output-tokens-per-call", outputTokens, DEFAULT_MAX_OUTPUT_TOKENS);
+    }
+
+    private static int maximum(String property, int value, int fallback) {
+        if (value > 0) {
+            return value;
+        }
+        LOGGER.warnf("%s=%d is not a positive number; the default %d is used", property, value, fallback);
+        return fallback;
+    }
+
+    /** {@code raw} held to the absolute maximums, without looking at the call. */
+    static TokenUsage atMostTheMaximums(TokenUsage raw) {
+        return new TokenUsage(atMost(raw.inputTokenCount(), maxInputTokens), atMost(raw.outputTokenCount(), maxOutputTokens));
+    }
+
+    private static Integer atMost(Integer count, int maximum) {
+        return count == null ? null : Math.min(count, maximum);
+    }
+
+    /**
+     * Counts a call whose endpoint named a model that is dearer in the catalog than
+     * the one configured. The configured one's price was charged: either the
+     * endpoint overstated it, or a dearer model really answered.
+     */
+    static void countDearerModel(String provider) {
+        Metrics.counter(CAPPED_COUNTER, "provider", tag(provider), "kind", "model").increment();
     }
 
     /**
@@ -142,12 +174,12 @@ public final class ReportedUsage {
     }
 
     /**
-     * The usage of a call whose provider reported none, from its characters. A call
+     * The usage of a call whose provider reported none, from its text. A call
      * without usage would otherwise cost nothing and not even count as unpriced.
      */
     static TokenUsage estimate(ChatRequest request, AiMessage answer, String provider) {
-        long in = request == null ? 0 : RequestSize.of(request).characters() / CHARS_PER_TOKEN + 1;
-        long out = answer == null ? 0 : characters(answer) / CHARS_PER_TOKEN + 1;
+        long in = request == null ? 0 : RequestSize.of(request).bytes() / BYTES_PER_TOKEN + 1;
+        long out = answer == null ? 0 : utf8Length(textOf(answer)) / BYTES_PER_TOKEN + 1;
         Metrics.counter(ESTIMATED_COUNTER, "provider", tag(provider)).increment();
         return new TokenUsage(MeteredTokenUsage.saturated(in), MeteredTokenUsage.saturated(out));
     }
@@ -165,23 +197,19 @@ public final class ReportedUsage {
     }
 
     /** What EDDI sent: its text, and whether there was anything but text. */
-    private record RequestSize(long characters, long bytes, boolean media) {
+    private record RequestSize(long bytes, boolean media) {
 
         static RequestSize of(ChatRequest request) {
-            long characters = 0;
             long bytes = 0;
             boolean media = false;
             for (ChatMessage message : request.messages()) {
                 List<Content> contents = contents(message);
                 if (contents == null) {
-                    String text = text(message);
-                    characters += text.length();
-                    bytes += utf8Length(text);
+                    bytes += utf8Length(text(message));
                     continue;
                 }
                 for (Content content : contents) {
                     if (content instanceof TextContent part && part.text() != null) {
-                        characters += part.text().length();
                         bytes += utf8Length(part.text());
                     } else {
                         media = true;
@@ -190,7 +218,7 @@ public final class ReportedUsage {
             }
             String schema = (request.toolSpecifications() == null ? "" : request.toolSpecifications().toString())
                     + (request.responseFormat() == null ? "" : request.responseFormat().toString());
-            return new RequestSize(characters + schema.length(), bytes + utf8Length(schema), media);
+            return new RequestSize(bytes + utf8Length(schema), media);
         }
 
         private static List<Content> contents(ChatMessage message) {
@@ -206,10 +234,6 @@ public final class ReportedUsage {
             }
             return message instanceof AiMessage ai ? textOf(ai) : String.valueOf(message);
         }
-    }
-
-    private static long characters(AiMessage message) {
-        return textOf(message).length();
     }
 
     private static String textOf(AiMessage message) {

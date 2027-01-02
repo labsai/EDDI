@@ -962,7 +962,8 @@ price above 10 USD.* Look for such prices before you upgrade. If one is right, r
 Otherwise correct it. Until then:
 
 - An LLM task, title, Dream, group or audio price above the maximum is ignored, with its partner: if only
-  `inputPricePer1M` is too high, `outputPricePer1M` is not used either. The price catalog applies. **Without a catalog entry the
+  `inputPricePer1M` is too high, `outputPricePer1M` is not used either. The price catalog applies. A `pricing` object (cache and long-context prices)
+  with one price above the maximum is ignored as a whole. **Without a catalog entry the
   agent runs at 0 USD and no longer counts against any budget**, unless `unpricedPolicy` refuses unpriced calls.
 - A tool or media-item price above the maximum is charged at the maximum.
 - A knowledge base source with a dollar budget whose price is ignored, and whose embedding model the catalog does not
@@ -979,7 +980,9 @@ The deployment's warnings or the log name the document. See
 *Affects every model call that is priced.* A count far above what the call can have used is charged at a cap, and a call whose
 provider reports no usage is now charged for an estimate; it used to cost nothing. Costs rise for providers
 that leave usage out, for example some OpenAI-compatible servers when streaming. When the requested and the reported model
-both have a catalog entry, the cheaper one now applies instead of the reported one. See
+both have a catalog entry, the cheaper one now applies instead of the reported one. `audit:token_usage` can therefore hold
+capped or estimated counts. A figure description without reported usage is charged as before, at the document bridge's own
+estimate. See
 [Reported token counts are checked](model-pricing.md#reported-token-counts-are-checked).
 
 ### Date filters on knowledge bases need a re-ingest

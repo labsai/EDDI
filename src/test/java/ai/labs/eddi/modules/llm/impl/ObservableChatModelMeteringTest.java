@@ -146,7 +146,7 @@ class ObservableChatModelMeteringTest {
         });
 
         assertTrue(completed.get().tokenUsage().inputTokenCount() < 11_000, completed.get().tokenUsage().toString());
-        assertEquals(1_000_000, completed.get().tokenUsage().outputTokenCount());
+        assertEquals(200_000, completed.get().tokenUsage().outputTokenCount());
         assertTrue(logged.stream().anyMatch(line -> line.message().contains("agent-mdc")), logged.toString());
     }
 

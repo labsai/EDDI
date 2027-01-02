@@ -144,8 +144,8 @@ limit of 10 000, so a model above the maximum can also be priced there.
   The agent's own `maxCostPerConversationUsd` does not prevent that, since the same author sets it. EDDI has no budget per
   agent that an operator sets. The tenant's budget is the limit, and the log
   [names the charge that reached it](tenant-quotas.md#finding-what-used-up-the-budget).
-  [Cost reservation](tenant-quotas.md#hard-ceiling-cost-reservation-opt-in) keeps the total from going past the budget, but
-  a call that fits into what is left is allowed.
+  [Cost reservation](tenant-quotas.md#hard-ceiling-cost-reservation-opt-in) largely keeps the total from going past the budget: what it
+  holds for a call is an estimate, false usage within the caps below can exceed it, and a call that fits into what is left is allowed.
 
 ### Reported token counts are checked
 
@@ -156,7 +156,7 @@ A count is therefore charged only up to what the call can plausibly have used:
 |---|---|
 | Input, text-only request | 2 × the UTF-8 bytes EDDI sent (messages, tool definitions, response schema) + 10 000 |
 | Output, when the call sets an output limit | 2 × that limit + 10 000 |
-| Any call; the only cap with images, audio or files, or without an output limit | `eddi.llm.pricing.max-input-tokens-per-call` (2 000 000) and `eddi.llm.pricing.max-output-tokens-per-call` (1 000 000) |
+| Any call; the only cap with images, audio or files, or without an output limit | `eddi.llm.pricing.max-input-tokens-per-call` (2 000 000) and `eddi.llm.pricing.max-output-tokens-per-call` (200 000) |
 | Embedding tokens | 2 × the characters embedded + 10 000 |
 
 Cached, reasoning and long-context tokens are parts of the input or output and are held to the same cap. A call above its
@@ -167,8 +167,10 @@ The cap can be wrong: a provider may add a long hidden prompt or run its own too
 against the output limit. Real spend above the cap is then undercounted. Watch the metric, and compare with the provider's
 bill if it rises. The two settings move only the absolute caps.
 
-A provider that reports **no usage** is charged for an estimate of one token per three characters, and
-`eddi.llm.usage.estimated` counts it. Images, audio and files are not part of the estimate.
+A provider that reports **no usage** is charged for an estimate of one token per three UTF-8 bytes of text: somewhat high
+for English, about one token per character for Chinese, Japanese and Korean. `eddi.llm.usage.estimated` counts it.
+Images, audio and files are not part of the estimate. A figure description by the
+[document bridge](document-handover.md) is charged for the bridge's own estimate instead, which counts the image.
 
 ### What gets priced where
 
@@ -249,7 +251,8 @@ Azure deployment, the model OpenRouter routed to) and the name that was requeste
 looked up. When only one has an entry, that one prices the call. When both have one, the
 entry that makes the call cheaper does: the requested model's entry is then the most a call
 can cost, so an endpoint cannot name a more expensive model than the one configured, and a
-router's cap price still gives way to the price of the model it chose. So an exact `gpt-4o` entry also prices a response from
+router's cap price still gives way to the price of the model it chose. If a more expensive model
+really answered, the call is undercounted; `eddi.llm.usage.capped` with `kind="model"` counts these calls. So an exact `gpt-4o` entry also prices a response from
 `gpt-4o-2024-08-06` requested as `gpt-4o`.
 
 ### Reference prices
