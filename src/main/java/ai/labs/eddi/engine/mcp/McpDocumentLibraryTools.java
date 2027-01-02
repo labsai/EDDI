@@ -243,10 +243,11 @@ public class McpDocumentLibraryTools {
     /**
      * A refusal of the library, with the status and message REST answers: the one
      * {@code NOT_FOUND} for anything not the caller's, {@code CONFLICT} for a
-     * withheld file, a full library or a file still being read, {@code UNAVAILABLE}
-     * for a store that could not be read. Its body is written for the caller and
-     * holds no internals. A team write refused because an agent's tool call made it
-     * keeps its own code: {@code FORBIDDEN} would read as a missing role.
+     * withheld file, a full library, a file still being read or one whose reading a
+     * restriction does not allow, {@code UNAVAILABLE} for a store that could not be
+     * read. Its body is written for the caller and holds no internals. A team write
+     * refused because an agent's tool call made it keeps its own code:
+     * {@code FORBIDDEN} would read as a missing role.
      */
     private String refusal(WebApplicationException e) {
         try {

@@ -54,8 +54,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * may ask a person who is not the file's owner: for a conversation or
  * personal-library file, one whose principal id is not the owner's user id; a
  * team-library file is refused whenever there is a person, until team
- * membership can be verified; and a file whose owner cannot be determined is refused too (fail
- * closed). Checked before anything is granted, by the rule in
+ * membership can be verified; and a file whose owner cannot be determined is
+ * refused too (fail closed). Checked before anything is granted, by the rule in
  * {@link DiscussionPeople}.
  * <p>
  * <strong>Cap.</strong> At most {@code maxShared} files per discussion, counted

@@ -81,7 +81,8 @@ class GroupShareToolTest {
 
     private GroupShareTool tool(List<GroupMember> members, int maxShared) {
         var policy = new SharePolicy(5, 10, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
-        return new GroupShareTool(memory, new AttachmentShareService(store, null, null), store, policy, registry, GC_ID, DiscussionPeople.of(PeopleFixtures.groupOf(members.toArray(GroupMember[]::new)), "group-1", null),
+        return new GroupShareTool(memory, new AttachmentShareService(store, null, null), store, policy, registry, GC_ID,
+                DiscussionPeople.of(PeopleFixtures.groupOf(members.toArray(GroupMember[]::new)), "group-1", null),
                 maxShared);
     }
 

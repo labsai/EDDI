@@ -177,8 +177,8 @@ public final class GroupGapsValidation {
     }
 
     /**
-     * {@link #peopleWhoMayBeAsked(AgentGroupConfiguration, GroupConversation)} for a
-     * discussion that has not started.
+     * {@link #peopleWhoMayBeAsked(AgentGroupConfiguration, GroupConversation)} for
+     * a discussion that has not started.
      *
      * @param runsAsMembersTurn
      *            whether it will run as a GROUP member's turn of another one

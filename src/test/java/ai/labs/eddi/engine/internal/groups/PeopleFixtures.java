@@ -38,7 +38,9 @@ public final class PeopleFixtures {
         return config;
     }
 
-    /** {@code config} with a facilitator that may escalate to {@code principalId}. */
+    /**
+     * {@code config} with a facilitator that may escalate to {@code principalId}.
+     */
     public static AgentGroupConfiguration escalatingTo(AgentGroupConfiguration config, String principalId) {
         config.setFacilitator(new FacilitatorConfig(true, "facilitator", List.of(FacilitatorMove.CONTINUE, FacilitatorMove.ESCALATE_HUMAN),
                 FacilitatorCheckpoint.EACH_PHASE, 5, principalId));

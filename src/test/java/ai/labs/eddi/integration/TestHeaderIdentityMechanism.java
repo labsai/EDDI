@@ -20,8 +20,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Test-only sign-in: the caller, their roles and groups are read from
- * request headers. It stands in for the identity provider in tests that need several
+ * Test-only sign-in: the caller, their roles and groups are read from request
+ * headers. It stands in for the identity provider in tests that need several
  * accounts with different roles and no Keycloak.
  * <p>
  * The bean exists only in an application built with
