@@ -677,6 +677,8 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   base is refused (400).
 - An embedding provider is refused if given an endpoint parameter it cannot
   honour (e.g. \`baseUrl\` on \`bedrock\`): docs/rag.md, "Embedding Providers".
+- \`knowledgeBases[].filters\` returns nothing: a chunk lacking the key is never
+  returned, and date filters need a re-ingest: docs/rag.md, "Metadata filters".
 - Documentation: the \`rag\` page (images: \`settings.media\` there).`;
 
 /**
@@ -1659,8 +1661,9 @@ your tool schemas do not cover it, not as a routine first step:
   answer before it is delivered. Each entry is {type, action, maxRetries,
   onExhausted, streaming, blockMessage, parameters}; type is prompt-injection
   (input), pii-redaction, regex-filter, max-length, classifier (both), judge,
-  json-object, expression or disclosure (output); an unknown type is refused at
-  save (400). action is block (default), redact, reprompt (output: re-ask the
+  json-object, expression, near-copy or disclosure (output); an unknown type is
+  refused at save (400). near-copy (docs/guardrails.md) flags wording copied
+  from the turn's sources and cannot redact. action is block (default), redact, reprompt (output: re-ask the
   same model, maxRetries default 2, max 5, then block) or warn. Parameters are
   plain strings, never templates. A guardrail that cannot decide (an error, a
   regex past its 250 ms, a classifier or judge model unreachable, slow or
@@ -1952,6 +1955,9 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
+- Evidence sheets (docs "evidence-sheets"): unverified claims and sources.
+  Another team reads one only if sharedWith and its readFrom list each other. You
+  do not read them.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
   /integrations/teams/messages, users "teams:<appId>:<tenantId>:<aadObjectId>",
   so one person is a separate user per bot): when
@@ -2050,6 +2056,7 @@ nothing smaller does.
 - HTTP tools: "httpcalls" · MCP: "mcp-server"
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
+- claims and sources of a team: "evidence-sheets"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
 - Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"

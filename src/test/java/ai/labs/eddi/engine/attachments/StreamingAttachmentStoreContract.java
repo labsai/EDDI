@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
@@ -244,10 +245,9 @@ public interface StreamingAttachmentStoreContract {
     @Test
     default void standardModeRefusesAboveTheGuardBeforeReadingAByte() throws Exception {
         PdfLikeStream source = new PdfLikeStream(SEED, LARGE);
-        AttachmentStoreException refused = assertThrows(AttachmentStoreException.class,
+        AttachmentRejectedException refused = assertThrows(AttachmentRejectedException.class,
                 () -> store().store(source, LARGE, "application/pdf", "big.pdf", CONVERSATION, "default", STREAM_USER, null,
                         QuotaMode.STANDARD));
-        assertFalse(refused instanceof AttachmentQuotaExceededException);
         assertTrue(refused.getMessage().contains("max size"), refused.getMessage());
         assertEquals(0, source.position(), "nothing read");
         assertNothingLeft(CONVERSATION);
@@ -263,7 +263,7 @@ public interface StreamingAttachmentStoreContract {
     @Test
     default void aMismatchedTypeIsRefusedOnTheFirstBytesAndLeavesNothing() throws Exception {
         PdfLikeStream source = new PdfLikeStream(SEED, LARGE);
-        AttachmentStoreException refused = assertThrows(AttachmentStoreException.class,
+        AttachmentRejectedException refused = assertThrows(AttachmentRejectedException.class,
                 () -> store().store(source, LARGE, "image/png", "fake.png", CONVERSATION, "default", STREAM_USER, null,
                         QuotaMode.LARGE_PER_USER));
         assertTrue(refused.getMessage().contains("MIME type mismatch"), refused.getMessage());
@@ -273,9 +273,9 @@ public interface StreamingAttachmentStoreContract {
 
     @Test
     default void aStreamShorterThanDeclaredLeavesNothing() throws Exception {
-        assertThrows(AttachmentStoreException.class, () -> store().store(new PdfLikeStream(SEED, LARGE - 1), LARGE, "application/pdf",
+        assertThrows(AttachmentRejectedException.class, () -> store().store(new PdfLikeStream(SEED, LARGE - 1), LARGE, "application/pdf",
                 "short.pdf", CONVERSATION, "default", STREAM_USER, null, QuotaMode.LARGE_PER_USER));
-        assertThrows(AttachmentStoreException.class, () -> store().store(new PdfLikeStream(SEED, 5_000), 5_001, "application/pdf",
+        assertThrows(AttachmentRejectedException.class, () -> store().store(new PdfLikeStream(SEED, 5_000), 5_001, "application/pdf",
                 "short.pdf", CONVERSATION, "default", STREAM_USER, null, QuotaMode.STANDARD));
         assertNothingLeft(CONVERSATION);
         assertEquals(0, store().pendingTombstones(null));
@@ -283,12 +283,24 @@ public interface StreamingAttachmentStoreContract {
 
     @Test
     default void aStreamLongerThanDeclaredLeavesNothing() throws Exception {
-        assertThrows(AttachmentStoreException.class, () -> store().store(new PdfLikeStream(SEED, LARGE + 1), LARGE, "application/pdf",
+        assertThrows(AttachmentRejectedException.class, () -> store().store(new PdfLikeStream(SEED, LARGE + 1), LARGE, "application/pdf",
                 "long.pdf", CONVERSATION, "default", STREAM_USER, null, QuotaMode.LARGE_PER_USER));
-        assertThrows(AttachmentStoreException.class, () -> store().store(new PdfLikeStream(SEED, 5_001), 5_000, "application/pdf",
+        assertThrows(AttachmentRejectedException.class, () -> store().store(new PdfLikeStream(SEED, 5_001), 5_000, "application/pdf",
                 "long.pdf", CONVERSATION, "default", STREAM_USER, null, QuotaMode.STANDARD));
         assertNothingLeft(CONVERSATION);
         assertEquals(0, store().pendingTombstones(null));
+    }
+
+    // ------------------------------------------------------------ outages
+
+    @Test
+    default void aBackendThatIsAwayIsAStoreFailureAndNoRefusal() throws Exception {
+        blobBackend().failWrites(true);
+        AttachmentStoreException failed = assertThrows(AttachmentStoreException.class,
+                () -> streamLarge(CONVERSATION, STREAM_USER, LARGE));
+        blobBackend().failWrites(false);
+        assertEquals(AttachmentStoreException.class, failed.getClass());
+        assertNothingLeft(CONVERSATION);
     }
 
     // ------------------------------------------------------------ quota

@@ -6264,6 +6264,9 @@ export const backupSyncHandlers = [
     });
   }),
 
+  // ── Evidence sheets (`IRestGroupEvidence`): none unless a test says otherwise ──
+  http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([])),
+
   http.get("*/channelstore/channels/:id", ({ params }) => {
     const channelId = params.id as string;
     const configs: Record<string, object> = {

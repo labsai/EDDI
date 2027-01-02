@@ -219,8 +219,9 @@ public class DocumentSummaryTools {
             }
             Integer pages = pageCount(root);
             if (pages == null) {
-                return "Not summarized: the number of pages of '" + name + "' is not known yet, so its cost cannot be estimated. "
-                        + "Call describeDocument first, then ask again.";
+                String unknown = "Not summarized: the number of pages of '" + name + "' is not known yet, so its cost cannot be estimated. ";
+                String processing = documentTools.pagesNotReadYet(root);
+                return unknown + (processing != null ? processing : "Call describeDocument first, then ask again.");
             }
             estimate = summaries.roughEstimate(pages, request, model);
         }

@@ -195,6 +195,7 @@ Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachm
 | `400 ATTACHMENT_TOO_LARGE` | Above `eddi.attachments.large.max-size-bytes` (or above `eddi.attachments.max-size-bytes` with large uploads off) |
 | `400 ATTACHMENT_TYPE_NOT_ALLOWED` | A large or fetched file whose first bytes are not an allowed type |
 | `400 ATTACHMENT_REJECTED` | A quota (`"quota": "user"`), a content check, or no user on the conversation |
+| `500 ATTACHMENT_UPLOAD_FAILED` | The database or the file storage failed. The file was not refused and may be sent again |
 | `400 URL_UPLOAD_REFUSED` | A URL that is not `http`/`https`, a refused address or redirect, a status other than `200`, a body over the cap, a timeout |
 | `404 URL_UPLOAD_DISABLED` | `from-url` with large uploads off |
 | `404 CONVERSATION_NOT_FOUND` | The conversation was deleted while the file was being fetched or stored (a permanent delete that begins during an upload, multipart too, removes the file again) |
@@ -232,6 +233,8 @@ eddi.attachments.max-total-bytes-per-user=4294967296
 Every node of a cluster must run this release or later before large uploads are switched on: an older node reads a file in a blob backend as empty.
 
 An unknown `storageRef` answers `404` (`ATTACHMENT_NOT_FOUND`), and so does a blob the conversation may not access — with the identical body, so a caller cannot use the endpoint to learn whether someone else's reference exists, and no response names the owning conversation. The same holds inside a conversation: a `storageRef` that cannot be read is noted in `attachments:errors` and told to the model with one fixed reason ("it does not exist or is not part of this conversation").
+
+When the store fails, listing, downloading, reading the structure and deleting answer `500` (`ATTACHMENT_STORE_ERROR`); when it could not be checked whether the user still belongs to the team a document comes from, downloading and reading the structure answer `503` (`UNAVAILABLE`). A `HEAD` request answers with the headers of the download, `Content-Length` included.
 
 Text the engine inlines from an attachment (text files, extracted PDF text) is third-party data: it is wrapped in the same `[retrieved context …]` envelope as retrieved (RAG) context, and the file name and media type shown in front of it are stripped of line breaks, control characters and brackets and capped at 100 characters.
 
@@ -272,7 +275,7 @@ Quotas are enforced atomically: the usage is counted and the blob stored under o
 | `201` | File stored successfully |
 | `400` | No file provided, file exceeds `eddi.attachments.max-size-bytes`, the content does not match the declared type, or a quota is full (`quota` names which) |
 | `413` / `411` | The request body passed the HTTP body limit, or arrived without a `Content-Length`. The limit is `eddi.http.limits.default-max-body-size`, raised automatically to fit an attachment at `eddi.attachments.max-size-bytes` base64-encoded — so raising the attachment limit raises it too, up to `quarkus.http.limits.max-body-size` (60 MB), which it cannot exceed. Above about 44 MB of attachment, raise that ceiling as well; a WARN at startup names the value needed. See [configuration-reference.md](configuration-reference.md#security--authentication) |
-| `500` | Storage or I/O error |
+| `500` | Storage or I/O error (`ATTACHMENT_UPLOAD_FAILED`): the file was not refused and may be sent again |
 
 #### Derived files
 

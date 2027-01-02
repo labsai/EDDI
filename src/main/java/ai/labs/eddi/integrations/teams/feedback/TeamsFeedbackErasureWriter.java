@@ -92,8 +92,8 @@ public class TeamsFeedbackErasureWriter implements AsyncErasureWriter {
                 return;
             }
             // An earlier attempt whose check failed may have left a removal of this row
-            // behind; its retry would delete what is stored now. Cleared first, so the
-            // retry cannot run between the write and the clearing.
+            // behind; its retry would delete what is stored now. Cleared first, so a
+            // retry that starts after the write no longer finds it.
             guard.cancelPendingRemoval(NAME, rowId);
             try {
                 write.run();

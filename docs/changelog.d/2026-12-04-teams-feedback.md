@@ -121,9 +121,11 @@ Citations are not part of it (see below).
 - A click that is refused, or that fails before the store is reached, no longer risks deleting the user's earlier rating:
   `ConversationRatingWriter.rate` reports every failure of its checks as such, and only a failure of the store itself is
   taken back.
-- Known limit: when the tombstones cannot be read after a write *and* taking the rating back fails too, a removal stays
-  owed until the next maintenance run (five minutes at most). A rating the same user gives for that reply over REST in
-  between is removed with it; one given in Teams is not.
+- Known limits, all after a double failure (the tombstones cannot be read after a write *and* taking the rating back
+  fails too), which leaves a removal owed until the next maintenance run (five minutes at most). A rating the same user
+  gives for that reply over REST in between is removed with it, and so is one given in Teams while that run is already
+  under way. A second Teams click clears the owed removal even when its own rating is then refused, so the first one
+  stays although its sender saw an error.
 - **EDDI's own notices** ("produced no text", "was not stored") no longer carry the AI label or buttons.
 - A reply's row outlives the rating window by 30 days, because the window moves with the conversation's last activity.
 - The turn is matched on every key its snapshot shows, not only on the keys both have. Storing the row is tried three times.

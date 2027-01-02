@@ -49,6 +49,7 @@ import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Array;
 import java.sql.Connection;
@@ -245,6 +246,29 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
         store.derivedMaxSlicesPerSource = limits.maxSlicesPerSource();
         store.derivedMaxSliceBytesPerSource = limits.maxSliceBytesPerSource();
         store.derivedMaxTextBytesPerSource = limits.maxTextBytesPerSource();
+    }
+
+    /**
+     * Refusals and failures are told apart by type: what the upload endpoint
+     * answers 400 or 500 for.
+     */
+    @Test
+    void anUploadWhileTheTableIsAwayIsAStoreFailureAndNoRefusal() throws Exception {
+        byte[] text = "hello".getBytes(StandardCharsets.UTF_8);
+        execute("ALTER TABLE attachments RENAME TO attachments_away");
+        try {
+            IAttachmentStore.AttachmentStoreException loaded = assertThrows(IAttachmentStore.AttachmentStoreException.class,
+                    () -> store.store(text, "text/plain", "a.txt", OWNER, "default", "user-1"));
+            IAttachmentStore.AttachmentStoreException streamed = assertThrows(IAttachmentStore.AttachmentStoreException.class,
+                    () -> store.store(new ByteArrayInputStream(text), text.length, "text/plain", "a.txt", OWNER, "default", "user-1", null,
+                            QuotaMode.STANDARD));
+            assertEquals(IAttachmentStore.AttachmentStoreException.class, loaded.getClass());
+            assertEquals(IAttachmentStore.AttachmentStoreException.class, streamed.getClass());
+            assertThrows(IAttachmentStore.AttachmentRejectedException.class,
+                    () -> store.store(new byte[0], "text/plain", "a.txt", OWNER, "default", "user-1"));
+        } finally {
+            execute("ALTER TABLE attachments_away RENAME TO attachments");
+        }
     }
 
     @Override

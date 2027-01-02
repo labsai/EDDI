@@ -308,10 +308,10 @@ class A2AInboundFilesTest {
         }
 
         @Test
-        @DisplayName("a store failure never hands the store's message to the peer, and undoes the files already stored")
+        @DisplayName("a store failure is no refusal of the peer's file, and undoes the files already stored")
         void storeFailureUndoesAndHidesDetail() {
             store.failOnStore(2);
-            InvalidA2ARequestException e = refused(() -> files(InboundFileMode.INLINE).store(
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> files(InboundFileMode.INLINE).store(
                     List.of(inline("a.pdf", "application/pdf", PDF), inline("b.pdf", "application/pdf", PDF)), CONVERSATION, PEER));
             assertFalse(e.getMessage().contains("mongodb"), e.getMessage());
             assertTrue(store.blobs.isEmpty());
@@ -476,18 +476,30 @@ class A2AInboundFilesTest {
         }
 
         @Test
-        @DisplayName("a copy refused part-way removes the copies made and the originals not yet moved")
+        @DisplayName("an original the store cannot read at the moment is a failure, not a refusal, and leaves no file")
+        void unreadableOriginalIsAFailure() {
+            A2AInboundFiles inbound = files(InboundFileMode.INLINE);
+            Map<String, Context> original = inbound.store(List.of(inline("a.pdf", "application/pdf", PDF)), CONVERSATION, PEER);
+            store.failReads();
+
+            assertThrows(IllegalStateException.class, () -> inbound.rehome(original, CONVERSATION, OTHER_CONVERSATION, PEER));
+
+            assertTrue(store.blobs.isEmpty());
+        }
+
+        @Test
+        @DisplayName("a copy that fails part-way removes the copies made and the originals not yet moved")
         void partialFailureLeavesNoFile() {
             A2AInboundFiles inbound = files(InboundFileMode.INLINE);
             Map<String, Context> original = inbound.store(
                     List.of(inline("a.pdf", "application/pdf", PDF), inline("b.pdf", "application/pdf", PDF),
                             inline("c.pdf", "application/pdf", PDF)),
                     CONVERSATION, PEER);
-            // stores 1-3 were the originals; the 4th is the first copy, the 5th (refused)
+            // stores 1-3 were the originals; the 4th is the first copy, the 5th (failing)
             // the second
             store.failOnStore(5);
 
-            refused(() -> inbound.rehome(original, CONVERSATION, OTHER_CONVERSATION, PEER));
+            assertThrows(IllegalStateException.class, () -> inbound.rehome(original, CONVERSATION, OTHER_CONVERSATION, PEER));
 
             assertTrue(store.blobs.isEmpty(), "neither a copy nor an unmoved original stays behind");
         }

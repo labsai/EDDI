@@ -266,6 +266,7 @@ class CascadingModelExecutorPartialExchangeTest {
         assertEquals("timeout", result.trace().getFirst().get("status"));
         assertEquals(2, result.trace().getFirst().get("completedToolMessages"), result.trace().toString());
         assertEquals(2, result.trace().get(1).get("carriedToolMessages"), result.trace().toString());
+        assertEquals(1, toolResults(result.agentResult().toolExchange()), "what the answer is compared with holds the carried result too");
     }
 
     @Test

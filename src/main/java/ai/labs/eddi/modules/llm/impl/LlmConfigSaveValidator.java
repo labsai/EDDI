@@ -135,6 +135,7 @@ public final class LlmConfigSaveValidator {
                 continue;
             }
             String path = "tasks[" + i + "]";
+            KnowledgeBaseFilters.addProblems(task.getKnowledgeBases(), path, problems);
             if (!hasConfiguredCascade(task)) {
                 checkProvider(path + ".type", task.getType(), problems);
             }

@@ -18,6 +18,7 @@ public final class FaultInjectingBlobBackend implements BlobBackend {
     private final BlobBackend delegate;
     private volatile boolean failDeletes;
     private volatile boolean failReads;
+    private volatile boolean failWrites;
 
     public FaultInjectingBlobBackend(BlobBackend delegate) {
         this.delegate = delegate;
@@ -34,6 +35,17 @@ public final class FaultInjectingBlobBackend implements BlobBackend {
      */
     public void failReads(boolean fail) {
         this.failReads = fail;
+    }
+
+    /** Every {@link #put} fails while set, as an unreachable backend does. */
+    public void failWrites(boolean fail) {
+        this.failWrites = fail;
+    }
+
+    private void requireWritable() throws IOException {
+        if (failWrites) {
+            throw new IOException("injected: backend unreachable");
+        }
     }
 
     /** The keys the real backend holds, partial objects included. */
@@ -74,11 +86,13 @@ public final class FaultInjectingBlobBackend implements BlobBackend {
 
     @Override
     public void put(String key, InputStream in, long declaredLength, long maxBytes) throws IOException {
+        requireWritable();
         delegate.put(key, in, declaredLength, maxBytes);
     }
 
     @Override
     public void put(String key, InputStream in, long declaredLength, long maxBytes, WriteFence fence) throws IOException {
+        requireWritable();
         delegate.put(key, in, declaredLength, maxBytes, fence);
     }
 

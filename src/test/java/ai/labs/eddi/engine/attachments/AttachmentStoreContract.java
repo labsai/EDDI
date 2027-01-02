@@ -9,10 +9,12 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -170,7 +172,15 @@ public interface AttachmentStoreContract {
         Attachment stored = store().store(PNG, "application/octet-stream", "photo.png", OWNER, "default", null);
         assertEquals("application/octet-stream", stored.mimeType());
 
-        assertThrows(AttachmentStoreException.class, () -> store().store(PNG, "application/pdf", "photo.pdf", OWNER, "default", null));
+        assertThrows(AttachmentRejectedException.class, () -> store().store(PNG, "application/pdf", "photo.pdf", OWNER, "default", null));
+    }
+
+    @Test
+    default void anEmptyAndATooLargeFileAreRefused() {
+        assertThrows(AttachmentRejectedException.class, () -> store().store(new byte[0], "text/plain", "a.txt", OWNER, "default", null));
+        byte[] tooLarge = new byte[2 * 1_048_576];
+        Arrays.fill(tooLarge, (byte) 'a');
+        assertThrows(AttachmentRejectedException.class, () -> store().store(tooLarge, "text/plain", "a.txt", OWNER, "default", null));
     }
 
     // ----------------------------------------------------- owner/grantee/stranger

@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
@@ -57,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -84,6 +86,7 @@ class DocumentSummaryToolsTest {
     private ConversationMemory memory;
     /** The version the summary model's configuration is read at. */
     private int llmVersion = 1;
+    private int summariesPerTurn = 1;
 
     @BeforeEach
     void setUp() {
@@ -122,11 +125,17 @@ class DocumentSummaryToolsTest {
         return new SummaryRequest(SummaryRequest.VERSION, llm, "agent-a", "AUTO", 10, 12_000, 500, 60, 300, 12, 4, 4, maxCost, null, List.of());
     }
 
+    private DocumentTools documentTools() {
+        return new DocumentTools(memory, store, structure, new AttachmentTextExtractor(10_000), SplitConfig.defaults(), TurnCounter.local(), 10);
+    }
+
     private DocumentSummaryTools tools(SummaryRequest template) {
-        DocumentTools documentTools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(10_000), SplitConfig.defaults(),
-                TurnCounter.local(), 10);
+        return tools(template, documentTools());
+    }
+
+    private DocumentSummaryTools tools(SummaryRequest template, DocumentTools documentTools) {
         return new DocumentSummaryTools(memory, store, structure, documentTools, summaries, template,
-                TurnCounter.onStep(memory, DocumentSummaryTools.KEY_SUMMARIES_PREFIX + "t"), 1);
+                TurnCounter.onStep(memory, DocumentSummaryTools.KEY_SUMMARIES_PREFIX + "t"), summariesPerTurn);
     }
 
     /** The request as the tool makes it: pinned to the version read. */
@@ -173,6 +182,86 @@ class DocumentSummaryToolsTest {
                 .thenThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "the file cannot be read at the moment; try again later"));
         assertEquals("Not summarized: the file cannot be read at the moment; try again later.",
                 tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, null));
+        verify(jobs, never()).request(any());
+    }
+
+    private static DocumentJob readingJob(State state, String reason) {
+        return new DocumentJob("65a1b2c3d4e5f60718293a98", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, Progress.NONE, reason, NOW, NOW);
+    }
+
+    /** What the tool says of a large file whose pages are not counted. */
+    private String askedWithReadingJob(State state, String reason) {
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(readingJob(state, reason)));
+        return askedAsLargeDocument();
+    }
+
+    private String askedAsLargeDocument() {
+        return askedAsLargeDocument(EffectiveDocumentsConfig.defaults().large(), 1);
+    }
+
+    private String askedAsLargeDocument(EffectiveDocumentsConfig.Large threshold, long memoryGuardBytes) {
+        summariesPerTurn = 10;
+        DocumentTools large = documentTools().withLargeDocuments(new DocumentProcessing(() -> jobs, () -> store, () -> 50), threshold,
+                memoryGuardBytes);
+        return tools(template(LLM, 5.0), large).summarizeDocument("book.pdf", null, null);
+    }
+
+    private static final String PAGES_UNKNOWN = "Not summarized: the number of pages of 'book.pdf' is not known yet, so its cost cannot be "
+            + "estimated. ";
+
+    @Test
+    @DisplayName("a reading job that ended without a result is the reason, not advice that cannot help")
+    void readingJobFailed() {
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(null, null, "the queue is full"));
+        String failed = askedWithReadingJob(State.FAILED, "the file is damaged");
+        assertTrue(failed.startsWith(PAGES_UNKNOWN + "Processing: failed: the file is damaged."), failed);
+        assertFalse(failed.contains("describeDocument"), failed);
+
+        // A damaged file: a new request answers with the same ended job.
+        DocumentJob ended = readingJob(State.FAILED, "the stored file is damaged");
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(ended, null, null));
+        String damaged = askedWithReadingJob(State.FAILED, "the stored file is damaged");
+        assertTrue(damaged.startsWith(PAGES_UNKNOWN + "Processing: failed: the stored file is damaged."), damaged);
+        assertFalse(damaged.contains("describeDocument") || damaged.contains("later turn"), damaged);
+
+        String cancelled = askedWithReadingJob(State.CANCELLED, null);
+        assertTrue(cancelled.startsWith(PAGES_UNKNOWN + "Processing: "), cancelled);
+        assertFalse(cancelled.contains("describeDocument") || cancelled.contains("later turn"), cancelled);
+    }
+
+    @Test
+    @DisplayName("a reading job that waits or runs is named, and to ask again later")
+    void readingJobUnderWay() {
+        for (State state : List.of(State.QUEUED, State.RUNNING)) {
+            String answer = askedWithReadingJob(state, null);
+            assertTrue(answer.startsWith(PAGES_UNKNOWN + "Processing: "), answer);
+            assertTrue(answer.endsWith(". Ask again in a later turn."), answer);
+            assertFalse(answer.contains("describeDocument"), answer);
+        }
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a reading state that cannot be read now is named for a file too large to load; a smaller one can still be described")
+    void readingStateUnavailable() {
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenThrow(new IllegalStateException("the job store is away"));
+
+        assertEquals(PAGES_UNKNOWN + "Processing: the processing status could not be read. Ask again in a later turn.", askedAsLargeDocument());
+
+        EffectiveDocumentsConfig.Large defaults = EffectiveDocumentsConfig.defaults().large();
+        EffectiveDocumentsConfig.Large largeBySize = new EffectiveDocumentsConfig.Large(defaults.thresholdPages(), 1, defaults.processOnUpload(),
+                defaults.onReady(), defaults.summary());
+        assertEquals(PAGES_UNKNOWN + "Call describeDocument first, then ask again.", askedAsLargeDocument(largeBySize, 1_000));
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("without a reading job, or for a file read in the turn, describeDocument brings the number")
+    void noReadingJob() {
+        String advice = PAGES_UNKNOWN + "Call describeDocument first, then ask again.";
+        assertEquals(advice, askedAsLargeDocument());
+        assertEquals(advice, tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, null));
         verify(jobs, never()).request(any());
     }
 

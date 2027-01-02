@@ -97,6 +97,10 @@ public interface IAttachmentStore {
      *            per-user quota
      * @throws AttachmentQuotaExceededException
      *             if a quota would be exceeded
+     * @throws AttachmentRejectedException
+     *             if the file is empty, too large, or not of its declared type
+     * @throws AttachmentStoreException
+     *             if the store fails
      */
     Attachment store(byte[] bytes, String declaredMime, String filename,
                      String conversationId, String tenantId, String userId)
@@ -573,9 +577,11 @@ public interface IAttachmentStore {
      *            {@link QuotaMode#LARGE_PER_USER}, which needs a {@code userId}
      * @throws AttachmentQuotaExceededException
      *             if the quota is full, or the reservation is gone or too small
+     * @throws AttachmentRejectedException
+     *             if the content does not match its type, or the length is wrong or
+     *             too large for the mode
      * @throws AttachmentStoreException
-     *             if the content does not match its type, the length is wrong or
-     *             too large for the mode, or the store or the backend fails
+     *             if the store or the backend fails
      */
     Attachment store(InputStream in, long declaredLength, String declaredMime, String filename, String conversationId,
                      String tenantId, String userId, String reservationId, QuotaMode quotaMode)
@@ -998,6 +1004,23 @@ public interface IAttachmentStore {
         }
 
         public AttachmentStoreException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
+     * Thrown when an upload is refused for what it is: empty, larger than allowed,
+     * not of the length announced, or of another type than declared. The same file
+     * is refused again, and the message may be shown to whoever sent it. A store
+     * that <em>failed</em> stays a plain {@link AttachmentStoreException}, so a
+     * caller can tell the sender's fault from an outage.
+     */
+    class AttachmentRejectedException extends AttachmentStoreException {
+        public AttachmentRejectedException(String message) {
+            super(message);
+        }
+
+        public AttachmentRejectedException(String message, Throwable cause) {
             super(message, cause);
         }
     }

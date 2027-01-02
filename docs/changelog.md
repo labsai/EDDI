@@ -55,7 +55,7 @@ which neither a reader nor an agent's context window could usefully hold.
 
 | Period | Entries | Size |
 |---|---|---|
-| [December 2026](changelog/2026-12.md) | 358 | 1532 KB |
+| [December 2026](changelog/2026-12.md) | 364 | 1580 KB |
 | [November 2026](changelog/2026-11.md) | 404 | 2585 KB |
 | [October 2026](changelog/2026-10.md) | 267 | 1282 KB |
 | [September 2026](changelog/2026-09.md) | 223 | 1268 KB |
@@ -69,6 +69,605 @@ which neither a reader nor an agent's context window could usefully hold.
 The two running registers — **Decision Log** and **Regression Notes** — live at the
 bottom of this file. Only their newest rows stay here: rotation moves older ones
 into the same monthly archives, under headings of the same names.
+
+---
+
+## 🧪 test(documents): the render tests that measured the machine decide their own timing (2026-12-29)
+
+**Repo:** EDDI (`test/deterministic-render-timing`)
+
+### What changed and why
+
+Two tests failed CI at random, on pull requests that had nothing to do with rendering.
+
+- `DocumentStructureServiceRenderTest.healthyPagesOverSeveralReads` timed one real page and allowed
+  three and a half times that for eight. When the machine got faster afterwards, all eight fitted
+  and nothing was cut. It and `healthyPagesOverSeveralTurns` now run the real renderer on a played
+  clock (`RenderFixtures.drawingOneImageIn`): a page takes ten minutes of it, a read has 35, so the
+  reads always end after 3, 6 and 8 pages.
+- `RenderExecutorTest.queueWaitIsItsOwnLimit` got `Busy` for a render on a free thread. That was a
+  fault of `RenderExecutor`, not of the test: a render its caller had given up on kept its place in
+  the queue, so the next one was refused at once. It was fixed with `withdrawnRenderFreesItsPlace`
+  the same day; the failing run did not have the fix yet. The test still relied on a thread
+  starting within two seconds. It is now two tests: the thread is held until the caller has its
+  answer, and `queueWaitDoesNotLimitTheWork` starts the queue wait only once the work runs.
+
+- Repeated on a fully loaded machine, `flagStopsCooperatingRender` and
+  `uncooperativeRenderIsAbandoned` failed too: a thread had to start within 200 to 300 ms. No test
+  of `RenderExecutorTest` has such a margin any more. A limit that must not end a test is an hour,
+  and what must not wait is caught by a 60-second bound that only a hanging caller reaches.
+  `timeoutDisables` plays its slow page as well; that a page which really never ends is stopped is
+  covered by `PdfPageRendererTest.loopingPageTimesOut`.
+
+### Design decisions
+
+- `RenderExecutor` has one new package-private constructor that takes its threads, so that a test decides when
+  work is taken. Its behaviour is unchanged, and `DocumentStructureService` is not touched.
+- `RenderFixtures.slowPages`, which existed only to be measured, is gone.
+
+**Files:** [`RenderExecutor.java`](../src/main/java/ai/labs/eddi/modules/ingestion/extract/RenderExecutor.java),
+[`RenderExecutorTest.java`](../src/test/java/ai/labs/eddi/modules/ingestion/extract/RenderExecutorTest.java),
+[`RenderFixtures.java`](../src/test/java/ai/labs/eddi/modules/ingestion/extract/RenderFixtures.java),
+[`DocumentStructureServiceRenderTest.java`](../src/test/java/ai/labs/eddi/engine/documents/DocumentStructureServiceRenderTest.java)
+
+---
+
+## 🐛 fix(attachments): deleting conversations could deadlock on PostgreSQL (2026-12-29)
+
+**Repo:** EDDI (`fix/attachment-delete-deadlock`)
+
+### What changed and why
+
+`PostgresAttachmentStoreIT.crossGrantedConversationsCanBeDeletedConcurrently`
+failed intermittently with `deadlock detected`. A conversation's deletion locks
+its roots in `storage_ref` order, but the legacy-grant prune after its commit was
+a bare `UPDATE` over *other* conversations' rows, which locks them as it scans
+them. The two could wait on each other, and PostgreSQL failed one of them: either
+the other deletion, which rolled back, or the prune, after its own deletion had
+committed, which then reported a failure and left the deleted conversation in the
+other grant lists.
+
+Every statement that locks several `attachments` rows of different documents now
+takes them in `storage_ref` order first:
+
+- the legacy-grant prune in `deleteByConversation` (locking `SELECT`, then
+  `UPDATE`, in one transaction; nothing is skipped);
+- a library erasure (`deleteByOwner`), whose `FOR UPDATE` had no `ORDER BY`;
+- `pseudonymizeTeamReferences`, whose bulk `UPDATE`s had the same flaw (roots
+  first, then views).
+
+Three tests play the ordered locker against each of the three, with the rows
+stored in the opposite order, and fail with a deadlock without the fix.
+
+**Files:** [`PostgresAttachmentStore.java`](../src/main/java/ai/labs/eddi/datastore/postgres/PostgresAttachmentStore.java),
+[`PostgresAttachmentStoreIT.java`](../src/test/java/ai/labs/eddi/datastore/postgres/PostgresAttachmentStoreIT.java)
+
+---
+
+## 🔧 fix(changelog): the nightly changelog PR no longer tells its reviewer how to review (2026-12-29)
+
+**Repo:** EDDI (`fix/collate-pr-description`)
+
+### What changed and why
+
+The description of the PR the nightly collation opens said that nothing in it
+needs reviewing line by line. The merge gate never approves a PR whose
+description directs the review, whoever wrote it, so every collation PR would
+have been held. The template now only states what the job did: entries moved
+verbatim, one `../` dropped from each relative link, fragment files deleted.
+
+**Files:** [`changelog-collate.yml`](../.github/workflows/changelog-collate.yml)
+
+---
+
+## Saving a group compares consolidation parameters as a redacted read shows them (2026-12-29)
+
+**Repo:** EDDI. **Branch:** `fix/group-save-compares-redacted-view`.
+
+Saving a group checks `lessonConfig.consolidation.parameters` for new plaintext credentials and `${connection:…}` references, and carries over what the stored version already had. That comparison now looks at the redacted form of both versions, so the outcome follows from the request and from what a redacted read of the group shows.
+
+### What changed
+
+- **Carry-over** (`AgentGroupStore`, `ServiceJudgeValidation`): a parameter is carried over when the redacted read shows the same thing under its key in the sent and in the stored version. A plaintext credential counts as one whatever its value, so where one is already stored, a save may keep it or replace it with another.
+- **Still refused:** a plaintext credential under a key that holds none in the stored version or holds a reference there, any plaintext credential on create, and a value with a `${connection:…}` reference that the redacted read does not show whole and unchanged. That includes a value mixing a credential and such a reference, such as a URL with a password, which model parameters never accept.
+- **Redaction marker:** a value that carries the marker is never treated as carried over. The REST and MCP saves refuse such a document before this check, as before.
+
+### Design decisions
+
+- The whole group is redacted for the comparison, not the parameter map alone: some rules, such as the one for `accessKey` and `subscriptionKey`, apply by the full path.
+- The same rule applies to administrators.
+- A group sent back with the redaction marker is still answered with `400`, and nothing is written. The store does not fill in the stored credential.
+
+**Files:** [`AgentGroupStore.java`](../src/main/java/ai/labs/eddi/configs/groups/mongo/AgentGroupStore.java), [`ServiceJudgeValidation.java`](../src/main/java/ai/labs/eddi/configs/groups/validation/ServiceJudgeValidation.java), [`security.md`](security.md)
+
+---
+
+## Role-related findings from testing a release image (2026-12-29)
+
+Repo `labsai/EDDI`, branch `fix/image-test-findings`. Found with Keycloak roles on.
+
+- **"My memory" answered 403 to an editor.** Workforce offers the page to everyone, but the user-memory REST endpoints (`/usermemorystore/memories` and `/usermemorystore/self`) admitted only `eddi-admin` and `eddi-user`. They now admit `eddi-editor` too. Every method is owner-checked (the Slack copy stays admin-only), so an editor, like a user, reaches only their own memories; administrators keep access to everyone's. The Manager's User data page keeps `eddi-admin`/`eddi-user`, because its Properties tab reads a store that still does.
+- **Request access offered "Can chat" for workflows and building blocks.** Only an agent's panel offers it now; the others default to "Can view".
+- **Updates was shown to `eddi-approver`, whose update check is refused.** A new `updates.read` capability hides the page from an account that holds none of the roles that may read it.
+- **A team the caller may not open showed an empty board.** The Workforce board now says so and links back. This covers the group store's 403 (editors). An end user reads the catalog, where a missing team may only be unlisted, so their board is unchanged.
+- **Log injection (CodeQL 689, 690).** `SecretResolver` sanitizes vault references where it logs them.
+
+---
+
+## Import, upgrade and patch compare configurations as a redacted read shows them (2026-12-29)
+
+**Repo:** EDDI. **Branch:** `fix/import-compares-what-an-editor-sees`.
+
+Where an upgrade, its preview, a JSON Patch or the provider check compares a document with the stored one, the outcome now depends only on what the caller can read. A stored plaintext credential takes no part in it.
+
+### What changed
+
+- **Preview and upgrade** (`StructuralMatcher`, `UpgradeExecutor`): a source that brings a plaintext credential of its own is always a change and is written. An export has placeholders there, so an unchanged one is still a `SKIP`.
+- **Which list element or workflow step belongs to which** (`ScrubbedSecrets`, `WorkflowOnTarget`) is decided on the redacted form of both sides: two plaintext credentials at the same place count as the same text. A value that a redacted read hides no longer identifies an element.
+- **Destinations** (`CredentialDestinations`, also for `ConfigJsonPatcher`): a destination whose host cannot be read on its own, such as a `jdbc:` connection string, counts as changed when the caller writes a plaintext credential into it. A URL with a readable host is compared by its origin, as before. A connection string the caller does not touch, or that an export carries with a placeholder, keeps its credential.
+- **Restricted LLM providers** (`LlmProviderAuthorPolicy`): the carry-over check looks at the redacted form of both versions. Whoever may edit such a configuration may therefore replace a plaintext credential in it by another one. The provider, model, region, endpoint and every `${vault:…}` reference are still held to the stored version.
+
+### Design decisions
+
+- An own credential in the source is reported as a change rather than as equal: reported as equal, a new key in the archive would silently not be written.
+- The same rules apply to administrators. The only difference they can notice is one more version when an archive holds the very key that is stored.
+
+**Files:** [`ScrubbedSecrets.java`](../src/main/java/ai/labs/eddi/backup/impl/ScrubbedSecrets.java), [`WorkflowOnTarget.java`](../src/main/java/ai/labs/eddi/backup/impl/WorkflowOnTarget.java), [`StructuralMatcher.java`](../src/main/java/ai/labs/eddi/backup/impl/StructuralMatcher.java), [`UpgradeExecutor.java`](../src/main/java/ai/labs/eddi/backup/impl/UpgradeExecutor.java), [`CredentialDestinations.java`](../src/main/java/ai/labs/eddi/secrets/sanitize/CredentialDestinations.java), [`ConfigJsonPatcher.java`](../src/main/java/ai/labs/eddi/configs/patch/ConfigJsonPatcher.java), [`LlmProviderAuthorPolicy.java`](../src/main/java/ai/labs/eddi/engine/security/LlmProviderAuthorPolicy.java)
+
+---
+
+## fix(backup): a merge import keeps the credentials stored here (2026-12-29)
+
+**Repo:** EDDI (`fix/merge-import-keeps-credentials`)
+
+### What changed and why
+
+An export replaces the credentials it recognizes with the placeholder `${vault:REDACTED}`. An import with
+`strategy=merge` wrote that placeholder over the credential of the existing resource and only warned
+about it, so an agent stopped working after the import until someone entered its keys again. The
+instance sync and `strategy=upgrade` already kept the stored value.
+
+- `RestImportService`: every merge update (agent, workflow, configurations, snippets, schedules) now
+  writes the stored value where the archive has the placeholder. The rollback of a failed import is
+  unchanged. The save-time warnings of LLM configurations and workflows describe the document that was
+  written.
+- `ExistingCredentials` (new): combines the two documents. If that fails, the resource is not updated:
+  the import fails, or, for a prompt snippet, goes on without that snippet.
+- `ScrubbedSecrets`, `WorkflowOnTarget`: the matching and the check for a changed destination are
+  shared with the sync.
+- Import, upgrade and sync: under a changed destination a stored value is kept only if it is made of
+  vault references alone. `Bearer ${vault:key}` now counts as such; a value with a literal beside the
+  reference does not any more.
+- Docs: [Credentials on an Import](import-export-an-agent.md#credentials-on-an-import).
+
+### Design decisions
+
+- **Only the placeholder yields.** A vault reference written in the archive is still applied. A merge
+  is also used to roll out configurations kept in version control, where a new reference is a
+  deliberate change. The sync keeps the target's reference, because it joins two instances that each
+  have a vault of their own.
+- **A credential in plain text does not follow a changed host or provider**, as in the sync.
+- **Text around a credential stays as stored**, and a warning names the field. The warning is decided
+  on the archive's text alone, so that it says nothing about the stored value.
+
+---
+
+## Model prices: an import made while the page loads is no longer lost (2026-12-29)
+
+**Repo:** EDDI. **Branch:** `fix/model-prices-lost-edit`
+
+- **What was wrong.** The Model Prices page copies the server's catalog into its form whenever the form holds no unsaved edit. An edit or a file import made between a render and the effect of that render was replaced by the server's copy: the page said "Unsaved changes" but showed the old prices. The window is a few milliseconds, but it failed `model-prices.test.tsx` in `main`'s CI.
+- **Fix** (`ui/manager/src/pages/model-prices.tsx`). The copy is applied only if the form is still the one the effect saw.
+- **Test.** `model-prices.test.tsx` deletes a price the moment the page appears. Without the fix it fails every time, with the same error as in CI.
+
+---
+
+## README and release notes for 6.8.0 (2026-12-29)
+
+**Repo:** EDDI. **Branch:** `docs/readme-6.8`
+
+- **Screenshots.** The three Manager screenshots in the README are retaken with [`capture-readme-images.mjs`](../ui/manager/scripts/capture-readme-images.mjs). The old ones showed the menu and page names from before the redesign.
+- **README text.** "Group templates" is now "Team templates", as in the Manager. Google Custom Search is no longer offered as a web search provider in the feature list, because Google shuts that API down on 2027-01-01. Team libraries and search by meaning are added to Documents.
+- **[Release notes](release-notes.md).** The 6.8.0 row now names the redesign, the end-user catalog, team libraries, personal OneDrive sources, signed audit checkpoints and the stricter vault grants. Its date and the GitHub link follow once 6.8.0 is tagged.
+
+---
+
+## 📝 docs(ui): documentation uses the Manager's new page names (2026-12-29)
+
+**Repo:** EDDI (`docs/ui-information-architecture`)
+
+### What changed
+
+- The [tour of the Manager](agent-manager-gui.md) follows the regrouped sidebar, the tabbed agent
+  page and the grouped LLM editor.
+- The [Workforce guide](workforce-guide.md) and the other pages that name a Manager page use its
+  current name and place, for example "Model prices" and "System → Branding".
+- The `eddi-admin` skill of the Claude Code plugin names "Model prices" the same way.
+
+### Design decisions
+
+- Split from the UI change (`feat/ui-information-architecture`) only because that pull request passed
+  the 300-file limit of the code review. It describes that change, so it merges after it.
+
+---
+
+## 🐛 fix(ui): problems found in the UI review (2026-12-29)
+
+**Repo:** EDDI (`feat/ui-information-architecture`)
+
+### Wording
+
+- The "Intent routing" page no longer uses the old word "Trigger". It now talks about
+  routes (New Route, Edit Route, Route deleted, and so on), in all 11 languages. The
+  cluster "resync" text names intent routes too. Keys, addresses and API names are unchanged.
+- "Unused resources" says "agent or workflow" instead of "agent or package".
+- The error for an unavailable team library now says "Shared documents", the current name.
+- Sidebar entry and page heading now use the same word in every language (agent health,
+  secrets, capabilities, channels, variables, privacy, quotas, updates). Some short
+  headings stay different on purpose, also in English: the "Health" panel inside an agent,
+  and "Privacy" as a tab under "User data & privacy".
+
+### Layout
+
+- On phones, the dictionary editor, intent routing, the Insights cards and long team names fit the
+  screen; delete buttons are reachable again.
+- Opening a sidebar section near the bottom scrolls it into view.
+- The secrets table shows who may use a secret without scrolling sideways. Dates have no time (the
+  tooltip has it), and row actions are icons with tooltips and accessible names.
+- `${vault:...}` and `${connection:...}` references stay readable in right-to-left languages.
+- A team discussion's approval in Workforce names the team.
+- The "Approved" mark of a knowledge base approval is green: it used a colour the theme does not have.
+
+---
+
+## Upgrade guide: the 6.8 steps an operator has to take (2026-12-29)
+
+**Repo:** EDDI — **Branch:** `docs/upgrade-notes-6.8`
+
+[Upgrading from 6.5](upgrading-from-6.5.md#changes-after-670) now also covers vault grant tags, approval for
+personal accounts, the daily limit of an open mailbox, Slack integrations without `teamId`, the `/v1` key rule,
+restricted LLM providers, escaped tool arguments, client context limits, price catalog saves and the deployment files.
+Documentation only.
+
+---
+
+## 🐛 fix(llm): a used-up budget no longer asks the user to try again (2026-12-28)
+
+**Repo:** EDDI (`fix/budget-refusal-secret-create-slack-config`)
+
+### What changed and why
+
+A model call refused because the conversation's `maxCostPerConversationUsd` or the tenant's `maxMonthlyCostUsd` is used up
+answered with the general fallback sentence, which ends "Please try again." — it cannot work. Without a configured
+`fallbackMessage` such a refusal (`conversation_ceiling`, `tenant_budget`) now serves "I'm sorry, I can't answer this
+because a usage limit has been reached." It names no amount and no setting.
+
+- A configured `responseValidation.fallbackMessage` still wins, also on a budget refusal. No new config field.
+- Other refusals (quota store or delegation accounting unreadable, unpriced model) keep the general sentence.
+- Status codes, conversation state, the `fallback` flag and `llm:spend_refused:<taskId>` are unchanged.
+
+**Files:** [`LlmFallbackHandler.java`](../src/main/java/ai/labs/eddi/modules/llm/impl/LlmFallbackHandler.java),
+[`LlmConfiguration.java`](../src/main/java/ai/labs/eddi/modules/llm/model/LlmConfiguration.java),
+[`langchain.md`](langchain.md)
+
+---
+
+## 🐛 fix(vault): concurrent creates of one secret answer 201 once and keep its grant (2026-12-28)
+
+**Repo:** EDDI (`fix/budget-refusal-secret-create-slack-config`)
+
+### What changed and why
+
+The store itself was already safe: the insert is atomic on MongoDB (unique index) and PostgreSQL
+(`ON CONFLICT DO NOTHING`), a row holds one caller's value and nonce, and a request that loses the insert updates the
+winner's row. Two things above it used the read made before the write:
+
+- `PUT /secretstore/secrets/{tenantId}/{keyName}` answered **201** to every request that had seen no secret. It now
+  answers 201 only when its own write inserted the row, and 200 otherwise.
+- Under `eddi.vault.grant-enforcement` `warn` or `off`, a create without `allowedAgents` writes `["*"]`. A request that
+  lost the race wrote that over the grant the winner had just stored. The default now goes only into an inserted row
+  (`ISecretProvider.storeGrantingAllOnCreate`). The space-secret endpoint had the same write and uses the same method.
+
+The value is still last-writer-wins, as for two updates, and lists a request does send still apply.
+
+**Files:** [`RestSecretStore.java`](../src/main/java/ai/labs/eddi/secrets/rest/RestSecretStore.java),
+[`RestSpaceResources.java`](../src/main/java/ai/labs/eddi/engine/security/spaces/rest/RestSpaceResources.java),
+[`VaultSecretProvider.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultSecretProvider.java),
+[`ISecretProvider.java`](../src/main/java/ai/labs/eddi/secrets/ISecretProvider.java)
+
+---
+
+## 🌐 fix(health): reasons and hints on the Agent Health page are translatable (2026-12-28)
+
+**Repo:** EDDI (`fix/health-reason-translations`)
+
+### What changed and why
+
+The server built the reasons for an agent's status, and the hints under its
+measures, as finished English sentences, so every other language showed English
+on the Manager's Agent Health page. The API now sends a stable `code` and raw
+`params` with each reason, and `hintMessages` (a list of `{code, params}`) with
+each hint. The English `text` and `hint` are unchanged, so API, MCP and operator
+consumers see what they saw. The Manager translates by code, formats numbers,
+percentages, money and days for the locale, and shows the English for a code it
+does not know. Codes are listed in [Agent Health](agent-health.md#codes-for-translation).
+
+### Decisions
+
+- A hint is a list, not one code: it can join up to three sentences (why a value
+  is withheld, the outcome evaluation still running, an override).
+- Owner report links strip `hintMessages` together with `hint`, since an override
+  note is a parameter too.
+- Thresholds, bands and status decisions are untouched.
+
+### Not translated
+
+Check names ("Golden conversations"), change-marker labels, business measure
+names, preset names, the public owner report page and stored alert texts.
+
+**Files:** [`HealthMessageCode.java`](../src/main/java/ai/labs/eddi/engine/health/report/HealthMessageCode.java), [`messages.ts`](../ui/manager/src/components/health/messages.ts)
+
+---
+
+## 🐛 fix(streaming): a race could lose a streamed reply (2026-12-28)
+
+**Repo:** EDDI (`fix/sse-response-head-race`)
+
+### What changed and why
+
+A streaming resource method hands its `SseEventSink` to the turn thread and
+returns. The request thread (`SseEventSinkImpl.sendInitialResponse`) and the
+turn thread's first send could then write the response head at the same time.
+The losing write failed with "Response head already sent", EDDI took the closed
+stream for a client disconnect, cancelled the turn and discarded it. The client
+got HTTP 200 and a stream that ended without `done` or `error`.
+
+- **Agent `say` and the group discussion streams:** the request thread writes
+  the response head, with no body, after admission and before the hand-off
+  (`SseResponseHead`). `sendInitialResponse` then skips it. The bytes a client
+  receives are those it got when the request thread won the race. A comment
+  frame would have been visible: the Quarkus REST client, which the Quarkus SDK
+  uses, turns a comment-only block into an event.
+- **`/resume/stream`:** the hand-off is inside `resumeStreaming`, and it can
+  still refuse (a full queue) after the turn has been built. So the stream is
+  *held*: events and the close of the turn wait in the channel until the request
+  thread has accepted the decision and written the head. Refusals stay plain
+  HTTP errors.
+- **Log, coordinator and cluster admin streams:** the same head write, done
+  before the sink is given to a listener or pinger.
+- **`/engine/userevents`** needs no change (the request thread writes `ready`
+  first, and every writer holds the connection's monitor). **`/v1` and A2A** write
+  one response body from one thread.
+- **Manager, Platform Operator chat:** a stream that ends without `done` or
+  `error` now shows "Connection lost" instead of an empty bubble. The shared
+  conversation controller already did.
+
+**Files:** [`SseChannel.java`](../src/main/java/ai/labs/eddi/engine/internal/SseChannel.java),
+[`SseResponseHead.java`](../src/main/java/ai/labs/eddi/engine/internal/SseResponseHead.java),
+[`RestAgentEngineStreaming.java`](../src/main/java/ai/labs/eddi/engine/internal/RestAgentEngineStreaming.java),
+[`use-operator-chat.ts`](../ui/manager/src/hooks/use-operator-chat.ts)
+
+---
+
+## 🐛 fix: startup, shutdown and schedule noise found by the 6.8.0 live test (2026-12-28)
+
+**Repo:** EDDI (`fix/startup-shutdown-schedule-noise`)
+
+### What changed and why
+
+- **Org fallback log.** `[SECURITY] org data accessed without an org binding` is logged at DEBUG, not WARN. Only single
+  mode reaches that line (multi mode throws instead), and nothing is wrong with such a deployment. The metric
+  `eddi.org.context.fallback` and its observer are unchanged.
+- **Full turn queue.** A turn the coordinator refuses (full per-conversation queue, coordinator capacity, a refused submission) is one WARN
+  line without a stack trace, written by the coordinator (`ConversationQueueRefusedException`); it was an ERROR with a
+  trace and, over REST, a second WARN. A queue-full refusal moved from DEBUG to WARN at the coordinator. Other failures
+  to submit stay ERROR.
+- **Schedules at startup.** The poller claims nothing until the startup agent deployment has finished
+  (`IAgentsReadiness`), for at most 10 minutes. A due schedule used to fail with `AgentNotReadyException`.
+- **Imported schedules.** An import creates the schedules of an agent that is not deployed disabled with
+  `disabledReason=agent-undeployed`, so the deploy switches them on. They used to fail until dead-lettered. A deploy that
+  overlaps the import is checked for after the write, so the schedule does not stay off.
+- **Shutdown.** The poller stops claiming at the shutdown signal, and a fire that fails while the node is stopping is
+  released without counting a failure (new `IScheduleStore.releaseClaim`). A log flush that meets the already closed
+  MongoDB client is an INFO line, not an ERROR.
+
+### Design decisions
+
+- Release keeps the row as a failed attempt leaves it (same run id and idempotency key, `nextRetryAt` after the backoff
+  base), only without the count. Re-arming it as a skip would have dropped the occurrence record a retry needs.
+- A merge import onto a deployed agent leaves new schedules enabled.
+
+**Files:** [`SchedulePollerService.java`](../src/main/java/ai/labs/eddi/engine/runtime/internal/SchedulePollerService.java),
+[`RestImportService.java`](../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java),
+[`ConversationService.java`](../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java),
+[`OrgContext.java`](../src/main/java/ai/labs/eddi/engine/org/OrgContext.java),
+[`DatabaseLogs.java`](../src/main/java/ai/labs/eddi/engine/runtime/DatabaseLogs.java)
+
+---
+
+## 🐛 fix(ui): polish findings of the 6.8.0 UI review (2026-12-28)
+
+**Repo:** EDDI (`fix/ui-polish`)
+
+### What changed and why
+
+- **Chat widget:** a wide markdown table scrolls instead of breaking words
+  mid-word; the small KaTeX font is shipped as a file, because the CSP
+  (`font-src 'self'`) refused the inlined `data:` URL; "Try again" after a failed
+  start sits under the notice instead of in an empty banner; an empty streaming
+  reply no longer shows a second bubble beside the typing indicator; the demo
+  intro's formula uses `$$…$$`, the only math syntax the renderer reads.
+- **Manager:** long unbroken names wrap inside agent, workflow and resource cards
+  and in detail titles; a long description no longer squeezes the agent header's
+  actions into one column; "Acknowledge everything here" and the approvals
+  refresh button stay on screen; the approvals queue is laid out as cards below
+  1280px instead of scrolling sideways to Review and Cancel.
+- **Shared:** "5h ago" is written in the app's language
+  (`Intl.RelativeTimeFormat`; under a minute now reads "now"); a message takes
+  its direction from its own text (`dir="auto"`) while code and formulas stay
+  left-to-right, inline code included; inline code loses the literal backticks the typography plugin
+  added.
+- **Workforce:** an unavailable document library no longer offers "Try again";
+  the approvals popover says which conversation each row is and since when; an
+  empty chat with an agent already chosen no longer says "Select an agent";
+  truncated sidebar names have a tooltip; the phone's floating button no longer
+  covers the last card once scrolled to the end. A long team name on the board
+  wraps instead of being cut off, so it can be read without a pointer. The
+  popover's names load with the panel, which keeps the first load within its
+  bundle budget.
+- **Requests without a version** (answered with 400): a human turn's group on the
+  approvals page and the agent details panel now wait until the version is known.
+- **Placeholder:** the conversation search ends in an ellipsis where the German
+  text does not fit.
+
+---
+
+## 🐛 fix(ui): nine defects found in the 6.8.0 UI review (2026-12-28)
+
+**Repo:** EDDI (`fix/ui-review-findings`)
+
+### What changed and why
+
+- **Team budgets without a cap** showed `$0.00` on `/manage/quotas` and `$NaN` in
+  the group workspace. The REST mapper omits null fields, so `capUsd` arrives
+  absent, not `null`, and the UI tested `=== null`. `hasBudgetCap`
+  ([`team-budget.ts`](../ui/packages/app-kit/src/lib/api/team-budget.ts))
+  now treats both alike; a cap of `0` is still shown. The mock's uncapped team
+  is shaped like the server's answer.
+- **Code blocks in the light theme** showed plain identifiers near-white on the
+  light background, because the typography plugin colours `pre` for a dark
+  block. [`app.css`](../ui/packages/app-kit/src/styles/app.css) now sets the
+  plugin's `--tw-prose-pre-*` variables from the theme tokens; highlight.js
+  colours are unchanged.
+- **`/manage/secrets` on a phone:** the sticky actions column covered the key
+  names. It is now sticky from the `sm` breakpoint only; below it the table just
+  scrolls sideways.
+- **Rules and Output editors at 375px** clipped their controls inside the card.
+  The rows wrap, and the move/remove controls of a header wrap together.
+- **Workforce board header:** a long team name pushed the actions off screen.
+  The name wraps, and on a phone the actions take a second line.
+- **Conversation view:** long unbroken text ran out of both bubbles; it wraps
+  now.
+- **Chat panel at 375px:** the header buttons shrank to 16px and ran off the
+  edge, and the message field was squeezed between the composer buttons. In a
+  narrow panel (under 448px of its own width, so also beside an open details
+  column on a desktop) the agent selector and the field each take their own line,
+  and a long placeholder ends in an ellipsis. The embedded Studio panel keeps its
+  composer layout.
+- **Chat widget, light theme:** the default white EDDI logo is inverted. A
+  configured or branded logo, and a header whose colour the embedder set, are
+  left alone.
+- **Manager top bar at 768px:** breadcrumbs overlapped the status pill. Below
+  `lg` only the current page is shown, as on phones already.
+
+---
+
+## A Platform Operator set up by EDDI 6.5 or earlier can be upgraded again (2026-12-28)
+
+**Repo:** EDDI, `ui/manager` — **Branch:** `fix/operator-upgrade-pre-marker`
+
+**The problem.** Since 6.6 the Manager trusts the registered operator only when its descriptor carries the
+operator marker and its approval gate is verified. 6.5 and earlier never wrote the marker, so after an update
+their operator showed as "could not be verified", with no chat and no Upgrade button, although the upgrade is
+what would have added the marker. The upgrade guide said the Manager offers it.
+
+**What changed**
+
+- `operator-trust.ts` reports such an operator as `untrusted` with `preMarker: true`. The operator page then
+  shows a plain "upgrade to keep using it" panel and the upgrade notice. The upgrade retires the old agent and
+  hands its vault grant on, like any other. Chat, history, redeploy, the probes and removal still need a
+  trusted operator. A paused one gets an Upgrade button that opens the pre-filled form.
+- `isPreMarkerOperator` (`operator-discovery.ts`) decides, and only when the marker is the sole failure: the
+  recorded revision is from before the marker (`OPERATOR_MARKER_SINCE_REVISION`), the agent is named as an
+  operator, its gate is verified, and its current tools call an address this EDDI or this page reports.
+- Real-upgrade E2E: besides the previous release it now upgrades from 6.5.0 (no marker), 6.6.0 and 6.7.0
+  (trimmed instructions), pinned in `e2e/operator/older-releases.json`. The model stub also speaks Ollama's
+  protocol, because 6.5.0 has no `openai-compatible` provider. A new `operator-oidc-upgrade` tier upgrades the
+  previous release's operator under Keycloak and checks that its tool calls still run as the signed-in user.
+- [upgrading-from-6.5.md](upgrading-from-6.5.md) says what 6.6.0 to 6.7.1 do with such an operator
+  (Reconfigure, then delete the old agent) and what later releases do.
+
+**Decisions**
+
+- The trust check is not loosened: an unmarked agent is still never chatted with. `platform.operator` is a
+  variable and can name any agent, so its own `apiBaseUrl` does not count as proof that the agent's tools
+  target this instance. An operator pointed at a hand-typed address is therefore not recognised, and is
+  replaced with Reconfigure.
+- The prompt, the allow-list and the gate are unchanged, so there is no revision note.
+- The older releases in the E2E are fixed, unlike `previous-release.json`: each stands for a kind of operator.
+
+---
+
+## 🛡️ fix(setup): wizard-created JSON agents get fallback settings (2026-12-28)
+
+**Repo:** EDDI (`fix/setup-json-agent-fallback`)
+
+An agent created with quick replies or sentiment analysis answers in JSON (`convertToObject`), but the setup code wrote no fallback. EDDI therefore warned about its own config on every deployment ("convertToObject is on but there is no fallback path"), and an unusable reply reached the user as an empty answer.
+
+- `AgentSetupService.createLlmConfig` now writes `responseValidation` (one re-ask for an empty, truncated or non-JSON reply, then a fallback message in `htmlResponseText`) for these agents. It applies to the wizard, `setup_agent` and `create_api_agent`, for every provider.
+- **Decision: agents that answer in plain text get none.** They do not trigger the warning, and a policy that can replace the answer would buffer it, which would cost them live streaming. JSON agents have `addToOutput=false` and streamed nothing before.
+- **Decision: existing agents are not changed**, neither by a migration nor by API-agent sync. The block can be added by hand.
+- **Decision: `onError: fallback` is not written.** It turns a failed model call into a completed turn: a schedule or a long job would not retry it, an A2A peer would receive the apology as the result, and a wrong API key would be hidden during setup. A failed call still fails the turn, as before.
+- The Platform Operator is not affected: it is provisioned without quick replies and sentiment analysis, so its prompt and allow-list need no change.
+- A re-ask is a second billed model call, at most one per turn.
+
+**Files:** [`AgentSetupService.java`](../src/main/java/ai/labs/eddi/engine/setup/AgentSetupService.java), [`llm-resilience.md`](llm-resilience.md)
+
+---
+
+## ♻️ refactor(ui): Manager and Workforce regrouped, renamed and calmed down (2026-12-28)
+
+**Repo:** EDDI (`feat/ui-information-architecture`)
+
+### Why
+
+The Manager's sidebar listed 34 entries under four headings that did not say what was in them,
+the same thing had up to four names (group, team, task force, board), the agent page was one
+long scroll of unrelated settings, and the LLM editor showed 129 inputs at once. Workforce showed
+end users building shortcuts that only an author can use.
+
+### What changed
+
+**Manager sidebar and names**
+
+- Six sections by task: Home, Build, Connect, Monitor, Access & data, System (System starts
+  collapsed). Sibling pages share one entry and appear as tabs above the page: Agents and
+  Capabilities, Workflows and Resources ("Building blocks"), Conversations and Active conversations,
+  Approvals and Oversight, User data and Privacy, Quotas and Model prices.
+- One name per page, used by the sidebar, heading, breadcrumb, browser title and command palette:
+  Agent teams (Groups), Test chat (Chat), Intent routing (Triggers), Shared documents (Team
+  libraries), Unused resources (Orphans), Sync agents (Sync), Cluster (Coordinator), Backlog &
+  schedule (a team's workspace). The command palette still finds the old names.
+- Breadcrumbs show the name of a team, workflow, resource, channel or connection, not its id.
+  Choosing another version of a workflow now changes the address too, so the name follows it. Saving
+  does the same, so a reload opens the version just saved.
+- The OpenAPI explorer and the documentation moved from the sidebar into the Help menu.
+
+**Agent page**: seven tabs (Overview, Behavior, Memory, Safety & approvals, Publishing, Quality,
+Advanced), each with its own address. Overview shows the prompt, model and tools with a direct link
+to edit them. The control for session forking, which has no effect yet, is gone; a stored value is kept.
+Channels can no longer be added or edited there: they are set up on the Channels page. Entries an agent
+still holds in the old format are shown and can be removed. The page says that such an entry may still be
+in use, because Slack is answered through it as long as no channel covers its channel ID.
+
+**LLM editor**: model, key, temperature, prompt and trigger come first; everything else sits in
+seven named groups that are closed until opened, name what is set, and open by themselves when a value is invalid.
+"Find a setting" searches all of them.
+
+**Workforce**: "New chat" and Home on top, conversations limited to the eight latest with "Show all",
+building shortcuts in a folded "Build and manage" section for authors only, one word (team) for
+teams, and plainer wording. On a phone, the "Threads" tab is now "Team" and appears while a team is open.
+
+**Platform Operator**: names the pages as they are called now (revision note
+`2026-12-28-manager-page-names`). The documentation follows in its
+own change (`docs/ui-information-architecture`).
+
+### Design decisions
+
+- Addresses, API paths, JSON fields and existing translation keys are unchanged, so bookmarks, deep
+  links, exported agents and scripts keep working.
+- "Task Force" and "Advisory Board" stay as names of discussion templates only.
+- A saved choice of collapsed sidebar sections is carried over.
 
 ---
 
@@ -217,6 +816,62 @@ window when it adopts one.
 
 Before putting a database back to a copy from before the upgrade, stop every server. A server that keeps running refuses
 the untagged secrets until `accept-stored-grants`; earlier it opened a new acceptance window by itself.
+
+---
+
+## A personal knowledge base answers only through agents its owner approved (2026-12-26)
+
+**Repo:** EDDI. **Branch:** `feat/personal-knowledge-base-approval`.
+
+A knowledge base with `audience: "OWNER"` answers its owner only. Which model and which tools receive the text is decided by the agent, and so by whoever may edit it or a workflow it runs. Its owner now approves the agent once.
+
+### What changed
+
+- **Retrieval asks for the approval** (`RagContextProvider`), by reference and by workflow discovery alike, before anything of the knowledge base is opened. Without one the knowledge base is not searched, the trace says `"withheld": "not_approved"`, and the model is told that the owner has not approved this version and where to do it. What cannot be read is not approved.
+- **An approval is for content, not for a version number.** With it a digest of everything the agent version runs is stored: the agent, its workflows and every configuration they name (`AgentChainReader`). A later version with the same digest needs no new approval; one with another digest does, and so does an approved version whose stored configuration was changed in place. References count without their version; what the stores write themselves, and what only describes the agent, does not count. A setting a later release adds does not change a digest while it is at its default.
+- **New endpoints** on `/ragstore/rags/{id}/approvals`: `GET` lists the agents (approved, waiting, changed, no longer used), what changed since the approved version, and where the text can go; `PUT …/{agentId}?agentVersion=n` approves (the owner only); `DELETE` takes back (the owner, or an administrator).
+- **Prompt snippets and global variables count by what they hold** (`NamedValueReferences`, `CurrentNamedValues`). Every one the agent names, and every variable such a value names in turn, is read at each question from the services and caches a render uses, and compared by digest. A changed, missing or unreadable one means "not approved"; the owner is told its name (`changes: SNIPPETS_AND_VARIABLES`, `changedValues`), never its value. One the agent does not name asks nobody. In a model setting or an address, the value is what is listed as a destination.
+- **The values a turn rendered are checked too** (`LlmTask` hands them over), so a prompt rendered a moment before a change is not answered with the documents.
+- **`PUT …?seen=`** refuses with `409` when the agent does something else than what the caller looked at. The Manager sends it.
+- **Refused with a reason** (`400`): a version that reads snippets or variables without naming them, one that names a missing variable in a model setting or an address, one that fills in a model setting or a server address during the conversation, one that names a configuration without a version or by its id alone (`BareReferences`), one that uses variables of a workspace the owner is not a member of, and one with a part that cannot be read.
+- **References are read as the engine reads them**, whatever their length and scheme. One whose parts could name two ids or two versions, and an agent's workflow that is not referenced as a workflow, is refused with the configuration that holds it.
+- **Two values with one spelling are two values.** `vars['team/tone']` and `${vars:team/tone}` are told apart by kind, workspace and name, in the digest, in what is stored with an approval and in the name a person reads. What the reader itself puts into a digest (a reference with what is behind it, "the newest version", a reference back up and which configuration it means, a personal knowledge base) has a node type of its own (`Marked`), so nothing written in a configuration reads the same. The rest of a reference's text counts too, and so does an entry that is there without a value.
+- **Bounded depth.** Up to 10 configurations that name one the next, a workflow included, and 100 levels inside one configuration. An agent beyond that cannot be approved and says why; the others in the list are not affected.
+- **What a text reads is what the template engine's own parser finds in it** (`NamedValueReferences`). An expression counts as known when it starts at a plain name that is not one of those that hold everything, or names one snippet or variable; everything else is refused and quoted. So are a path that is not names between single dots, a result stored under the name `vars` or `snippets`, and a reference that only a render would put together. References are looked for in what a render puts out, too. A path of dots alone gives nothing (`PathNavigator`). A text the engine renders nothing of asks nothing.
+- **Bounded work** (`ReadBudget`). One agent may name 2,000 configurations, counted before they are read, holding 20 million characters. One that cannot be read is kept as such for 30 seconds, never when its owner approves and never after a failure that can pass. A save or a deployment reads the whole agent only when it has a personal knowledge base. One server reads four agents at a time, two of them for one person; who looks at approvals or gives one waits up to two seconds for a turn and is then asked to try again (`503`), while a question that is being answered goes on after that wait, and a take-back of one version then takes back every approval of the agent.
+- **The destinations are those the models really use** (`ModelDestinations`). Each provider's builder says itself which parameter its address and its model come from (`ILanguageModelBuilder.destination`, `modelName`), so what is shown and what is called cannot differ. Listed are all models that get the text, conversation titles, summaries, memories and the guardrails of questions, answers and tool calls included, with the settings that decide where a request goes and the parameters the provider ignores.
+- **Only a plain credential reference counts as one** in a model setting or an address: `${vault:…}`, `${eddivault:…}`, `${connection:…}`, `{caller:token}`, `{caller:userId}`. Anything more in it is filled in during the conversation.
+- **What a variable of another workspace holds is shown to members of that workspace only**, by the rule a deployment uses (`SpaceReferenceGuard`). Nobody else sees anything that depends on it.
+- **A turn that waited for a person asks for the approval again** (`LlmTask`, `RagContextProvider.noLongerApproved`) before passages of a personal knowledge base go to a model once more. Without it no gated call runs, no model is asked, and the conversation says why, what became of the calls and how to go on. A rejected answer is then not revised either.
+- **It asks for the very approvals the search went by, too.** The trace entry of a search keeps their digests (`approvedBy`, never a value), and the turn goes on only while each of them is stored: approving another text of a snippet in the meantime does not cover passages that were found with the former one. Every trace entry now says whether its knowledge base is a personal one (`personal`). A turn that an earlier release paused does not say it: it goes on when the agent uses no personal knowledge base, and otherwise when each of them is approved. When the agent cannot be read, for whatever reason, it does not go on: that release searched without an approval, so a missing one says nothing about what was found. Two tasks of one turn with the same id, or without one, keep the entries of both.
+- **An approval given while its knowledge base is erased or deleted does not stay** (`KnowledgeBaseApprovals.approve`). After it is stored the knowledge base is read once more; when it is gone, belongs to nobody or cannot be read, the approval is removed again and the request refused (`503` when it could not be read). Only the row of this version goes; another version with the same content stays approved.
+- **A permanent delete removes the approvals first**, after every check that can refuse it. When that fails it answers `503` and nothing is deleted. They are removed once more afterwards, for one that was given in between.
+- **The list shows an approved version as approved also when more than 1,000 approvals are stored**, and the data export says in `moreApprovedAgents` when it does not hold all of them.
+- **MCP:** `deploy_agent` and `update_agent` pass on the `warnings` of the deployment, also when it worked.
+- **An API call of such an agent resolves only variables its configuration names** (`ApiCallExecutor`, `KnowledgeBaseApprovals.variableNotNamed`). A `${vars:…}` that the conversation supplied and that is not among them, or that cannot be checked, leaves the call unsent with what to do. An agent whose way of writing cannot be read counts as one without a personal knowledge base only when no approval of it is stored. It goes by the agent version, also in a turn that searches nothing. The agent is looked at only when a conversation supplies such a reference, and what was read is kept, so other agents behave as before. That holds for a reference the functions of a template make out of pieces, too, so an ordinary text in an expression (`{properties.name ?: '{unknown}'}`) does not stand in the way of an approval. Model parameters already refuse every such reference; nothing else resolves variables in text the conversation can supply.
+- **Built-in tools are listed** next to the models and servers (`BUILT_IN_TOOLS`), with one sentence that they can send text out too.
+- **Said early.** The deployment preflight, the deploy (`X-Eddi-Warnings`, `warnings`) and an agent save carry `KNOWLEDGE_BASE_NEEDS_APPROVAL`. Never a refusal: the agent deploys and saves as before.
+- **The Manager:** the knowledge-base editor lists the agents with *Approve* and *Take back*, the latter for all approvals of the agent at once and also when it changed since, and shows names, addresses and settings each on their own; an owner who deploys an unapproved agent gets one dialog, whose button approves and deploys the same version. Anybody else is told whom to ask.
+- **The dialog asks for exactly the version being deployed** (`GET …/approvals?agentId=…&agentVersion=n`), so an older version, and an agent beyond the 50 that are listed, can be approved there too. An agent that the caller may not open, that does not exist or that does not use the knowledge base changes nothing in the answer. *Try again* is offered only after a failure that can pass (`503`, no answer); any other one says why.
+- **With several knowledge bases in one deployment** the dialog sends for each what was on screen when the button was pressed. It approves nothing while one of them is shown with a problem or is being read again. When a later one fails, those already approved say so, and pressing again does the rest.
+- **The strings of the approval views load with those views** (`use-approval-strings.ts`), not with the first page of the Manager and Workforce.
+- **Storage:** `knowledge_base_approvals` (MongoDB and PostgreSQL). Removed with a permanent delete of the knowledge base and with a GDPR erasure of its owner, part of the owner's data export, never of a ZIP export. Metric `eddi_rag_approval_checks_total{result}`.
+
+### After upgrading
+
+Personal knowledge bases are unreleased. A deployment built from `main` that holds some needs one approval per agent.
+
+### Design decisions
+
+- **`seen` stays optional on `PUT`.** A script that approves without a look approves what is there at that moment; the answer lists where the text can go.
+- **A parameter a provider ignores does not prevent an approval**, it is named as ignored.
+
+- **Only the owner approves; an administrator can only take back.** The documents are the owner's, and nobody else decides who receives them.
+- **Digests are cached, approvals are not.** Taking an approval back counts from the next question on every node. A stored version that is changed directly in the database is noticed within ten minutes.
+- **A value that is changed back is approved again, an approval that was taken back is not.** Taking back goes by the configurations, whatever the values were.
+- **What remains within one turn:** a variable or snippet changed after the check, while the same question is still being answered (the model's address is resolved after the search, tools later still), is noticed at the next question.
+- **An approval governs what is looked up.** Answers already given stay part of the conversation and go to the agent's model on later turns.
+- **Outside the digest:** connections, what an MCP server offers, and agents called or discussed with. [rag.md](rag.md#approving-an-agent-for-a-personal-knowledge-base) says so.
 
 ---
 
@@ -685,554 +1340,13 @@ docs: [email integration](email-integration.md), [RAG](rag.md)
 
 ---
 
-## 🔒 fix(ui): what replies may load, what a browser keeps per person, and what a price list may leave out (2026-12-25)
-
-**Repo:** EDDI (`fix/ui-content-and-session-scope`)
-
-### What changed and why
-
-- **Diagrams load nothing.** A `mermaid` block in a reply is drawn as before, but a diagram that asks for content from another address (a picture node, a participant icon, a style with a web address) is no longer drawn. Its source stays readable, with a line saying why. This is the rule pictures in replies already followed. Mermaid's label cleaning is stricter too, and a diagram's own configuration can no longer change it. ([`mermaid-guard.ts`](../ui/packages/conversation/src/markdown/mermaid-guard.ts), [`rich-mermaid.ts`](../ui/packages/conversation/src/markdown/rich-mermaid.ts))
-- **Exported transcripts follow the same rule.** In a Markdown file saved or copied from a discussion (Workforce) or a conversation (Manager), pictures are links and HTML is text; a picture inside a link becomes a second link after it. Headings, lists, tables, code and links are unchanged. ([`export-markdown.ts`](../ui/packages/conversation/src/markdown/export-markdown.ts))
-- **A link's tooltip shows where it goes first**, then the title the text gave it.
-- **Browser storage is kept per signed-in person.** Recently opened pages and agents, saved discussion templates, pinned teams and the chosen workspace are stored under the person's id. Signing out removes the recent lists and the tab's pointers; templates, pinned teams and the workspace stay and are there at the person's next sign-in. ([`personal-storage.ts`](../ui/packages/app-kit/src/lib/personal-storage.ts))
-- **The operator's approval card explains secret access in an agent creation**: that the new agent is granted the stored keys it names, and whether a key may be sent to any host or to the listed ones. ([`escalation-flags.ts`](../ui/manager/src/lib/operator/escalation-flags.ts))
-- **Importing a model price list shows a looser policy before saving.** When the file would allow models without a price that are refused today, the page says so and offers to keep the current policy with one click. A file with an unknown policy is refused with the reason.
-- **`PUT /administration/model-prices` needs `unpricedPolicy` and `entries`.** Without the policy it was silently reset to the default, and without entries the list was emptied. Both now answer `400` and name the missing field. ([`RestModelPriceCatalog.java`](../src/main/java/ai/labs/eddi/engine/pricing/rest/RestModelPriceCatalog.java))
-- Comments and [the Manager guide](agent-manager-gui.md) now say that only `eddi-admin` writes `platform.*` variables, and what the operator check does not cover.
-
-### After upgrading
-
-- A script that sends a price list with `PUT /administration/model-prices` must send both fields. Read the list, change it and send it back whole.
-- With sign-in enabled, nothing says whose the discussion templates and pinned teams are that an older version stored in a browser. Workforce keeps them unused and asks, showing only how many there are; the person adds them to their own or removes them, and may leave the question open. Old recent lists and the old workspace choice are dropped. With authentication off everything is kept without a question, and what a tab still running the older version saves later is merged in. Going back to an older version does not delete them, but that version does not show them; they are there again after the next upgrade. ([`saved-work.ts`](../ui/workforce/src/lib/saved-work.ts), [`older-work-notice.tsx`](../ui/workforce/src/components/workforce/older-work-notice.tsx))
-
-### Decisions
-
-- Mermaid's parsed diagram is checked for pictures instead of its text, since YAML and JSON can write one key in many ways; the finished drawing is checked again before it is shown.
-- Templates, pinned teams and the workspace survive sign-out because they are the person's own work and preferences; only traces of use are removed.
-- Saved work without an owner is asked about, neither deleted nor given to whoever signs in first. The question shows no names or contents, since the items may be somebody else's. An answer applies to the counted items only; if they changed meanwhile, the question is asked again.
-- A change to templates or pins is applied to the list as stored, not as the tab last saw it, so tabs do not undo each other. Where an item exists twice, the copy under the person's own name wins.
-- A diagram is also refused when `url(…)` stands only in a label: which text becomes a style differs between Mermaid's diagram kinds. The line under it says that it *may* ask for other content.
-
----
-
-## chore(deps): security patch releases ahead of the Quarkus platform (2026-12-25)
-
-**Repo:** EDDI · **Branch:** `chore/library-security-updates`
-
-The newest Quarkus platform (4.0.2.1) does not carry these patch and minor releases yet, so `pom.xml` sets them itself:
-
-| Library | From | To |
-| --- | --- | --- |
-| Netty | 4.2.20.Final | 4.2.22.Final |
-| Vert.x | 5.2.3 | 5.2.5 |
-| MongoDB Java driver | 5.14.0 | 5.16.0 |
-| Jackson 3 (`tools.jackson`) | 3.1.9 | 3.1.10 |
-| Jackson 2 | 2.23.0 | 2.23.1 |
-| Reactor Netty HTTP (Azure OpenAI) | 1.3.9 | 1.3.10 |
-| DOMPurify (Manager, Workforce, documentation site) | 3.5.1 | 3.5.2 |
-
-- **One property each.** `netty.patch.version`, `vertx.patch.version`, `mongodb-driver.patch.version` and `jackson3.patch.version` are temporary: remove each one when the Quarkus platform manages the same or a newer version. `jackson2.version` replaces seven copies of the same number.
-- **Enforcer floor.** The `ban-vulnerable-jackson3` rule now refuses Jackson 3 below 3.1.10.
-- **Docs.** [`security.md`](security.md#dependency-advisories-assessed-and-not-overridden) no longer lists the MongoDB driver as waiting for the platform; the enforcer row in [`architecture.md`](architecture.md) names the new floor.
-
-**Behaviour:** no configuration changes, and nothing to do after upgrading. Vert.x 5.2.5 matches route patterns with a new engine; EDDI registers only literal paths itself, so nothing changes for them.
-
----
-
-## 🔐 fix(stores, audit, gdpr): credentials, limits, audit verdicts and exports say what is true (2026-12-25)
-
-**Repo:** EDDI (`fix/store-audit-export-consistency`)
-
-### What changed
-
-- **Workflow and parser documents hide plaintext credentials from editors**, like the other configuration
-  types. An administrator still reads them as stored. A document that carries the marker is not stored; the
-  Manager says before saving which step to take: paste a `${vault:…}` reference, or ask an administrator.
-  Moving a workflow to a new version of one of its resources works without touching the credential.
-- **Conversation logs and approval details** show compiled prompts and audit data only to people who may see
-  the agent's configuration. The user of the conversation and an approver without that right get the rest.
-- **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
-  The refusal says how many agents are allowed and in use, and what to do. At the limit a deployed agent can still
-  be updated, and it keeps its place when its earlier version is undeployed while the new one loads. An agent that already serves when its
-  deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
-  so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
-  The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
-  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
-  If the agent was undeployed meanwhile, `error` says instead that it is not in service.
-  The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
-  Four exceptions: in a cluster, while the
-  shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
-  a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
-  an agent that serves without a record is no longer counted by the other nodes once the database took no writes
-  for more than 10 minutes; and an update of a deployed agent that overlaps with a new deployment and an undeploy of
-  the earlier version can exceed it by one.
-- **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
-  to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
-- **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
-  the deployment was already signing. It counts as tampering. The Manager explains it. A signed entry earlier in
-  the conversation is found, too, when it lies outside the range that is verified.
-- **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
-  in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
-  erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
-  was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
-  it ended is remembered until its temporary conversations are deleted, also when its server stops first or its suite is deleted
-  meanwhile (new field `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
-- **A permanent delete of a conversation that stops half-way can be finished.** The memory is now deleted last, so the
-  retention sweep, an erasure and the clean-up of test runs still find the conversation, and its owner can repeat the
-  delete. A GDPR erasure and export now also reach descriptors that earlier releases left without a memory. How an
-  administrator finds them is in [GDPR](gdpr-compliance.md), under "A deletion is all or nothing".
-- **A test conversation that could not be deleted when its run ended is deleted later.** The run shows
-  `"conversationCleanup": "PENDING"` until then; its result does not change. Removing old runs checks this again in the
-  delete itself.
-- **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
-  as `ABORTED` a few minutes later, also when its server did not restart.
-- **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
-  and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
-  Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
-- **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it
-  names, before it creates any of its resources. An upgrade does the same for a workflow that exists already: nothing
-  in that workflow is changed, and the refusal names the field and what to do. The other workflows are upgraded. A
-  resource that is not written anyway, because the workflow has no step for it, does not hold the workflow back, and
-  neither does a credential this instance has its own value for. If the source's steps cannot be applied after all,
-  because a new resource could not be created, a workflow stored here with a hidden credential stays as it is; the
-  report names the resources that were already written.
-- **A sync or upgrade keeps the credential inside a workflow step** (a parser step's
-  `semanticFallback.embeddingParameters.apiKey`, for example), like the credentials of the other configurations. A
-  workflow that differs only there is shown as unchanged and is not written. A placeholder that an earlier sync left
-  here is replaced once the source holds a vault reference, in every configuration. Where it is not certain which step a
-  credential belongs to, the placeholder is written and a warning names the step that needs its credential.
-- **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
-  that only the newest 10,000 audit entries are included.
-- Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.
-
-### Decisions
-
-- The stored credential is never merged back into a document an editor saves: that would let an editor move it
-  to a host of their choice.
-- A place under the agent limit is reserved first and the agents are counted afterwards. The reservation is
-  extended while the deployment runs and ends with it, or 10 minutes after the last extension if the server died.
-  A deployment that lost it asks again before the agent goes into service, and ends in `ERROR` if the limit is full.
-- The version 5 collections carry no organisation. Their erasure and export are limited to the caller's
-  organisation like every other store; once a deployment tells organisations apart, a document assigned to none is
-  reached by nobody's request, and the erasure or export says so in a notice.
-- An erasure withdraws a pending spending-control proposal the person made, because the rule that nobody approves
-  their own proposal compares the name. It also stops a test run of theirs that is still executing.
-- Who last saved a deployment setting stays recorded; the GDPR page lists it and how to replace it.
-- A workflow step has no id. The sync matches it by its type, and by its place or its content where a type occurs
-  several times. It never guesses: a credential entered again costs less than one in the wrong step.
-
-### After upgrading
-
-- **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
-  no place, so agents deployed at the same time through old and new servers can exceed the limit.
-- **Repeat every erasure made during the upgrade.** A server of the previous version does not erase agent test runs,
-  spending changes and version 5 user data, and it can write back a spending change it had read before the erasure,
-  with the erased name.
-- **Before you upgrade the first server, start no more agent test runs and wait until the running ones have ended.**
-  Start new ones only when all servers run this release. When a run ends on a server of the previous version, it removes the
-  agent's oldest run records without looking whether their test conversations still have to be deleted. How to find
-  conversations left that way, and what to check before deleting one, is in [GDPR](gdpr-compliance.md), under
-  "Rolling upgrades".
-- **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
-  cannot save such a document until its credential is a reference.
-- **Give every node the same audit signing key.** An entry written by a node without it is reported as
-  `SIGNATURE_REMOVED`, also when the whole deployment ran without its key for a time. The moment signing began is
-  recorded at the first start of this release.
-- **Keep the clocks of the servers in agreement**, well under 10 minutes apart. Otherwise the agent limit and the
-  spending ceiling can be exceeded, see [Tenant quotas](tenant-quotas.md#clocks-of-the-servers).
-- **Repeat an erasure** that was done before this release if the person started test runs, proposed or decided
-  spending changes, or used version 5.
-- PostgreSQL gets the table `tenant_agent_reservations` by itself.
-
-The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
-
-### Before going back to the previous version
-
-- **First start no new agent test runs, and wait until the running ones have ended** (status `RUNNING` in
-  `GET /agenttests/runs/{runId}` and in the list of an agent's runs). A run that ends later can still leave work behind.
-- **Then wait until no closed agent test run has conversations left to delete, and keep this version running until
-  then.** The previous version does not find those runs, for example one closed by an erasure, so their temporary
-  conversations would stay. A run that still
-  has some shows `"conversationCleanup": "PENDING"` in `GET /agenttests/runs/{runId}` and in the list of an agent's
-  runs. To check all of them at once, count them in the database: MongoDB
-  `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
-  `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
-  A running server deletes them, usually within 20 minutes after the run was closed. If a delete fails, its log says why,
-  and it tries again at least once an hour. If the previous version runs already, start a server with this release again
-  later: it finds the runs that are still stored and finishes.
-
-**Docs:** [Security](security.md), [Audit ledger](audit-ledger.md), [GDPR](gdpr-compliance.md),
-[Tenant quotas](tenant-quotas.md)
-
----
-
-## 🔒 fix(tools, hitl, llm): stricter checks around tool calls and LLM steps (2026-12-25)
-
-**Repo:** EDDI (`fix/tool-call-and-llm-step-checks`)
-
-### What changed and why
-
-**Tool approvals**
-
-- **What an approver sees is what runs.** Tool arguments are redacted field by field as JSON ([`JsonArgumentRedactor`](../src/main/java/ai/labs/eddi/secrets/sanitize/JsonArgumentRedactor.java)): keys and structure stay, only secret values are masked. An object below a credential-named field is shown field by field when its names are ordinary ones, otherwise masked as one value, since a name could be the secret. Arguments that are not exactly one JSON object (a repeated field, text after it) are marked `argsTruncated`, the surfaces say why (`argsNotShownReason`: `TOO_LARGE` or `NOT_ONE_JSON_OBJECT`; `detail=full` over REST and MCP carries it too), and an approval does not run them. Every approval read judges this from the arguments the call would run with, on MongoDB and PostgreSQL, so a pause stored before the upgrade is shown correctly too. An httpcall tool refuses such arguments before the gate. Ordinary calls look as before. The preview URL stays readable around a masked value.
-- **Slack "Edit & approve"** is not offered for a call with masked values that cannot be put back safely; the card says that the call can be edited in the Manager.
-- **Text beside a gated call.** What a model writes next to a call that waits for approval runs through the task's `outputGuardrails` before anybody sees it. A redaction rewrites it; a block or a failure drops it and the pause shows its pending message alone. The pause always happens. A task with `addToOutput: "false"` shows no such text.
-- **"Make permanent" on a suspended category** keeps protecting running conversations: the suspension stays active for agent versions before the new one (`suspension.permanentFromVersion`) instead of being lifted at once. The Manager says from which version these calls always need approval. A node of an earlier release that rewrites the entry drops that version; it is restored from the applied recommendation. A new suspension always covers every version, also when an earlier one was made permanent at the same moment.
-
-**HTTP calls**
-
-- **Model-supplied arguments are escaped in form, XML and multipart bodies too**, not only in JSON ones. Text such as `Tom & Jerry` or `50% off` arrives unchanged at the receiver. A body the arguments would break is refused with a reason. Deployment logs a warning for a body type whose arguments cannot be escaped. In a multipart body only the values a part's header prints are held to the header rule, so a file's text may have line breaks and quotes beside its name; deployment warns about a header read that cannot be followed. Where the alternatives of a section or the passes of a loop end differently, the stricter place counts. Deployment also warns about an argument in an XML CDATA section, where a receiver does not decode entities, and about a computed read of an argument's field inside `{#with argument}`. `{json:serialize(…)}` of a field, a loop variable or a `{#let}` is the JSON of the original value.
-- **A `${connection:…}` reference is honoured only where an author wrote it** (the header itself or a `${vars:…}` variable), not when it comes out of a stored vault value. The chat user is asked to enter their own key; the log names the header, and so does the task error for whoever may edit the agent.
-- **Failure messages** no longer carry a secret in its URL-encoded form, and a failed request is logged with its method and origin only.
-
-**Agent tests**
-
-- A test suite that uses a secret limited to certain hosts is refused when it is saved and when a run starts, naming the secret and what works instead.
-
-**LLM steps**
-
-- **Rolling summary:** stored properties are sent to the summarizer as input data, screened by the task's `inputGuardrails` and bounded, instead of as part of its instructions.
-- **`REFUSE_WHEN_BUDGETED`** now also counts the agent's `maxCostPerConversationUsd` for a guardrail's own model call.
-- **Audio transcription (OpenAI)** uses the same HTTP client as the chat models: a bounded response, and the destination checked on every request.
-- **Model, embedding and MCP servers on a plain `http://` URL** are asked with HTTP/1.1 again, without an offer to upgrade to HTTP/2 that some local servers answer by dropping the request body. `https` is unchanged.
-- **A document image or audio request that was refused before it was sent** (its address is not allowed) no longer counts as spend.
-- Several text patterns (numbers in cited summaries, document part names, URLs in error messages) take time in proportion to the text's length.
-
-### After upgrading
-
-- **Several nodes:** finish the upgrade on all nodes before anybody approves a waiting tool call or presses "Make permanent". A node of the earlier release does not have the new checks: it runs a call this release would refuse, and lifts the suspension at once.
-- **After a rollback,** check the Oversight page: a suspension that covered only older versions covers every version again, and one made permanent on a node of the earlier release is lifted; suspend it again where needed. Reject, do not approve, a waiting call that was shown as not runnable.
-- **HTTP-call templates that already escape a form or XML value by hand** would escape it twice. Remove the manual escaping, or set `escapeToolArguments: false` on that call. Deploying the agent logs a warning that names the call and the expression, also for an argument that used to add whole `key=value` fields to a form (`a=b&{extra}`), for one in an XML CDATA section, and for a field read inside `{#with argument}`.
-- **A vault secret whose value is a `${connection:…}` reference:** write the reference in the header, or move it to a global variable.
-- **Agent test suites that use host-limited secrets:** create a test secret without a host limit for them. Such a suite cannot be saved or run until then.
-- **A suspension you made permanent** is listed on the Oversight page until somebody lifts it. Deploy the new version, and lift it when no conversation runs on an older one.
-- **An unpriced guardrail model** under `REFUSE_WHEN_BUDGETED` and an agent cost ceiling is now refused, so its `failMode` applies. Add a price for the model.
-- **The Platform Operator** has a new prompt revision; the Manager offers the upgrade.
-
-### Design decisions
-
-- The suspension stays active rather than being copied into old versions: an agent version is never changed after it was written.
-- Azure's transcription and chat models keep the Azure SDK's own HTTP client; their destination is checked before the client is built.
-
----
-
-## 🔒 fix(vault, mcp, openai, spaces): grant lists are tagged, unbound sealed data retires itself, MCP sessions belong to their opener, the /v1 key must be a real one (2026-12-25)
-
-**Repo:** EDDI (`fix/vault-and-session-binding`)
-
-### What an operator has to do after upgrading
-
-Nothing, in the normal case. Read the startup log once: it says what the vault migrated
-and when the last pass of the two upgrade windows is due.
-
-- **Rolling upgrades that take longer than a day:** set `eddi.vault.binding-settle-period`
-  to something longer *before* the first node of the new version starts.
-- **`/v1` with a shared key and authentication on:** a production start is now refused
-  when `eddi.openai-compat.api-key` is `sk-eddi-demo`, `sk-eddi-change-me`, shorter than
-  16 characters or of fewer than 6 distinct characters. Replace the key
-  (`openssl rand -hex 32`), or start once with `eddi.openai-compat.allow-weak-api-key=true`
-  to get there. Without authentication (the demo stack) the start only warns.
-- **`eddi.vault.grant-binding` with a misspelled value** no longer starts; it is `auto`,
-  `enforce` or `off`.
-- **Once the upgrade has settled** (the log says "Every sealed value is bound to its
-  row", and no secret is listed as refused): optionally set
-  `eddi.vault.grant-binding=enforce` and `eddi.vault.accept-unbound-legacy-data=false`.
-  Both pin the result outside the database.
-- **After restoring secrets from another copy, or after a rollback to the previous
-  version in which grants were edited:** secrets may be listed as needing review. Confirm
-  them on the Secrets page, or all at once with
-  `POST /secretstore/secrets/admin/accept-stored-grants`.
-
-### What changed and why
-
-**1. A secret's grant lists carry a keyed tag.** `allowedAgents` and `allowedHosts` are
-plain columns that a grant edit rewrites without touching the value, and an empty list
-means "no limit". Each list is now stored with an HMAC-SHA256 tag
-over the tenant, the key name and the list's meaning, under a key derived from the
-vault's KEK-wrapped checksum key (`VaultGrantBinding`). Every write of a list writes its
-tag in the same statement, on MongoDB and PostgreSQL (two new nullable columns,
-`allowed_agents_tag` and `allowed_hosts_tag`; two new document fields). Before a secret
-is resolved, and before its grant is read for a decision (`getMetadata`), both tags are
-checked (`VaultGrantGuard`). A list without a valid tag is refused with a message for
-the administrator; the listing marks it (`grantUnverified`), the Manager shows it on
-the row with a one-click confirm, and the startup log names every such secret.
-
-- *One tag per list*, not one for both: a grant edit and a host edit are independent
-  single-column writes, and a combined tag would be broken by two legitimate edits at
-  the same time.
-- *The meaning is tagged, not the spelling*: every way to write "all agents" gives one
-  tag, order and duplicates do not matter, and an absent host list equals an empty one,
-  so the two stores verify alike.
-- *Not in the tag*: ciphertext and DEK generation. Value, DEK and KEK rotations leave
-  tags valid.
-- *`getMetadata` checks, `getStoredMetadata` does not.* The host check after a cached
-  resolution and the resolver's grant cache both read the grant through `getMetadata`,
-  so it has to be checked there too. The administrator's views and edits use the new
-  `getStoredMetadata`, because a grant that is not believed must still be visible and
-  replaceable.
-
-**2. Upgrade without a migration step.** The first node that starts with the check
-writes a signed record of when it did. For `eddi.vault.binding-settle-period` (24 h) a
-list without a valid tag is accepted, tagged (a guarded write: the list must still mean
-what was read) and logged. That is no weaker than before the upgrade and is what lets
-nodes of the previous version keep editing grants in a mixed cluster. A pass at every
-start (`VaultBindingMigration`, off the startup thread) tags what nobody reads. The end
-of the period refuses nothing by itself; see 12.
-
-**3. Values sealed without row binding retire themselves.**
-`eddi.vault.accept-unbound-legacy-data` used to default to `true` for good, and sealed
-runtime data (OAuth grants) was re-sealed only by a DEK rotation. The property is now
-unset by default. The same startup pass re-seals named secrets nobody has read and, via
-the new `SealedDataRotationParticipant.rebindAll`, OAuth grants on the generation they
-are on. A pass that finds nothing left records it; unbound values that still appear
-inside the settle period are accepted, and they are refused once the last pass at the end
-of the period has found none either (see 12). An explicit `true` or `false` wins.
-
-**4. An MCP session answers only the account that opened it** (`McpSessionOwnership`,
-a Vert.x filter below authentication). Another account naming the `Mcp-Session-Id`
-gets `404`, like an unknown session, for calls, the event stream and termination. The
-principal name is compared, so a renewed token keeps the session.
-`eddi.mcp.bind-sessions-to-caller=false` turns it off.
-
-**5. `tools/list` shows a caller the tools of their roles** (`McpToolFilter`, from the
-existing `McpToolTiers`). Listing only: a call is still judged by name and then by the
-tool's own gate, so a hidden tool still answers `FORBIDDEN`. The filter never throws
-(the MCP server reads a throwing filter as "yes"). `cacheScope` is `PRIVATE`.
-`eddi.mcp.role-aware-tool-list=false` turns it off.
-
-**6. The `/v1` shared key is judged** (`OpenAiApiKeyStrength`), as the vault master key
-is: see above.
-
-**7. Sharing by address refuses instead of guessing.** A bare e-mail address that is one
-account's principal or sign-in name and another account's *verified* e-mail is refused,
-naming both as `user:<principal>`. The explicit `user:` form means exactly that
-principal when one exists, so the refusal's own advice works.
-
-### The failure matrix for 1–3, and the test that holds each row
-
-| State | Outcome | Test |
-| --- | --- | --- |
-| Row written by this version | verifies, inside and after the window | `VaultGrantBindingTest.NewRow` |
-| Grant edit, guarded grant edit, host edit, value rotation | still verifies | `NewRow.everyWriteKeepsTheTag` |
-| DEK rotation, KEK rotation | tags untouched, still verifies | `NewRow.rotationsKeepTheTags` |
-| Row from before the tags, inside the window | resolves, is tagged on read or by the startup pass | `OldRow` |
-| Row from before the tags, never touched, deployment off until twice the period | refused, listed, one call repairs | `OldRow.afterTheWindowItNeedsConfirmation` |
-| Old-version node edits late in the window, nobody reads the secret | tagged by the last pass, not refused | `TheLastPass.coldEditIsTaggedByTheLastPass` |
-| Period over, last pass not finished | still accepted (and the read asks for the pass); the listing agrees | `TheLastPass.nothingIsRefusedBeforeTheLastPass` |
-| Last pass recorded | every node refuses a list without a valid tag at once | `TheLastPass.afterTheLastPassEveryNodeRefuses` |
-| Node starts after the deadline, pass not recorded | that start runs it | `TheLastPass.aLateStartRunsTheLastPass` |
-| Last pass began early, or a row could not be tagged | nothing recorded, owed again, repeated | `TheLastPass.anUnfinishedPassRecordsNothing`, `VaultBindingMigrationTest` |
-| Record of the last pass removed or damaged | damaged counts as recorded; removed reopens until twice the period at most | `TheLastPass.theRecordOfTheLastPassCannotBeUsedToReopen`, `theLastPassIsOwedForOneMorePeriodOnly` |
-| List changed or tag removed after the window | refused | `ChangedOutsideEddi` |
-| Tag and list taken from another row | refused | `NewRow.tagsAreBoundToTheRow` |
-| Old-version node edits or creates inside the window | accepted and tagged | `MixedCluster` |
-| Old-version node edits after the last pass | refused until confirmed; the edit is kept | `MixedCluster.oldNodeAfterTheWindow` |
-| Second new node starts later | shares the first node's window | `MixedCluster.theWindowIsTheDeploymentsNotTheNodes` |
-| Record removed, tagged rows exist | no new window, refused | `Record.removedRecordDoesNotReopen` |
-| Record and tag key removed | no new window either: the rows still carry tags | `Record.removedRecordAndKeyDoNotReopen` |
-| Record removed, tag key damaged | tagged row refused, message names `adopt-master-key` | `Record.removedRecordAndDamagedKeyRefuse` |
-| `enforce`, store without metadata | refused | `NoMetadata.enforceRefusesWithoutMetadata` |
-| Tagging loses its race to an untagged change | not reported as tagged or accepted, stays refused | `OldRow.lostRaceIsNotReported` |
-| Confirming lists that are no longer stored | `CHANGED`, nothing tagged | `OldRow.confirmOnlyWhatWasShown` |
-| Record forged | not believed | `Record.forgedRecordIsNotBelieved` |
-| Whole store restored from before the upgrade | migrated again, without a restart | `Record.restoredOlderStoreIsMigratedAgain` |
-| Record and every tag removed | indistinguishable from "not upgraded"; only `enforce` refuses | `Record.everythingRemovedLooksLikeAFirstUpgrade` |
-| Secrets from before the tags restored into an upgraded store | refused; `accept-stored-grants` repairs all | `RestoredCopy.olderSecretsIntoNewerStore` |
-| Older list and its own older tag put back | verifies (a tag is not a version) | `RestoredCopy.olderStateOfTheSameRow` |
-| Tag key stored but does not open | every row refused, tagged or not; `adopt-master-key` is the way back | `Unusable.anUnusableKeyRefusesUntaggedRows` |
-| Database does not answer | untagged row as before, tagged row refused with "try again" | `Unusable.aStoreFailureIsNotADamagedKey` |
-| List with an entry that is not text | that row alone refused and marked; a grant edit repairs it | `MalformedList` |
-| Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action | `ReplacedKey` |
-| Store without metadata | nothing recorded, nothing refused | `NoMetadata` |
-| Unbound named secret nobody reads; unbound OAuth token | re-sealed by the startup pass | `VaultUnboundRetirementTest.passResealsEverything`, `ConnectionGrantResealerTest` |
-| Clean pass, period over, last pass clean | unbound refused, on every node | `retiresAfterTheLastPass` |
-| Unbound value written late in the period, nobody reads it | re-sealed by the last pass, not refused | `anOlderNodeWritingLate` |
-| Unbound value read inside the period | accepted; the read writes no vault metadata | `aReadInsideThePeriodChangesNoRecord` |
-| Last pass leaves a value, or began before the period ended | nothing recorded, owed again | `anUnfinishedLastPassIsRepeated`, `aPassAcrossTheDeadlineIsNotTheLastPass` |
-| Something could not be re-sealed | nothing recorded, everything keeps opening | `notCleanMeansNotRetired` |
-| Copy restored from before the binding, after retirement | refused; `=true` + restart brings it back | `restoredCopyIsRecoverable` |
-
-**8. What a confirmation covers.** `PUT …/grant` confirms the lists the request carries
-and no other; when the other list still awaits confirmation the answer carries
-`grantUnverified` and a note. `POST …/grant/accept` takes the lists that were reviewed
-and answers `409` with the current ones if they changed. A confirmation or a startup
-pass reports a secret only when its tags were really written. The Manager sends the
-row's lists with "Confirm as shown" and both lists from the access dialog.
-
-**9. When the tag key is unusable.** Tagged secrets are refused whether or not the
-record is present, the listing keeps working and marks them, and the confirm calls
-answer `409` naming `adopt-master-key`. A record that is missing while any secret
-carries a tag, valid or not, opens no new window. Under `enforce` nothing passes
-unverified, a store without vault metadata included.
-
-**10. MCP with lazy authentication.** The session check resolves a deferred identity
-instead of reading "nobody", and a request whose credentials nothing resolved owns
-no session.
-
-**11. Review follow-ups.** Confirming a grant is one guarded statement over both lists
-and both tags on MongoDB and PostgreSQL (`confirmSecretGrantTags`), so one list is never
-confirmed without the other. The bulk call returns `unresolved` next to `accepted`.
-`PUT …/grant` takes `expectedAllowedHosts` and writes the host list only if it is still
-the one that was loaded; the Manager's dialog sends it. The startup pass counts a row it
-could not inspect as not confirmed, so an interrupted pass does not start the countdown
-for unbound values, and it asks for the window's deadline for every row. The MCP session
-check also covers a path-named session when the header is present, and forgets a
-session only after the endpoint has ended it. The signed-in e2e stack uses a shared key
-the new `/v1` check accepts.
-
-**12. The end of the settle period is a pass, not a timer.** A grant edit or a sealed
-value that a node of the previous version wrote late in the period, on a row nobody read
-before the deadline, used to be met for the first time after it and refused. Now the end
-of the period starts one more pass over everything (`VaultBindingMigration` waits for
-the deadline in a virtual thread and takes a ten-minute claim; a node that finds the
-pass claimed stands back and walks the rows itself only if the records then still say a
-pass is owed. An unfinished pass is repeated after 1, 5, 15, 60 and 60 minutes, and then
-hourly for as long as grant lists are owed; a start after the deadline runs it too, and
-a read that meets such a row asks for it). Refusal starts when that pass has finished and recorded so
-(`vault-grant-binding-final`, `vault-unbound-data-retired-final`, both signed). A pass
-counts as the last one only if it began after the period had ended and left no row
-untagged or unbound. `enforce` and an explicit `accept-unbound-legacy-data` are
-unchanged: they never wait.
-For grant lists the pass is owed for one more period at most. Without that bound,
-taking the record of the last pass away (or putting an earlier copy of the vault
-metadata back) would have made the pass look owed for ever, and a changed list would
-then have been tagged long after the upgrade. Both instants come from the signed
-"since" record, so nothing written to the database moves them. For unbound values no
-such bound is added: an absent record already means "accept" there by design, and
-`=false` is the setting that does not depend on the database. Reading an unbound value
-no longer withdraws the record, so an allowed read does not depend on a metadata write.
-`adopt-master-key` removes the record of an earlier window's last pass, so the window it
-opens ends with a pass of its own.
-
-**13. More review follow-ups.** The MCP session check also matches the endpoint below
-`quarkus.http.root-path`. The background re-seal of an OAuth grant writes only if the
-row still holds the access-token IV it read, besides the version: a grant that was
-disconnected and linked again starts at the same version (`updateSealedTokens`, MongoDB
-and PostgreSQL). Sharing and ownership transfer check the caller's authority over the
-resource before the directory is asked who an address belongs to, so the refusal that
-names the candidate accounts reaches only somebody who may share it; the wording for
-two accounts holding the same verified address no longer speaks of a sign-in name.
-Confirming one grant drops cached values before the grant is read back, and also when
-a repeated call finds it verified already. The legacy SSE transport's first-use rule is
-documented. The Secrets page uses the shared `Button`.
-
-**14. The worker's question has three answers; a confirmation answers with what it wrote.**
-Whether a last pass over the grant lists is still owed is now asked in two ways. A read
-keeps its answer at once and stays closed when the record cannot be read. Whoever runs
-the pass gets `OWED`, `NOT_OWED` or `UNKNOWN` (`VaultSecretProvider.LastPass`): a pass
-that failed, or a record that could not be read, is `UNKNOWN`, and the pass then goes on
-at its longest interval (hourly) instead of stopping. It stops only on `NOT_OWED`, which
-comes from the record of the last pass or from the clock (twice the period). A repeat
-logs a failure once per run of failures and a report only when it differs from the last.
-`POST …/admin/accept-stored-grants` answers with each grant exactly as it was confirmed
-(taken at the write, not read again). Each secret is confirmed by its own write, so a
-call that fails part-way now answers `500` and still lists what it had confirmed, since
-a repeat finds those verified and does not name them; the restore guide says so and
-points to the `[SECURITY]` log lines for an answer that was lost.
-`POST …/{key}/grant/accept` drops the cached value and grant of that one secret, on
-every node, with the existing single-secret event, instead of everything.
-
-**15. Two more follow-ups.** A row the last pass refuses only because the record of
-the last pass could not be read at that moment leaves the pass unfinished, so it is
-repeated instead of ending the window over a row it never tagged; a row refused because
-that record is really there stays refused. When `adopt-master-key` tags the grant lists
-anew and that stops part-way (or a list changes under it), the adoption's own handler
-logs the way back as before, and the answer now carries `grantsNeedConfirmation: true`
-with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
-
-**16. A key that does not open, lists that are not text, and who confirmed.**
-- `auto` now tells a tag key that is stored but does not open from a store that keeps no
-  metadata. In the first case every secret is refused, tagged or not, with the way back in
-  the message and one `[SECURITY]` line; the second is as before. A database that does not
-  answer is reported as that and not as a damaged key.
-- `adopt-master-key` returns the grants it tagged anew (`accepted`, `unresolved`, as
-  `accept-stored-grants`) and says to restart every other server: each reads the key once.
-  Reading it again on a failed check was considered and left out, because it would not
-  cover what such a server writes.
-- `eddi.vault.grant-binding` is read once at startup, and an unknown value stops the start.
-- A grant list with an entry that is not text is refused and marked on its own; the
-  listing, the bulk confirmation and the passes go on, and `PUT …/grant` replaces it (a save
-  in the Manager's access dialog does too when the entry is `null`).
-- A session of the older MCP transport is recorded for its first caller only once the
-  endpoint accepted the message, and ids over 256 characters are refused.
-- Every confirmation names its actor in the log and in the audit ledger
-  (`vault.grant.confirm`).
-
-The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
-
-### Design decisions
-
-- **Time, not membership, ends the window, and a pass, not the clock, starts the
-  refusals.** The cluster knows its live members, but a node of the previous version
-  does not advertise a version, and a single node has no cluster. A period is simple to
-  state and to change; the pass at its end is what makes "finish the rollout within
-  the period" sufficient for rows nobody reads.
-- **The last pass is a waiting thread, not a stored schedule.** It runs once per
-  deployment; a system schedule would add a stored, listed, reserved-name schedule for
-  that. Correctness does not depend on one node running it: every write is guarded on
-  what was read.
-- **Fail closed after the window, with one call to repair.** No path makes a secret
-  unreadable for good: a refused secret is confirmed with one click or call, and an
-  unbound value is brought back with one setting and a restart.
-- **What stays possible, and is documented:** an older list put back with its own older
-  tag verifies; and somebody who can write the database can remove the record *and*
-  every tag, which looks like a deployment that has not been upgraded.
-  `eddi.vault.grant-binding=enforce` and `eddi.vault.accept-unbound-legacy-data=false`
-  close the second.
-- **The shipped realm's `eddi-mcp` client is unchanged.** Its scope mapping is exactly
-  the five roles the MCP tool tiers use, and `offline_access` has to be a *Default*
-  scope: MCP clients request only the scopes EDDI advertises, so an Optional one is
-  never asked for and logins would again end with the 30-minute SSO session.
-
-**Files:** [`VaultGrantBinding.java`](../src/main/java/ai/labs/eddi/secrets/crypto/VaultGrantBinding.java),
-[`VaultGrantGuard.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultGrantGuard.java),
-[`VaultUnboundRetirement.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultUnboundRetirement.java),
-[`VaultStateMarker.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultStateMarker.java),
-[`VaultBindingMigration.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultBindingMigration.java),
-[`VaultSecretProvider.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultSecretProvider.java),
-[`MongoSecretPersistence.java`](../src/main/java/ai/labs/eddi/secrets/persistence/MongoSecretPersistence.java),
-[`PostgresSecretPersistence.java`](../src/main/java/ai/labs/eddi/secrets/persistence/PostgresSecretPersistence.java),
-[`RestSecretStore.java`](../src/main/java/ai/labs/eddi/secrets/rest/RestSecretStore.java),
-[`ConnectionGrantResealer.java`](../src/main/java/ai/labs/eddi/connections/grants/ConnectionGrantResealer.java),
-[`McpSessionOwnership.java`](../src/main/java/ai/labs/eddi/engine/mcp/McpSessionOwnership.java),
-[`McpToolFilter.java`](../src/main/java/ai/labs/eddi/engine/mcp/McpToolFilter.java),
-[`OpenAiApiKeyStrength.java`](../src/main/java/ai/labs/eddi/integrations/openai/OpenAiApiKeyStrength.java),
-[`OpenAiStartupGuard.java`](../src/main/java/ai/labs/eddi/integrations/openai/OpenAiStartupGuard.java),
-[`UserDirectory.java`](../src/main/java/ai/labs/eddi/engine/security/spaces/directory/UserDirectory.java),
-[`secrets.tsx`](../ui/manager/src/pages/secrets.tsx);
-docs: [`secrets-vault.md`](secrets-vault.md), [`mcp-server.md`](mcp-server.md),
-[`open-webui-integration.md`](open-webui-integration.md),
-[`configuration-reference.md`](configuration-reference.md), [`metrics.md`](metrics.md).
-
-### Not run locally
-
-The new MongoDB and PostgreSQL statements run against real databases in
-`MongoSecretPersistenceTest` and `PostgresSecretPersistenceTest` (Testcontainers).
-`McpCallerIdentityIT` drives the listing and the session check through the real MCP
-transport with two accounts; like every `*IT` it runs in CI and was not run locally.
-
----
-
-## Recover from dropped connections: pgvector pools and model calls (2026-12-24)
-
-**Repo:** EDDI. **Branch:** `fix/connection-recovery`. Both found by running the document features on live instances.
-
-- **pgvector knowledge bases stayed broken after PostgreSQL dropped their connections.** The pool that pgvector knowledge bases share since the v2 layout (not in 6.7.1) never checked a connection, so after a restart or a failover it lent the same dead ones again and again. While the pool was in use they were never idle long enough to be closed: every search answered `502` for as long as it was observed (198 s), the semantic document search fell back to the lexical one, and deleting chunks and a GDPR erasure failed with the server back up. `PgVectorConnectionPools` now checks each connection when it is borrowed, for at most 2 seconds, and replaces a dead one; one that dies while it is borrowed fails that caller and is discarded, also when the server ended the session itself (`57P0x`). The pool itself has no limit on how often it replaces a failed one, so a server that accepted logins but answered the check too slowly would have held the caller for ever: a borrow now stops replacing after 30 seconds and fails with an `SQLException` (usually within a minute, including the connection it was opening). A login is now limited to 30 seconds as well: the driver waits for ever for a server that takes the TCP connection and never answers.
-- **A model call whose connection was closed without an answer was not retried.** The JDK's HTTP client reports it as a plain `IOException` ("header parser received no bytes" on HTTP/1.1; "Connection closed", "Idle connection closed by HTTP/2 peer" or a stream reset on HTTP/2), which `LlmFailureClassifier` did not know. An expired keep-alive connection was enough to end a document summary, and the same classifier serves chat calls. These failures now count as transient, like "connection reset" did, so the configured retries apply. The words count only on an `IOException`, and an HTTP/2 stream reset only with a reason that does not blame the request. Memory consolidation (Dream) has a check of its own, which now shares this part, so such a failure no longer fails the schedule. A failed consolidation call now counts toward an explicitly set `maxSummarizationCalls`.
-
-- **Test only:** `ScheduleClaimEmailGateTest` removes schedules other test classes left in the shared PostgreSQL container. It failed in CI
-  whenever such a class ran before it in the same JVM.
-
-**Design decision:** checking on every borrow costs one round trip to PostgreSQL. A check only of connections idle for a while would save it, but would still lend dead connections in the first moments after a failover.
-
----
-
 ## Decision Log
 
 _For recording decisions that come up during implementation that aren't in the plan._
 
 | Date       | Decision                                                              | Context                               | Alternative Considered                                      |
 | ---------- | --------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------- |
+| 2026-12-28 | Agent page panels stay mounted and are only hidden | Sections hold typed text and validity of their own, which unmounting on a tab change would lose | Mounting one tab at a time |
 | 2026-12-28 | Old Decision Log and Regression Notes rows are archived by month; each register keeps at most an eighth of the rotation target | The registers alone had outgrown the target, so rotation could not run | Raising the cap (forbidden); a separate register archive file (the archive directory admits only months) |
 | 2026-12-25 | Override Netty, Vert.x, the MongoDB driver and Jackson 3 ahead of the Quarkus platform | Security releases exist and the newest platform does not carry them | Waiting for the next platform release |
 | 2026-12-25 | A secret's grant lists are believed only with a keyed tag; rows from before are tagged during a 24 h settle period and by a last pass at its end, after which a list without a valid tag is refused until an administrator confirms it | The ciphertext was bound to its row, the grant lists were not | AAD over the grant (needs the DEK and a re-seal on every grant edit; a mixed cluster would make secrets unreadable); one tag over both lists (broken by two concurrent legitimate edits); flipping `accept-unbound-legacy-data` to false (breaks upgrades) |
@@ -1311,6 +1425,7 @@ _Track any regressions introduced during implementation for quick debugging._
 
 | Date | Regression | Cause | Fix | Commit |
 | ---- | ---------- | ----- | --- | ------ |
+| 2026-12-28 | A streamed reply could be lost: HTTP 200, then a stream with no `done` or `error` | Request thread and turn thread both wrote the response head | The request thread writes the response head before any other thread may write | — |
 | 2026-12-22 | Any member of a Slack channel could add a round to another person's group discussion by replying in its thread; the round ran as the starter | The thread lock makes everyone in the thread a participant, and the continuation did not compare the replying user with the discussion's owner | `continueThreadDiscussion` continues a discussion only for the user it is stored under | (pending) |
 | 2026-12-22 | A Slack approval card that Slack refused (bot not in the approval channel) was never posted again, even after the bot was invited | `postBlocksMessage` returns null for `ok:false`; the record written before the post stayed and suppressed later cards | The record is dropped and the conversation logged when the post returns no `ts` | (pending) |
 | 2026-12-22 | A Slack approval card said "already resolved" or "Approved by" while the conversation still waited for its approval | Every `IllegalStateException` was taken for a decided pause, and the resume was started without a handler, so a dropped one was never heard of | The pause is read again after a failed resume, and `onSkipped` corrects the card | (pending) |

@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -121,6 +122,8 @@ class RagIngestionServicePreparedTest {
         assertEquals(ROOT, metadata.getString(IngestionPipeline.METADATA_DOCUMENT_ID));
         assertEquals("u1", metadata.getString("unit"));
         assertEquals(3, metadata.getInteger("pageFrom"));
+        // The form a date filter reads.
+        assertNotNull(metadata.getLong(IngestionPipeline.METADATA_INGESTED_AT_MILLIS));
     }
 
     @Test

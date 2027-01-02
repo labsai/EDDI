@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
 import ai.labs.eddi.engine.groups.outcomes.OutcomeEventService;
@@ -33,6 +34,8 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -73,6 +76,10 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected; {@code null} in tests built with {@code new}. */
     @Inject
     ILessonHistoryStore lessonHistoryStore;
+
+    /** Field-injected; {@code null} in tests built with {@code new}. */
+    @Inject
+    IEvidenceSheetStore evidenceSheetStore;
 
     /**
      * Field-injected; {@code null} in tests built with {@code new}. A group runs
@@ -420,8 +427,35 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                     LOG.errorf(e, "Failed to cascade lesson-history deletion for group %s", sanitize(id));
                 }
             }
+            // Only now that the group is gone: a delete that was refused or failed must
+            // not cost a surviving group its sheets. Last, so that reporting a failure
+            // does not skip another cleanup.
+            deleteEvidenceSheets(id);
         }
         return response;
+    }
+
+    /**
+     * Removes a permanently deleted group's evidence sheets. A failure is reported
+     * to the caller, who can repeat the same permanent delete: it accepts a group
+     * that no longer exists and runs the cleanup again.
+     */
+    private void deleteEvidenceSheets(String id) {
+        if (evidenceSheetStore == null) {
+            return;
+        }
+        try {
+            evidenceSheetStore.deleteByOwnerGroupId(id);
+        } catch (IResourceStore.ResourceStoreException e) {
+            LOG.errorf(e, "The group %s was deleted, but its evidence sheets were not; repeating the same permanent delete removes them",
+                    sanitize(id));
+            String message = "The group was deleted, but its evidence sheets could not be deleted. "
+                    + "Repeat the same permanent delete, with the same version number, to remove them.";
+            // The message alone never reaches the caller: without an entity the answer
+            // is an empty 500.
+            throw new InternalServerErrorException(message, Response.serverError().type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("error", message)).build(), e);
+        }
     }
 
     @Override

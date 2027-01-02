@@ -360,7 +360,8 @@ each of their conversations, and every node drains its asynchronous writers — 
 7. Managed conversation mappings — **permanently deleted** (and evicted from their cache)
 8. Group conversation transcripts — **permanently deleted** (kept for a re-run when
    step 2 could not finish with their blobs, see there)
-9. Shared artifacts owned by the user — **permanently deleted**
+9. Shared artifacts owned by the user — **permanently deleted**, and the [evidence sheets](evidence-sheets.md) the
+   user's discussions created, whole (step `evidenceSheets`; sheet creation is a guarded write)
 10. Schedules owned by the user — **permanently deleted**
 11. Pending OAuth authorization flows the user started are invalidated first (a
     callback completing afterwards would otherwise mint a new grant), then the OAuth connection grants (linked accounts) of the user, in every tenant — **permanently deleted**. Each holds a live refresh token for the user's account at the provider; the provider-side consent is not revoked by EDDI and may be revoked by the user there
@@ -1051,7 +1052,8 @@ consequence of a deployment condition the guarantee states it relies on:
    rollback that did not wait, start a node of this release again: it finishes the runs whose records are still stored.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health,
-document spend, [Teams feedback](teams-integration.md) and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
+document spend, evidence sheet creation, [Teams feedback](teams-integration.md) and the
+[long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
 covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
