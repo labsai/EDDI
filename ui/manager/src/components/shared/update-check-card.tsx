@@ -330,7 +330,7 @@ function ErrorText({ reason }: { reason: UpdateCheckErrorReason }) {
         <span>
           {t(
             "updates.errorBlockedByCsp",
-            "This deployment's Content-Security-Policy blocks the browser from reaching api.github.com, so the check cannot run. Add api.github.com to the connect-src directive to allow it, or use the releases link below.",
+            "This deployment's Content-Security-Policy blocks the browser from reaching api.github.com, so the check cannot run. Add https://api.github.com/repos/labsai/EDDI/releases/latest to the connect-src directive to allow it, or use the releases link below.",
           )}
         </span>
       );
