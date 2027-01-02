@@ -11,6 +11,9 @@ export const USER_SURVEY_URL = "https://eddi.technology/survey/";
 export type UserSurveyAnswer = "TAKEN" | "LATER" | "NEVER";
 
 export interface UserSurveyStatus {
+  /** False when switched off or white-labelled: no card and no link. */
+  enabled: boolean;
+  /** Whether the dashboard card is due. */
   show: boolean;
 }
 

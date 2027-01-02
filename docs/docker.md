@@ -242,7 +242,7 @@ Set configuration through environment variables like these rather than by overri
 
 ### Update check
 
-EDDI looks for a newer release once a day and puts a notification in the administrators' inbox (the bell in the Manager's top bar) when there is one. It is **on by default**: one anonymous request a day to `api.github.com/repos/labsai/EDDI/releases/latest`, the first a minute after boot, carrying nothing about your deployment.
+EDDI looks for a newer release once a day and puts a notification in the administrators' inbox (the bell in the Manager's top bar) when there is one. It is **on by default**: one anonymous request a day to `api.github.com/repos/labsai/EDDI/releases/latest`, the first a minute after boot, carrying nothing about your deployment. While it is on, the Manager also asks from each signed-in user's browser on each page load, and the browser attaches the address of your EDDI (the request origin).
 
 | Variable                    | Default | Description |
 | --------------------------- | ------- | ----------- |
@@ -252,15 +252,15 @@ Administrators can also turn it off on the Manager's **Updates** page; that is s
 
 ### User survey
 
-EDDI has no telemetry, so the people who make it do not know who uses it. From a week after an administrator first opened the Manager, its dashboard shows administrators a card that links to a short, voluntary survey at [eddi.technology/survey](https://eddi.technology/survey/).
+EDDI has no telemetry, so the people who make it do not know who uses it. From a week after an administrator first opened the Manager dashboard, it shows administrators a card that links to a short, voluntary survey at [eddi.technology/survey](https://eddi.technology/survey/).
 
 - **EDDI sends nothing.** The card is a plain link. The page opens only when an administrator clicks it, and the link carries no deployment data, not even the address of your EDDI (`noreferrer`).
-- **One answer per deployment.** Opening the survey or choosing **Don't ask again** removes the card for every administrator. **Later** hides it for 30 days. The answer is stored in EDDI's own database.
-- **Who sees it.** Administrators on the Manager dashboard only; never Workforce, the chat widget or a white-labelled deployment.
+- **One answer per deployment.** Opening the survey or choosing **Don't ask again** removes the card for every administrator. **Later** hides it for 30 days. The answer is stored in EDDI's own database without a user name; the audit ledger records the request, like any administrative change. The **Updates** page keeps a link to the survey.
+- **Who sees it.** Administrators in the Manager only; never Workforce, the chat widget or a white-labelled deployment.
 
 | Variable                   | Default | Description |
 | -------------------------- | ------- | ----------- |
-| `EDDI_USER_SURVEY_ENABLED` | `true`  | `false` never shows the card. Compose passes it through from `.env`; the Helm chart sets it from `eddi.userSurvey.enabled` |
+| `EDDI_USER_SURVEY_ENABLED` | `true`  | `false` removes the card and the link on the Updates page. Compose passes it through from `.env`; the Helm chart sets it from `eddi.userSurvey.enabled` |
 
 ### AI Tools
 

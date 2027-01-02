@@ -27,7 +27,7 @@ export function UserSurveyCard() {
             <p className="max-w-prose text-sm text-muted-foreground">
               {t(
                 "userSurvey.description",
-                "{{productName}} collects no usage data, so we only know who uses it if you tell us. The survey takes about two minutes and every question is optional. It opens on eddi.technology, and this server sends nothing.",
+                "{{productName}} sends us no usage data, so we only know who uses it if you tell us. The survey takes about two minutes and every question is optional. It opens on eddi.technology, and this server sends nothing.",
               )}
             </p>
           </div>
@@ -39,6 +39,8 @@ export function UserSurveyCard() {
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => answer("TAKEN")}
+              // A middle click opens it too, and fires no click event.
+              onAuxClick={(e) => e.button === 1 && answer("TAKEN")}
               data-testid="user-survey-take"
             >
               {t("userSurvey.take", "Take the survey")}

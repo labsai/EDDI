@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ArrowUpCircle, ExternalLink } from "lucide-react";
 import { UpdateCheckCard } from "@/components/shared/update-check-card";
+import { useUserSurvey } from "@/hooks/use-user-survey";
 import { USER_SURVEY_URL } from "@/lib/api/user-survey";
 
 /**
@@ -12,6 +13,7 @@ import { USER_SURVEY_URL } from "@/lib/api/user-survey";
  */
 export function UpdatesPage() {
   const { t } = useTranslation();
+  const { enabled: surveyEnabled } = useUserSurvey();
 
   return (
     // Capped rather than full-bleed: the card is three version cells and a
@@ -37,20 +39,23 @@ export function UpdatesPage() {
 
       <UpdateCheckCard />
 
-      {/* The way back to the survey once its dashboard card is gone. */}
-      <p className="text-sm text-muted-foreground">
-        <a
-          href={USER_SURVEY_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 underline underline-offset-2 hover:no-underline"
-          data-testid="updates-survey-link"
-        >
-          {t("userSurvey.link", "Tell us how you use {{productName}}")}
-          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          <span className="sr-only">({t("common.opensNewTab", "opens in new tab")})</span>
-        </a>
-      </p>
+      {/* The way back to the survey once its dashboard card is gone. Administrators
+          only, and absent when switched off or white-labelled, like the card. */}
+      {surveyEnabled && (
+        <p className="text-sm text-muted-foreground">
+          <a
+            href={USER_SURVEY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 underline underline-offset-2 hover:no-underline"
+            data-testid="updates-survey-link"
+          >
+            {t("userSurvey.link", "Tell us how you use {{productName}}")}
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            <span className="sr-only">({t("common.opensNewTab", "opens in new tab")})</span>
+          </a>
+        </p>
+      )}
     </div>
   );
 }

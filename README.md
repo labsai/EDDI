@@ -208,7 +208,7 @@ The full command list, code style and the pull-request process are in [CONTRIBUT
 
 ## Community and support
 
-- **Using EDDI?** It collects no usage data, so please tell us: take the two-minute [user survey](https://eddi.technology/survey/) or add yourself to [ADOPTERS.md](ADOPTERS.md)
+- **Using EDDI?** It sends us no usage data, so please tell us: take the two-minute [user survey](https://eddi.technology/survey/) or add yourself to [ADOPTERS.md](ADOPTERS.md)
 - **Questions and ideas:** [GitHub Discussions](https://github.com/labsai/EDDI/discussions)
 - **Bugs and feature requests:** [GitHub Issues](https://github.com/labsai/EDDI/issues)
 - **Commercial support:** [EDDI Solutions](https://eddi.solutions/) is the managed offering from LABS.AI, the team that develops EDDI: dedicated instances in the US, EU, Switzerland or Singapore, or deployment in your own cloud or on-premise, SLA-backed operations with support up to 24/7, and workshops, connectors and agent builds by the core team. See the [plans](https://eddi.solutions/pricing/) or [request a demo](https://eddi.solutions/contact/). EDDI itself stays free and open source under Apache 2.0.

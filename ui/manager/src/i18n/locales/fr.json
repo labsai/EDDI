@@ -5669,7 +5669,7 @@
   },
   "userSurvey": {
     "title": "Comment utilisez-vous {{productName}} ?",
-    "description": "{{productName}} ne collecte aucune donnée d'utilisation : nous ne savons qui l'utilise que si vous nous le dites. L'enquête prend environ deux minutes et chaque question est facultative. Elle s'ouvre sur eddi.technology et ce serveur n'envoie rien.",
+    "description": "{{productName}} ne nous envoie aucune donnée d'utilisation : nous ne savons qui l'utilise que si vous nous le dites. L'enquête prend environ deux minutes et chaque question est facultative. Elle s'ouvre sur eddi.technology et ce serveur n'envoie rien.",
     "take": "Répondre à l'enquête",
     "later": "Plus tard",
     "never": "Ne plus demander",

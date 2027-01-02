@@ -1,6 +1,6 @@
 # Who uses EDDI
 
-EDDI collects no usage data, so the only way we learn who uses it is when someone tells us. If you run EDDI, in production or as an experiment, we would like to hear from you:
+EDDI sends us no usage data, so the only way we learn who uses it is when someone tells us. If you run EDDI, in production or as an experiment, we would like to hear from you:
 
 - **Take the [user survey](https://eddi.technology/survey/).** It takes about two minutes, every question is optional, and you can leave your contact details or stay anonymous. Nothing you write there is published without your written permission.
 - **Or add yourself to the list below.** That is public, and it helps others judge whether EDDI is for them.

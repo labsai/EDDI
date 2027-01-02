@@ -5615,7 +5615,7 @@
   },
   "userSurvey": {
     "title": "您如何使用 {{productName}}？",
-    "description": "{{productName}} 不收集任何使用数据，因此只有您告诉我们，我们才知道谁在使用它。问卷大约需要两分钟，所有问题均为选填。问卷会在 eddi.technology 上打开，本服务器不会发送任何内容。",
+    "description": "{{productName}} 不会向我们发送任何使用数据，因此只有您告诉我们，我们才知道谁在使用它。问卷大约需要两分钟，所有问题均为选填。问卷会在 eddi.technology 上打开，本服务器不会发送任何内容。",
     "take": "参加问卷调查",
     "later": "稍后",
     "never": "不再询问",

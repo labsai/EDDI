@@ -34,9 +34,9 @@ import java.util.Optional;
  * node.
  *
  * <h3>Never shown</h3> while {@code eddi.user-survey.enabled=false} (read
- * before the database is touched), on a white-labelled deployment (the card
- * would name EDDI inside somebody else's product), or when the store cannot be
- * read.
+ * before the database is touched) or on a white-labelled deployment, where it
+ * would name EDDI inside somebody else's product. Both also remove the link on
+ * the Updates page. When the store cannot be read, only the card stays away.
  */
 @ApplicationScoped
 public class UserSurveyService {
@@ -68,13 +68,18 @@ public class UserSurveyService {
     /**
      * What the Manager is told.
      *
+     * @param enabled
+     *            whether the Manager may link to the survey at all
      * @param show
      *            whether to show the card now
      */
-    public record Status(boolean show) {
+    public record Status(boolean enabled, boolean show) {
     }
 
-    private static final Status HIDDEN = new Status(false);
+    /** No card and no link. */
+    private static final Status OFF = new Status(false, false);
+    /** The link on the Updates page, but no card. */
+    private static final Status LINK_ONLY = new Status(true, false);
 
     private final boolean enabled;
     private final ISystemSettingStore settings;
@@ -96,48 +101,62 @@ public class UserSurveyService {
 
     /** Whether to show the card now. The first call starts the waiting time. */
     public Status status() {
-        if (!enabled) {
-            return HIDDEN;
+        if (!available()) {
+            return OFF;
         }
         try {
-            if (branding.current(BrandRequest.NONE).branded()) {
-                return HIDDEN;
-            }
             Optional<String> stored = settings.read(SETTING);
             if (stored.isEmpty()) {
                 askAfter(FIRST_ASK_AFTER);
-                return HIDDEN;
+                return LINK_ONLY;
             }
             if (isFinal(stored.get())) {
-                return HIDDEN;
+                return LINK_ONLY;
             }
-            return new Status(!clock.instant().isBefore(Instant.parse(stored.get())));
+            return new Status(true, !clock.instant().isBefore(Instant.parse(stored.get())));
         } catch (DateTimeParseException e) {
             LOGGER.debugf("Unreadable user survey setting: %s", e.getMessage());
-            return HIDDEN;
+            return LINK_ONLY;
         } catch (RuntimeException e) {
             // A courtesy question must never turn into an error on the dashboard.
             LOGGER.debugf("Could not read the user survey setting: %s", e.getMessage());
-            return HIDDEN;
+            return LINK_ONLY;
         }
     }
 
     /**
      * Stores an administrator's answer for the whole deployment. {@code LATER} does
-     * not reopen a question another administrator has already closed.
+     * not reopen a question another administrator has already closed. The store has
+     * no conditional write, so a {@code LATER} in the same instant as a final
+     * answer can still win; the cost is one more card in 30 days.
      *
      * @return the resulting status, which never shows the card
      */
     public Status answer(Answer answer) {
-        if (!enabled) {
-            return HIDDEN;
+        if (!available()) {
+            return OFF;
         }
         if (answer != Answer.LATER) {
             settings.write(SETTING, answer.name(), null);
         } else if (settings.read(SETTING).filter(UserSurveyService::isFinal).isEmpty()) {
             askAfter(ASK_AGAIN_AFTER);
         }
-        return HIDDEN;
+        return LINK_ONLY;
+    }
+
+    /**
+     * Not switched off and not white-labelled. Reads the brand, never the store.
+     */
+    private boolean available() {
+        if (!enabled) {
+            return false;
+        }
+        try {
+            return !branding.current(BrandRequest.NONE).branded();
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read the brand for the user survey: %s", e.getMessage());
+            return false;
+        }
     }
 
     private void askAfter(Duration wait) {

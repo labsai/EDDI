@@ -5615,7 +5615,7 @@
   },
   "userSurvey": {
     "title": "How do you use {{productName}}?",
-    "description": "{{productName}} collects no usage data, so we only know who uses it if you tell us. The survey takes about two minutes and every question is optional. It opens on eddi.technology, and this server sends nothing.",
+    "description": "{{productName}} sends us no usage data, so we only know who uses it if you tell us. The survey takes about two minutes and every question is optional. It opens on eddi.technology, and this server sends nothing.",
     "take": "Take the survey",
     "later": "Later",
     "never": "Don't ask again",

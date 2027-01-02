@@ -572,7 +572,7 @@ altogether. The shipped defaults cover
 
 ### User survey (Helm)
 
-`eddi.userSurvey.enabled` (default `true`) becomes `EDDI_USER_SURVEY_ENABLED`. `false` never shows administrators the Manager's link to the EDDI user survey. EDDI sends nothing either way; see [Docker → User survey](docker.md#user-survey).
+`eddi.userSurvey.enabled` (default `true`) becomes `EDDI_USER_SURVEY_ENABLED`. `false` removes the Manager's card and link to the EDDI user survey. EDDI sends nothing either way; see [Docker → User survey](docker.md#user-survey).
 
 ### Large uploads (Helm)
 

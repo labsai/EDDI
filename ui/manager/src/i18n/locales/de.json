@@ -5615,7 +5615,7 @@
   },
   "userSurvey": {
     "title": "Wie nutzen Sie {{productName}}?",
-    "description": "{{productName}} sammelt keine Nutzungsdaten. Wer es nutzt, wissen wir daher nur, wenn Sie es uns sagen. Die Umfrage dauert etwa zwei Minuten, jede Frage ist freiwillig. Sie öffnet sich auf eddi.technology; dieser Server sendet nichts.",
+    "description": "{{productName}} sendet uns keine Nutzungsdaten. Wer es nutzt, wissen wir daher nur, wenn Sie es uns sagen. Die Umfrage dauert etwa zwei Minuten, jede Frage ist freiwillig. Sie öffnet sich auf eddi.technology; dieser Server sendet nichts.",
     "take": "Zur Umfrage",
     "later": "Später",
     "never": "Nicht mehr fragen",

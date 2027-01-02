@@ -95,17 +95,19 @@ For AI-orchestrated compliance workflows:
 
 ## What EDDI Sends to Its Makers
 
-Nothing. EDDI has no telemetry and no usage statistics.
+Nothing. EDDI has no telemetry. The usage figures, metrics and audit records it
+keeps are for you, and go only where you configure them to.
 
-- **Update check.** Once a day the server, and the Manager in an administrator's
-  browser, ask `api.github.com` for the latest release. GitHub sees the request as
-  any web server would; it carries nothing about your deployment's use. Switch it
-  off with `EDDI_UPDATE_CHECK_ENABLED=false`
-  ([details](docs/docker.md#update-check)).
+- **Update check.** Once a day the server asks `api.github.com`, which is GitHub's
+  and not ours, for the latest release. While the check is on, the Manager also
+  asks from the browser of each signed-in user on each page load. GitHub sees the
+  IP address of the server or browser, and the browser attaches the address of your
+  EDDI (the request origin). No other deployment data is sent. Switch it
+  off with `EDDI_UPDATE_CHECK_ENABLED=false` ([details](docs/docker.md#update-check)).
 - **User survey.** After a week the Manager shows administrators a link to a
   voluntary survey. EDDI sends nothing: the page opens only when someone clicks
   the link, and the link does not reveal your deployment's address. What you enter
-  there is covered by the survey's own privacy notice. Hide the link with
+  there is covered by the survey's own privacy notice. Remove it with
   `EDDI_USER_SURVEY_ENABLED=false` ([details](docs/docker.md#user-survey)).
 
 ## Third-Party Data Transfers (GDPR Art. 44-49)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
+import { renderAs, renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { UpdatesPage } from "@/pages/updates";
 
@@ -36,12 +36,37 @@ describe("UpdatesPage", () => {
     );
   });
 
-  it("keeps a link to the user survey that does not reveal this deployment", () => {
+  it("keeps a link to the user survey that does not reveal this deployment", async () => {
     renderWithProviders(<UpdatesPage />);
 
-    const link = screen.getByTestId("updates-survey-link");
+    const link = await screen.findByTestId("updates-survey-link");
     expect(link).toHaveAttribute("href", "https://eddi.technology/survey/");
     expect(link.getAttribute("rel")?.split(" ")).toContain("noreferrer");
+  });
+
+  it("drops the survey link when the server says it is off or white-labelled", async () => {
+    let asked = 0;
+    server.use(
+      http.get("*/administration/user-survey", () => {
+        asked++;
+        return HttpResponse.json({ enabled: false, show: false });
+      }),
+    );
+    renderWithProviders(<UpdatesPage />);
+
+    await waitFor(() => expect(asked).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("updates-survey-link")).not.toBeInTheDocument();
+  });
+
+  it("offers the survey link to administrators only", async () => {
+    renderAs(["eddi-editor"], "/manage/updates", [
+      ["/manage/updates", <UpdatesPage key="updates" />],
+    ]);
+
+    expect(await screen.findByTestId("update-check-card")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("updates-survey-link")).not.toBeInTheDocument();
   });
 
   it("says the title once — the card no longer repeats it", async () => {

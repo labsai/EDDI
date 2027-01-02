@@ -12,10 +12,10 @@ let answers: unknown[];
 beforeEach(() => {
   answers = [];
   server.use(
-    http.get(STATUS_URL, () => HttpResponse.json({ show: true })),
+    http.get(STATUS_URL, () => HttpResponse.json({ enabled: true, show: true })),
     http.put(STATUS_URL, async ({ request }) => {
       answers.push(await request.json());
-      return HttpResponse.json({ show: false });
+      return HttpResponse.json({ enabled: true, show: false });
     }),
   );
 });
@@ -60,9 +60,17 @@ describe("UserSurveyCard", () => {
     expect(screen.queryByTestId("user-survey-card")).not.toBeInTheDocument();
   });
 
+  it("counts a middle click, which opens the survey without a click event", async () => {
+    renderWithProviders(<UserSurveyCard />);
+
+    await userEvent.pointer({ keys: "[MouseMiddle]", target: await screen.findByTestId("user-survey-take") });
+
+    await waitFor(() => expect(answers).toEqual([{ answer: "TAKEN" }]));
+  });
+
   it("stays away when the server says no, or cannot say", async () => {
     const asked = vi.fn();
-    for (const reply of [HttpResponse.json({ show: false }), new HttpResponse(null, { status: 404 })]) {
+    for (const reply of [HttpResponse.json({ enabled: true, show: false }), new HttpResponse(null, { status: 404 })]) {
       asked.mockClear();
       server.use(
         http.get(STATUS_URL, () => {
@@ -83,7 +91,7 @@ describe("UserSurveyCard", () => {
     server.use(
       http.get(STATUS_URL, () => {
         asked();
-        return HttpResponse.json({ show: true });
+        return HttpResponse.json({ enabled: true, show: true });
       }),
     );
     renderAs(["eddi-editor"], "/manage", [["/manage", <UserSurveyCard key="card" />]]);

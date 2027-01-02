@@ -5669,7 +5669,7 @@
   },
   "userSurvey": {
     "title": "¿Cómo usa {{productName}}?",
-    "description": "{{productName}} no recopila datos de uso, así que solo sabemos quién lo usa si usted nos lo cuenta. La encuesta dura unos dos minutos y todas las preguntas son opcionales. Se abre en eddi.technology y este servidor no envía nada.",
+    "description": "{{productName}} no nos envía datos de uso, así que solo sabemos quién lo usa si usted nos lo cuenta. La encuesta dura unos dos minutos y todas las preguntas son opcionales. Se abre en eddi.technology y este servidor no envía nada.",
     "take": "Responder la encuesta",
     "later": "Más tarde",
     "never": "No volver a preguntar",

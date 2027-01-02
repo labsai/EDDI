@@ -32,17 +32,19 @@ public interface IRestUserSurvey {
     @GET
     @NoCache
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "Should the survey card be shown?", description = "show is true from a week after an administrator first "
-            + "opened the Manager until the survey was opened or declined. Always false while eddi.user-survey.enabled=false and on a "
-            + "white-labelled deployment.")
-    @APIResponse(responseCode = "200", description = "{show}")
+    @Operation(operationId = "readUserSurvey", summary = "Should the survey card be shown?", description = "enabled is false while "
+            + "eddi.user-survey.enabled=false and on a white-labelled deployment: the Manager then shows neither the card nor the link on "
+            + "the Updates page. show is true from a week after an administrator first opened the dashboard until the survey was opened or "
+            + "declined, and only while enabled.")
+    @APIResponse(responseCode = "200", description = "{enabled, show}")
     UserSurveyService.Status read();
 
     @PUT
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "Answer the survey card", description = "TAKEN (the survey was opened) and NEVER stop the card for the whole "
-            + "deployment; LATER hides it for 30 days. The answer stays in this deployment's database.")
+    @Operation(operationId = "answerUserSurvey", summary = "Answer the survey card",
+               description = "TAKEN (the survey was opened) and NEVER stop the card for the whole "
+                       + "deployment; LATER hides it for 30 days. The answer stays in this deployment's database.")
     @APIResponse(responseCode = "200", description = "The resulting status.")
     @APIResponse(responseCode = "400", description = "No answer in the body.")
     UserSurveyService.Status answer(Response response);

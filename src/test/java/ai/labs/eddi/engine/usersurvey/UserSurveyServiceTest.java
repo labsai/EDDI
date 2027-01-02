@@ -122,7 +122,7 @@ class UserSurveyServiceTest {
         store.values.put(UserSurveyService.SETTING, START.toString());
         UserSurveyService off = new UserSurveyService(false, store, branding, Clock.fixed(START.plus(Duration.ofDays(9)), ZoneOffset.UTC));
 
-        assertFalse(off.status().show());
+        assertEquals(new UserSurveyService.Status(false, false), off.status());
         assertFalse(off.answer(Answer.LATER).show());
         assertEquals(0, store.calls);
     }
@@ -136,7 +136,27 @@ class UserSurveyServiceTest {
         ResolvedBrand brand = mock(ResolvedBrand.class);
         when(brand.branded()).thenReturn(true);
         when(branding.current(any(BrandRequest.class))).thenReturn(brand);
-        assertFalse(shownAfter(Duration.ofDays(1)));
+        assertEquals(new UserSurveyService.Status(false, false), at(Duration.ofDays(1)).status());
+
+        assertFalse(at(Duration.ofDays(1)).answer(Answer.NEVER).enabled());
+        assertEquals(START.toString(), store.values.get(UserSurveyService.SETTING), "nothing is stored when branded");
+    }
+
+    @Test
+    @DisplayName("the link on the Updates page stays available before, during and after the card")
+    void linkStays() {
+        assertTrue(at(Duration.ZERO).status().enabled());
+        assertTrue(at(Duration.ofDays(7)).status().enabled());
+        at(Duration.ofDays(8)).answer(Answer.NEVER);
+        assertEquals(new UserSurveyService.Status(true, false), at(Duration.ofDays(9)).status());
+    }
+
+    @Test
+    @DisplayName("an unreadable brand hides both, since it might be somebody else's product")
+    void unreadableBrand() {
+        store.values.put(UserSurveyService.SETTING, START.toString());
+        when(branding.current(any(BrandRequest.class))).thenThrow(new IllegalStateException("down"));
+        assertEquals(new UserSurveyService.Status(false, false), at(Duration.ofDays(1)).status());
     }
 
     @Test

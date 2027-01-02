@@ -1154,9 +1154,9 @@ export const handlers = [
   }),
   // The invitation to the user survey: not due, as in a deployment's first week.
   http.get("*/administration/user-survey", () =>
-    HttpResponse.json(readSeed<{ show: boolean }>(USER_SURVEY_SEED_KEY) ?? { show: false }),
+    HttpResponse.json(readSeed<{ enabled: boolean; show: boolean }>(USER_SURVEY_SEED_KEY) ?? { enabled: true, show: false }),
   ),
-  http.put("*/administration/user-survey", () => HttpResponse.json({ show: false })),
+  http.put("*/administration/user-survey", () => HttpResponse.json({ enabled: true, show: false })),
 
   // Conversation ratings: /ratings (maintainers) and /agents/{id}/rating (owner).
   ...ratingHandlers,
