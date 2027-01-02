@@ -95,20 +95,25 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
         int size = limit == null ? 20 : Math.max(1, Math.min(MAX_PAGE_SIZE, limit));
 
         boolean includeUserId = accessGuard.isAdmin();
+        long total = ratingStore.count(filter);
+        if (filter.conversationId() != null) {
+            TranscriptAccess access = transcriptAccess(filter.conversationId());
+            if (access.shownSteps() != null) {
+                // The ratings of one conversation are shown on its transcript: one of a reply
+                // the caller is not shown there has no place, and would land on another. Left
+                // out before the page is cut; a conversation has one rating a reply at most.
+                List<ConversationRating> shown = ratingStore.query(filter, order, 0, (int) Math.clamp(total, 1, Integer.MAX_VALUE)).stream()
+                        .filter(rating -> rating.kind() != RatingKind.MESSAGE || !access.withholds(rating.stepIndex())).toList();
+                return new RatingPage(shown.size(), start, size,
+                        shown.stream().skip(start).limit(size).map(rating -> toRow(rating, includeUserId, access.open())).toList());
+            }
+        }
         Map<String, TranscriptAccess> transcriptAccess = new HashMap<>();
         List<RatingRow> rows = new ArrayList<>();
-        long hidden = 0;
         for (ConversationRating rating : ratingStore.query(filter, order, start, size)) {
-            TranscriptAccess access = transcriptAccess.computeIfAbsent(rating.conversationId(), this::transcriptAccess);
-            if (filter.conversationId() != null && rating.kind() == RatingKind.MESSAGE && access.withholds(rating.stepIndex())) {
-                // The ratings of one conversation are shown on its transcript: one of a reply
-                // the caller is not shown there has no place, and would land on another.
-                hidden++;
-                continue;
-            }
-            rows.add(toRow(rating, includeUserId, access.open()));
+            rows.add(toRow(rating, includeUserId, transcriptAccess.computeIfAbsent(rating.conversationId(), this::transcriptAccess).open()));
         }
-        return new RatingPage(ratingStore.count(filter) - hidden, start, size, rows);
+        return new RatingPage(total, start, size, rows);
     }
 
     @Override

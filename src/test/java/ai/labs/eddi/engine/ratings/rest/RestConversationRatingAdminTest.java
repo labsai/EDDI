@@ -238,6 +238,13 @@ class RestConversationRatingAdminTest {
 
         assertEquals(List.of(2, -1), page.ratings().stream().map(RatingRow::stepIndex).toList());
         assertEquals(2, page.total());
+        // Left out before the page is cut, so no page is short and the total is one
+        // number.
+        RatingPage first = rest.listRatings(ofConversation, null, 0, 1);
+        RatingPage second = rest.listRatings(ofConversation, null, 1, 1);
+        assertEquals(List.of(2), first.ratings().stream().map(RatingRow::stepIndex).toList());
+        assertEquals(List.of(-1), second.ratings().stream().map(RatingRow::stepIndex).toList());
+        assertEquals(List.of(2L, 2L), List.of(first.total(), second.total()));
         assertEquals(3, rest.listRatings(RatingQueryParams.ofAgent(AGENT), null, 0, 20).ratings().size());
     }
 
