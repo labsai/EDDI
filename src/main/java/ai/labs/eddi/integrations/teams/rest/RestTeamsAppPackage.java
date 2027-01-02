@@ -32,6 +32,8 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -70,13 +72,27 @@ public class RestTeamsAppPackage {
     static final String DEFAULT_PACKAGE_VERSION = "1.0.0";
     private static final Pattern PACKAGE_VERSION = Pattern.compile("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})$");
 
+    /**
+     * The first day Teams accepts the file RSC permission. A manifest that declares
+     * it earlier cannot be installed.
+     */
+    static final LocalDate FILE_RSC_FROM = LocalDate.of(2027, 1, 15);
+    /** Download only; upload would need {@code File.ReadWriteSelected.User}. */
+    static final String FILE_RSC = "File.ReadSelected.User";
+
     private final IRestChannelIntegrationStore channels;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     @Inject
     public RestTeamsAppPackage(IRestChannelIntegrationStore channels, ObjectMapper objectMapper) {
+        this(channels, objectMapper, Clock.systemUTC());
+    }
+
+    RestTeamsAppPackage(IRestChannelIntegrationStore channels, ObjectMapper objectMapper, Clock clock) {
         this.channels = channels;
         this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     @GET
@@ -150,11 +166,18 @@ public class RestTeamsAppPackage {
         Map<String, Object> bot = new LinkedHashMap<>();
         bot.put("botId", appId);
         bot.put("scopes", List.of("personal", "team", "groupChat"));
-        bot.put("supportsFiles", false);
+        boolean files = TeamsChannelType.filesEnabled(integration.getPlatformConfig());
+        bot.put("supportsFiles", files);
         bot.put("isNotificationOnly", false);
         manifest.put("bots", List.of(bot));
         manifest.put("permissions", List.of("identity", "messageTeamMembers"));
         manifest.put("validDomains", List.of());
+        if (files && !LocalDate.now(clock).isBefore(FILE_RSC_FROM)) {
+            // Lets the bot download a file a user sent it. A package built before that
+            // day leaves it out; build it again afterwards, with a higher packageVersion.
+            manifest.put("authorization", Map.of("permissions",
+                    Map.of("resourceSpecific", List.of(Map.of("name", FILE_RSC, "type", "Application")))));
+        }
         return manifest;
     }
 

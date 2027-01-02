@@ -707,11 +707,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * ask. So whoever saves it must belong to every space whose secret or variable
      * {@code platformConfig} names — the rule a deployment applies to an agent.
      * <p>
-     * The document is judged as it was sent. {@code platformConfig.connection} is
-     * left out: a shared connection is governed by USE on the connection, and
-     * following it would hold the caller to its owner's space. Not
-     * {@code requireMayUse}: the agent grant of a secret has never governed a
-     * channel's credentials.
+     * The document is judged as it was sent. {@code platformConfig.connection}, and
+     * any further connection its type names
+     * ({@link ChannelTypeDescriptor#additionalConnectionKeys}), is left out: a
+     * shared connection is governed by USE on the connection, and following it
+     * would hold the caller to its owner's space. Not {@code requireMayUse}: the
+     * agent grant of a secret has never governed a channel's credentials.
      */
     private void requireMemberOfReferencedSpaces(ChannelIntegrationConfiguration configuration) {
         if (spaceReferenceGuard == null || configuration == null || configuration.getPlatformConfig() == null) {
@@ -719,6 +720,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         Map<String, String> credentials = new LinkedHashMap<>(configuration.getPlatformConfig());
         credentials.remove(ChannelTypeDescriptor.KEY_CONNECTION);
+        channelTypes.find(configuration.getChannelType()).ifPresent(type -> credentials.keySet().removeAll(type.additionalConnectionKeys()));
         spaceReferenceGuard.requireSpaceMember(credentials, "channel integration");
     }
 

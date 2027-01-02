@@ -135,7 +135,14 @@ public class ChannelConnectionCredentials {
      * {@code ${connection:…}}. Empty when absent or malformed.
      */
     public static Optional<ConnectionReference> connectionOf(Map<String, String> platformConfig) {
-        String raw = platformConfig == null ? null : platformConfig.get(ChannelTypeDescriptor.KEY_CONNECTION);
+        return parseConnection(platformConfig == null ? null : platformConfig.get(ChannelTypeDescriptor.KEY_CONNECTION));
+    }
+
+    /**
+     * One connection name in the forms {@link #connectionOf} accepts. Empty when
+     * absent or malformed.
+     */
+    public static Optional<ConnectionReference> parseConnection(String raw) {
         if (raw == null) {
             return Optional.empty();
         }
@@ -234,6 +241,25 @@ public class ChannelConnectionCredentials {
                 resolver.proveServiceIdentity(reference, required.clientId(), required.tokenUrl(), required.scope());
             } catch (ConnectionException e) {
                 return reject(descriptor, "identity_not_proven", "platformConfig.connection: " + e.getMessage());
+            }
+        }
+        for (String key : descriptor.additionalConnectionKeys()) {
+            String raw = platformConfig.get(key);
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            Optional<ConnectionReference> extra = parseConnection(raw);
+            if (extra.isEmpty()) {
+                return reject(descriptor, "connection_invalid", "platformConfig." + key + " must name a connection: a name, "
+                        + "tenant/name or ${connection:…}.");
+            }
+            UseCheck extraUse = requireMayUse(extra.get(), "platformConfig." + key);
+            if (extraUse.refusal() != null) {
+                return reject(descriptor, "connection_not_usable", extraUse.refusal());
+            }
+            List<String> errors = descriptor.validateAdditionalConnection(key, platformConfig, extra.get().toReferenceString(), resolver);
+            if (!errors.isEmpty()) {
+                return reject(descriptor, "connection_invalid", String.join(" ", errors));
             }
         }
         List<String> proofErrors = proveApplication(descriptor, platformConfig, resolver, reference);

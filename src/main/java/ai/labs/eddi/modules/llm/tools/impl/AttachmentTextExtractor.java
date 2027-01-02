@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.ingestion.extract.BoundedPdfLoader;
 import ai.labs.eddi.modules.ingestion.extract.BoundedTextStripper;
 import ai.labs.eddi.modules.ingestion.extract.PdfDecodeBudget;
 import ai.labs.eddi.modules.ingestion.extract.PdfStreamBudget;
+import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,7 +20,6 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Calendar;
@@ -254,7 +254,8 @@ public class AttachmentTextExtractor {
      * Extract text from an attachment, dispatching on MIME type.
      * <ul>
      * <li>{@code application/pdf} → PDFBox full-text extraction</li>
-     * <li>text-like ({@code text/*}, JSON, XML, CSV, YAML) → UTF-8 decode</li>
+     * <li>text-like ({@code text/*}, JSON, XML, CSV, YAML) → decoded by
+     * {@link PlainTextExtractor#decode}: UTF-8 unless the bytes say otherwise</li>
      * </ul>
      * The result is capped to {@code maxChars} characters with a truncation note.
      *
@@ -277,7 +278,7 @@ public class AttachmentTextExtractor {
             return extractPdfText(bytes, cap);
         }
         if (isTextLike(mimeType)) {
-            return cap(new String(bytes, StandardCharsets.UTF_8), cap);
+            return cap(PlainTextExtractor.decode(bytes), cap);
         }
         throw new AttachmentExtractionException(
                 "Unsupported MIME type for text extraction: " + mimeType);

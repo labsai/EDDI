@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.teams;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
@@ -17,10 +18,12 @@ import ai.labs.eddi.integrations.channels.types.SlackChannelType;
 import ai.labs.eddi.integrations.channels.types.WebhookChannelType;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.ForbiddenException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -174,8 +178,71 @@ class TeamsChannelTypeTest {
         assertNull(TeamsUserIdentity.tenantOf("slack:T1:U1"));
     }
 
+    static Map<String, String> fileConfig() {
+        var pc = config();
+        pc.put("files", "true");
+        pc.put("fileHost", "contoso-my.sharepoint.com");
+        pc.put("fileConnection", "teams-files");
+        return pc;
+    }
+
+    @Test
+    @DisplayName("files: true or false; fileHost one SharePoint host; fileHost and fileConnection together, only with files on")
+    void fileKeys() {
+        assertEquals(List.of(), ChannelTypeRegistry.validatePlatformConfig(type, fileConfig()));
+        var pc = config();
+        pc.put("files", "yes");
+        assertEquals(1, type.validate(pc).size());
+        pc = fileConfig();
+        pc.put("fileHost", "evilsharepoint.com");
+        assertEquals(1, type.validate(pc).size());
+        pc.put("fileHost", "contoso.sharepoint.com");
+        assertEquals(1, type.validate(pc).size(), "the tenant's sites are not its OneDrive");
+        pc = fileConfig();
+        pc.remove("fileConnection");
+        assertEquals(1, type.validate(pc).size());
+        pc = fileConfig();
+        pc.put("files", "false");
+        assertEquals(1, type.validate(pc).size());
+        assertTrue(TeamsChannelType.isSharePointHost("Contoso-My.SharePoint.com"));
+        assertFalse(TeamsChannelType.isSharePointHost("sharepoint.com"));
+        assertFalse(TeamsChannelType.isSharePointHost("a.b.sharepoint.com"));
+        assertFalse(TeamsChannelType.isSharePointHost("contoso.sharepoint.com.evil.example"));
+    }
+
+    @Test
+    @DisplayName("the file connection must be the bot's certificate credential for the file host, and prove it at save")
+    void fileConnectionChecks() {
+        when(resolver.oauthClientAuthMethodOf(anyString())).thenReturn(Optional.of(OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT));
+        assertEquals(List.of(), credentials.validateForSave(type, fileConfig()));
+        verify(resolver).requireServiceTarget("${connection:teams-files}", URI.create("https://contoso-my.sharepoint.com"),
+                Set.of(AuthType.OAUTH2_CLIENT_CREDENTIALS));
+        verify(resolver).proveServiceIdentity("${connection:teams-files}", APP_ID, TeamsChannelType.tokenUrl(TENANT),
+                "https://contoso-my.sharepoint.com/.default");
+
+        when(resolver.oauthClientAuthMethodOf(anyString())).thenReturn(Optional.of(OAuthConfig.CLIENT_AUTH_BASIC));
+        var errors = credentials.validateForSave(type, fileConfig());
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains("certificate"), errors.get(0));
+    }
+
+    @Test
+    @DisplayName("the use check covers the file connection on its own: without it nothing about that connection is read")
+    void fileConnectionNeedsUseAccess() throws Exception {
+        when(connectionStore.idOfName(anyString(), eq("teams-files"))).thenReturn("5262b802dc6c4008b5000002");
+        doThrow(new ForbiddenException("no")).when(accessGuard).requireUseAccess("5262b802dc6c4008b5000002", "connection");
+        var errors = credentials.validateForSave(type, fileConfig());
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains("platformConfig.fileConnection: no usable connection 'teams-files'"), errors.get(0));
+        verify(accessGuard).requireUseAccess("5262b802dc6c4008b5000001", "connection");
+        verify(resolver, never()).oauthClientAuthMethodOf(anyString());
+        verify(resolver, never()).proveServiceIdentity(eq("${connection:teams-files}"), anyString(), anyString(), anyString());
+    }
+
     private ConnectionResolver resolver;
     private ChannelConnectionCredentials credentials;
+    private IConnectionStore connectionStore;
+    private ResourceAccessGuard accessGuard;
 
     @SuppressWarnings("unchecked")
     @BeforeEach
@@ -185,10 +252,10 @@ class TeamsChannelTypeTest {
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(resolver);
         when(resolver.oauthClientIdOf(anyString())).thenReturn(Optional.of(APP_ID.toUpperCase()));
-        IConnectionStore connectionStore = mock(IConnectionStore.class);
+        connectionStore = mock(IConnectionStore.class);
+        accessGuard = mock(ResourceAccessGuard.class);
         when(connectionStore.idOfName(anyString(), anyString())).thenReturn("5262b802dc6c4008b5000001");
-        credentials = new ChannelConnectionCredentials(instance, registry(), connectionStore,
-                mock(ResourceAccessGuard.class));
+        credentials = new ChannelConnectionCredentials(instance, registry(), connectionStore, accessGuard);
     }
 
     private static String reference() {

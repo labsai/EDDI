@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.teams.TeamsChannelType;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
@@ -184,6 +186,34 @@ class RestChannelIntegrationStoreAccessTest {
 
         assertTrue(judged.getValue() instanceof Map<?, ?> map && !map.containsKey("connection") && map.containsKey("botToken"),
                 String.valueOf(judged.getAllValues()));
+    }
+
+    @Test
+    @DisplayName("a further connection a type names (Teams fileConnection) is left to its use check as well")
+    void additionalConnectionIsNotFollowed() throws Exception {
+        // The built-in registry does not know Teams, and would refuse the type first.
+        store = new RestChannelIntegrationStore(channelStore, mock(IDocumentDescriptorStore.class), accessGuard, null, null, null,
+                new ChannelTypeRegistry(List.of(new TeamsChannelType())), null);
+        var checker = workspaces(false);
+        var config = config(ChannelTarget.TargetType.AGENT, AGENT_ID);
+        config.setChannelType("teams");
+        config.setPlatformConfig(new HashMap<>(Map.of("appId", "11111111-2222-3333-4444-555555555555", "tenantId",
+                "22222222-2222-3333-4444-555555555555", "connection", "teams-bot", "files", "true",
+                "fileHost", "contoso-my.sharepoint.com", "fileConnection", "${connection:shared-by-finance}")));
+        var judged = org.mockito.ArgumentCaptor.forClass(Object.class);
+        when(checker.referencedTenantsOf(judged.capture())).thenReturn(Set.of("default"));
+
+        RuntimeException refused = null;
+        try {
+            store.createChannel(config);
+        } catch (RuntimeException laterValidation) {
+            // Whatever a later check makes of this document is not this test's subject.
+            refused = laterValidation;
+        }
+
+        assertEquals(1, judged.getAllValues().size(), "the space check was not reached: " + refused);
+        assertTrue(judged.getValue() instanceof Map<?, ?> map && !map.containsKey("fileConnection") && !map.containsKey("connection")
+                && map.containsKey("fileHost"), String.valueOf(judged.getAllValues()));
     }
 
     @Test

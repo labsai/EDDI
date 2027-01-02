@@ -16,7 +16,7 @@ import java.util.Set;
  * Windows executable. Macro-enabled Office formats count as executable: they
  * run code when opened, which is the property that matters here.
  */
-final class AttachmentClassifier {
+public final class AttachmentClassifier {
 
     private static final Set<String> EXECUTABLE_EXTENSIONS = Set.of(
             "exe", "dll", "com", "scr", "pif", "cpl", "msi", "msp", "mst", "msc", "bat", "cmd", "vb", "vbs", "vbe", "js", "jse",
@@ -46,7 +46,7 @@ final class AttachmentClassifier {
     private AttachmentClassifier() {
     }
 
-    static boolean isExecutable(String filename, String contentType, byte[] head) {
+    public static boolean isExecutable(String filename, String contentType, byte[] head) {
         return EXECUTABLE_EXTENSIONS.contains(extension(filename)) || (contentType != null && EXECUTABLE_TYPES.contains(contentType))
                 || hasExecutableMagic(head);
     }

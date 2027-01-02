@@ -73,6 +73,14 @@ public class DocumentExtractors {
     }
 
     /**
+     * The type a file name's ending claims, or {@code null} for an ending not in
+     * {@link #supportedExtensions()}. Only a claim: the caller checks the content.
+     */
+    public static String claimedMimeType(String fileName) {
+        return MIME_BY_EXTENSION.get(extensionOf(fileName));
+    }
+
+    /**
      * What the content actually is.
      *
      * @param fileName

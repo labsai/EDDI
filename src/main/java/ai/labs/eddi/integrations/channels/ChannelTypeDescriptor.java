@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.channels;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.connections.ConnectionResolver;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -155,6 +156,31 @@ public interface ChannelTypeDescriptor {
      */
     default Optional<ConnectionIdentityRequirement> requiredConnectionIdentity(Map<String, String> platformConfig) {
         return Optional.empty();
+    }
+
+    /**
+     * {@code platformConfig} keys, besides {@link #KEY_CONNECTION}, that name a
+     * further connection (in the same forms: a bare name, {@code tenant/name} or
+     * {@code ${connection:…}}), such as the connection a Teams integration
+     * downloads users' files with. At save time each one present must be a
+     * connection the caller may use, and must pass
+     * {@link #validateAdditionalConnection}. Empty by default.
+     */
+    default Set<String> additionalConnectionKeys() {
+        return Set.of();
+    }
+
+    /**
+     * The type's own save-time checks of the connection named under one of
+     * {@link #additionalConnectionKeys}, after the use check passed.
+     *
+     * @param reference
+     *            the connection as a {@code ${connection:…}} reference
+     * @return errors that refuse the save; empty when it is fine
+     */
+    default List<String> validateAdditionalConnection(String key, Map<String, String> platformConfig, String reference,
+                                                      ConnectionResolver resolver) {
+        return List.of();
     }
 
     /**

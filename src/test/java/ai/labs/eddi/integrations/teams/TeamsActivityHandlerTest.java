@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -30,6 +31,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,20 +50,24 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -128,6 +134,12 @@ class TeamsActivityHandlerTest {
     }
 
     private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId) throws Exception {
+        return integration(name, appId, conversationId, agentId, Map.of());
+    }
+
+    private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId,
+                                                        Map<String, String> extra)
+            throws Exception {
         String id = String.format("5262b802dc6c4008b5%02x", nextId++);
         var descriptor = new DocumentDescriptor();
         descriptor.setResource(URI.create("eddi://ai.labs.channel/channelstore/channels/" + id + "?version=1"));
@@ -148,6 +160,7 @@ class TeamsActivityHandlerTest {
         if (conversationId != null) {
             pc.put("conversationId", conversationId);
         }
+        pc.putAll(extra);
         config.setPlatformConfig(pc);
         when(channelStore.read(id, 1)).thenReturn(config);
         return config;
@@ -625,5 +638,256 @@ class TeamsActivityHandlerTest {
         widened.put("allowedTenantIds", FOREIGN_TENANT);
         config.setPlatformConfig(widened);
         assertTrue(handler.stillAccepts(config, config, APP, FOREIGN_TENANT));
+    }
+
+    private static final byte[] PDF = "%PDF-1.7".getBytes();
+
+    private static JsonNode withFiles(JsonNode message, String... names) {
+        var node = (ObjectNode) message;
+        var attachments = node.putArray("attachments");
+        attachments.addObject().put("contentType", "text/html").put("content", "<p></p>");
+        for (String name : names) {
+            var file = attachments.addObject();
+            file.put("contentType", TeamsFileDownloader.FILE_DOWNLOAD_INFO).put("name", name);
+            file.putObject("content").put("downloadUrl", "https://contoso-my.sharepoint.com/x?tempauth=t").put("fileType", "pdf");
+        }
+        return node;
+    }
+
+    private TeamsFileDownloader filesHandler(IAttachmentStore store) {
+        TeamsFileDownloader downloader = mock(TeamsFileDownloader.class);
+        Instance<IAttachmentStore> stores = mock(Instance.class);
+        when(stores.isResolvable()).thenReturn(true);
+        when(stores.get()).thenReturn(store);
+        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
+                TeamsMetrics.none(), downloader, stores, 5, 200);
+        return downloader;
+    }
+
+    @Test
+    @DisplayName("files in a personal chat are stored in the conversation and passed as attachment context; skipped ones are named")
+    void filesInAPersonalChat() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenAnswer(inv -> {
+            TeamsFileDownloader.FileRef file = inv.getArgument(1);
+            return "a.pdf".equals(file.name())
+                    ? new TeamsFileDownloader.Outcome("a.pdf", PDF, null)
+                    : new TeamsFileDownloader.Outcome(file.name(), null, "too_large");
+        });
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, ""), "a.pdf", "big.pdf"));
+
+        verify(store).store(PDF, "application/pdf", "a.pdf", "conv-1", null, "teams:" + APP + ":" + TENANT + ":" + USER);
+        var input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(eq("conv-1"), any(), any(), any(), input.capture(), anyBoolean(), any());
+        assertEquals("Attached: a.pdf, big.pdf", input.getValue().getInput());
+        var attachment = (Map<String, Object>) input.getValue().getContext().get("attachment_0").getValue();
+        assertEquals("ref-1", attachment.get("storageRef"));
+        assertEquals("a.pdf", attachment.get("fileName"));
+        assertNull(input.getValue().getContext().get("attachment_1"));
+        var described = (List<Map<String, Object>>) input.getValue().getContext().get("teamsFiles").getValue();
+        assertEquals("too_large", described.get(1).get("skipped"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("big.pdf (too large)"));
+    }
+
+    @Test
+    @DisplayName("a file whose download fails unexpectedly is named, and the others still reach the agent; each slot is given back after storing")
+    void oneFailingDownload() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        List<String> order = new ArrayList<>();
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            order.add("stored");
+            return new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1");
+        });
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenThrow(new IllegalStateException("connection store down"))
+                .thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null, () -> order.add("released")));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "bad.pdf", "a.pdf"));
+        assertEquals(List.of("stored", "released"), order);
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("bad.pdf (network)"));
+        var input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(eq("conv-1"), any(), any(), any(), input.capture(), anyBoolean(), any());
+        var described = (List<Map<String, Object>>) input.getValue().getContext().get("teamsFiles").getValue();
+        assertEquals("network", described.get(0).get("skipped"));
+        assertEquals("ref-1", described.get(1).get("attachmentId"));
+    }
+
+    @Test
+    @DisplayName("when fetching the files used up the time, no turn starts and the files are removed again")
+    void deadlinePassedWhileFetching() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            now.addAndGet(60_000);
+            return new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1");
+        });
+        TeamsFileDownloader downloader = filesHandler(store);
+        handler.clock = now::get;
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(store).delete("ref-1", "conv-1");
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("did not get your message"));
+    }
+
+    @Test
+    @DisplayName("files of an ended conversation are removed when its replacement fails or comes too late")
+    void replacementFailsOrIsLate() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        when(store.store(any(), any(), anyString(), eq("conv-1"), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        when(store.store(any(), any(), anyString(), eq("conv-2"), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", "application/pdf", PDF.length, "conv-2"));
+        when(store.load("ref-1", "conv-1")).thenReturn(PDF);
+        TeamsFileDownloader downloader = filesHandler(store);
+        handler.clock = now::get;
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        doAnswer(inv -> {
+            var ended = new SimpleConversationMemorySnapshot();
+            ended.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(ended);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any())).thenThrow(new IllegalStateException("store down"))
+                .thenAnswer(inv -> {
+                    now.addAndGet(60_000);
+                    return new ChatThreadConversations.ThreadConversation("conv-2", true, null);
+                });
+
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-1", "conv-1");
+
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-2", "conv-2");
+        verify(conversationService, never()).say(eq("conv-2"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("did not get your message"));
+    }
+
+    @Test
+    @DisplayName("files are ignored in a channel and while files is off")
+    void filesOnlyInPersonalChatsWhenOn() throws Exception {
+        TeamsFileDownloader downloader = filesHandler(mock(IAttachmentStore.class));
+        integration("dm", APP, null, "agent-dm");
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "hello"), "a.pdf"));
+        var channel = integration("chan", APP, CHANNEL, "agent-chan", Map.of("files", "true"));
+        handler.handle(APP, withFiles(message(CHANNEL, "channel", TENANT, "<at>Bot</at> hello"), "a.pdf"));
+        verify(downloader, never()).download(any(), any(), anyLong());
+        assertEquals(List.of(), handler.sentFiles(channel,
+                TeamsActivityHandler.parse(withFiles(message(CHANNEL, "channel", TENANT, "hello"), "a.pdf"))));
+        assertEquals(1, handler.sentFiles(channel,
+                TeamsActivityHandler.parse(withFiles(message("a:personal-1", "personal", TENANT, "hello"), "a.pdf"))).size());
+    }
+
+    @Test
+    @DisplayName("files moved to the replacement of an ended conversation are removed from the ended one; a failed copy is named")
+    void filesMoveToTheReplacement() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.load("ref-1", "old")).thenReturn(PDF);
+        when(store.store(PDF, "application/pdf", "a.pdf", "new", null, "u"))
+                .thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", null, 8, "new"));
+        when(store.load("ref-3", "old")).thenThrow(new IAttachmentStore.AttachmentStoreException("gone"));
+        var before = new TeamsActivityHandler.StoredFiles(List.of(new HashMap<>(Map.of("fileName", "a.pdf", "attachmentId", "ref-1")),
+                new HashMap<>(Map.of("fileName", "b.pdf", "attachmentId", "ref-3")),
+                new HashMap<>(Map.of("fileName", "c.pdf", "skipped", "too_large"))));
+        var after = before.copyTo(store, "old", "new", "u");
+        assertEquals("ref-2", after.described().get(0).get("attachmentId"));
+        verify(store).delete("ref-1", "old");
+        assertEquals("store_refused", after.described().get(1).get("skipped"));
+        assertEquals(List.of("b.pdf (store refused)"), after.newlySkipped(before));
+    }
+
+    @Test
+    @DisplayName("files of a message the conversation did not take are removed again; after a timeout they stay")
+    void filesOfAMessageNotTaken() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        JsonNode sent = withFiles(message("a:personal-1", "personal", TENANT, "read this"), "a.pdf");
+
+        handler.handle(APP, sent);
+        verify(store, never()).delete(any(), any());
+
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
+        doAnswer(inv -> {
+            now.addAndGet(60_000);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, never()).delete(any(), any());
+
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onCallerGone(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store).delete("ref-1", "conv-1");
+
+        doAnswer(inv -> {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(2)).delete("ref-1", "conv-1");
+
+        doThrow(mock(IConversationService.ConversationAwaitingApprovalException.class)).when(conversationService).say(anyString(), any(), any(),
+                any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(3)).delete("ref-1", "conv-1");
+
+        // Refused before any turn exists: over quota, not deployed, restricted ...
+        doThrow(new IllegalStateException("over quota")).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(4)).delete("ref-1", "conv-1");
+
+        // Dropped or skipped only when its place in the queue comes up, after the wait.
+        AtomicReference<IConversationService.ConversationResponseHandler> late = new AtomicReference<>();
+        doAnswer(inv -> {
+            now.addAndGet(60_000);
+            late.set(inv.getArgument(6));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(4)).delete("ref-1", "conv-1");
+        late.get().onCallerGone(new SimpleConversationMemorySnapshot());
+        verify(store, times(5)).delete("ref-1", "conv-1");
+        handler.handle(APP, sent);
+        late.get().onSkipped(new SimpleConversationMemorySnapshot());
+        verify(store, times(6)).delete("ref-1", "conv-1");
+    }
+
+    @Test
+    @DisplayName("files moved to a replacement that has ended as well are removed")
+    void replacementEndedToo() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        when(store.load("ref-1", "conv-1")).thenReturn(PDF);
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any()))
+                .thenReturn(new ChatThreadConversations.ThreadConversation("conv-2", true, null));
+        doAnswer(inv -> {
+            var ended = new SimpleConversationMemorySnapshot();
+            ended.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(ended);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-1", "conv-2");
     }
 }
