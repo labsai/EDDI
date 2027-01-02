@@ -638,6 +638,20 @@ class UserDirectoryTest {
         }
 
         @Test
+        @DisplayName("an access check without a token counts the teams of a sign-in within the window, and of any sign-in when none is set")
+        void teamsForAccessCheck() {
+            List<String> engineering = List.of(Subjects.team("engineering"));
+            when(store.find("bob")).thenReturn(Optional.of(seenAt("bob", CUTOFF)), Optional.of(seenAt("bob", CUTOFF.minusMillis(1))),
+                    Optional.of(seenAt("bob", null)), Optional.of(seenAt("bob", Instant.EPOCH)), Optional.empty());
+
+            assertEquals(engineering, windowed().teamsForAccessCheck("bob"));
+            assertEquals(List.of(), windowed().teamsForAccessCheck("bob"), "older than the window");
+            assertEquals(List.of(), windowed().teamsForAccessCheck("bob"), "never recorded as seen");
+            assertEquals(engineering, windowed(null).teamsForAccessCheck("bob"), "no window, no limit");
+            assertEquals(List.of(), windowed().teamsForAccessCheck("bob"), "no entry");
+        }
+
+        @Test
         @DisplayName("a stale teammate's email is withheld from teammates, and still shown to an administrator")
         void detailHidesStaleEmail() {
             var directory = windowed();

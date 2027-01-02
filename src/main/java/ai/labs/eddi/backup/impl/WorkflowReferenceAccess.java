@@ -90,23 +90,38 @@ final class WorkflowReferenceAccess {
 
     /**
      * {@code RestParserStore}'s rule for a parser document written straight to its
-     * store: every dictionary (or other resource) its extensions name needs
-     * {@code VIEW}. Import and upgrade create parsers through {@code IParserStore},
-     * so a parser could keep naming a private dictionary the archive left out, and
-     * the standalone parse endpoint then matched input against that dictionary's
-     * expressions. Resources this run created pass, because their creator owns
-     * them.
+     * store: every dictionary (or other resource) its extensions name, and the
+     * parser its {@code config.uri} names, needs {@code VIEW}. Import and upgrade
+     * create parsers through {@code IParserStore}, so a parser could keep naming a
+     * private dictionary the archive left out, and the standalone parse endpoint
+     * then matched input against that dictionary's expressions. Resources this run
+     * created pass, because their creator owns them.
      *
      * @throws io.quarkus.security.ForbiddenException
      *             naming the first reference the caller may not read
      */
     static void requireAccessToParserReferences(ResourceAccessGuard guard, ParserConfiguration parser) {
+        requireAccessToParserReferences(guard, parser, Set.of());
+    }
+
+    /**
+     * The same for a parser that is not created yet.
+     *
+     * @param exempt
+     *            the {@link #keyOf keys} of stand-ins for what this run will create
+     */
+    static void requireAccessToParserReferences(ResourceAccessGuard guard, ParserConfiguration parser, Set<String> exempt) {
         if (guard == null || guard.seesEverything() || parser == null) {
             return;
         }
         Map<String, URI> references = new LinkedHashMap<>();
+        // config.uri too, as in RestParserStore: the engine loads the parser it names.
+        RestWorkflowStore.addConfigReference(parser.getConfig(), references);
         RestWorkflowStore.addExtensionReferences(parser.getExtensions(), references);
         for (URI uri : references.values()) {
+            if (exempt.contains(keyOf(uri))) {
+                continue;
+            }
             guard.requireAccess(RestUtilities.extractResourceId(uri).getId(), AccessLevel.VIEW,
                     "configuration referenced by this parser (" + uri.getHost() + ")");
         }

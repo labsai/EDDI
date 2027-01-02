@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -80,10 +81,11 @@ import java.util.stream.Collectors;
  * {@link CallerTokenAuthorPolicy}: a provider is named in an LLM task, a
  * cascade step, a judge, a guardrail's {@code provider} parameter, a summary's
  * {@code llmProvider}, a RAG's {@code embeddingProvider}, an agent's Dream
- * settings and a group's consolidation settings, and a field-by-field check
- * would have to be kept in step with all of them. Any object whose
- * {@code type}, {@code provider} or {@code llmProvider} names a restricted
- * provider counts, wherever it sits.
+ * settings, a group's consolidation settings and a parser's
+ * {@code semanticFallback} (in a parser document or inline in a workflow's
+ * parser step), and a field-by-field check would have to be kept in step with
+ * all of them. Any object whose {@code type}, {@code provider} or
+ * {@code llmProvider} names a restricted provider counts, wherever it sits.
  * <p>
  * Inactive when {@code authorization.enabled=false}: then every caller is an
  * administrator anyway.
@@ -132,12 +134,14 @@ public class LlmProviderAuthorPolicy {
      * with it the model, behind the endpoint. {@code organizationId} selects the
      * account billed. Custom headers and query parameters carry credentials and can
      * name a billing project; custom parameters are merged into the request body,
-     * where they can replace the model.
+     * where they can replace the model. A Bedrock guardrail is a control the
+     * administrator put on the model: an editor may not swap it, take it off or
+     * stop streamed answers from waiting for it.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
             "endpoint", "url", "credential", "path", "directory", "authtoken", "accesstoken", "apikey", "accesskey", "secretkey",
             "servingmode", "servingtype", "publisher", "deployment", "organization", "customheaders", "customqueryparams",
-            "customparameters");
+            "customparameters", "guardrail");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 
@@ -247,7 +251,7 @@ public class LlmProviderAuthorPolicy {
         }
         List<String> refused = new ArrayList<>();
         for (String fact : wanted.privileged) {
-            if (!allowed.privileged.contains(fact)) {
+            if (!wanted.carriedOverBy(allowed, fact)) {
                 refused.add(describe(fact));
             }
         }
@@ -273,6 +277,19 @@ public class LlmProviderAuthorPolicy {
     }
 
     /**
+     * Whether the caller may not make a new document run on {@code model}, a model
+     * of another document that theirs only names: it runs on a restricted provider
+     * (or one given as a variable or template), so naming it spends the server's
+     * identity just as writing it out would.
+     */
+    public boolean refusesNamedModel(Object model) {
+        if (!authorizationEnabled || model == null || callerIsAdmin()) {
+            return false;
+        }
+        return facts(model, true).privileged.stream().anyMatch(fact -> !fact.startsWith("log|"));
+    }
+
+    /**
      * As {@link #refusesNewProvider}, for a new configuration that turns content
      * logging on.
      */
@@ -286,13 +303,31 @@ public class LlmProviderAuthorPolicy {
      */
     private static final class Facts {
         private final Set<String> privileged = new TreeSet<>();
+        /** How often each was found; see {@link #carriedOverBy}. */
+        private final Map<String, Integer> found = new HashMap<>();
         /** Whether some array carries the same element id twice. */
         private boolean ambiguous;
         /** The restricted chat providers, with the parameters that point them. */
         private final List<ProviderPointing> chatPointing = new ArrayList<>();
 
+        void add(String fact) {
+            privileged.add(fact);
+            found.merge(fact, 1, Integer::sum);
+        }
+
+        /**
+         * Whether {@code stored} already had {@code fact}. A workflow step has no
+         * identity of its own ({@link #stepKey}), so there the same setting must not
+         * occur more often than it did: a step that only moved keeps it, a second one
+         * is new.
+         */
+        boolean carriedOverBy(Facts stored, String fact) {
+            return stored.privileged.contains(fact)
+                    && (!fact.contains(AT + WORKFLOW_STEPS + "[") || found.get(fact) <= stored.found.get(fact));
+        }
+
         void provider(String provider, Map<String, String> pointing, String path, boolean chat) {
-            privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path);
+            add("provider|" + provider + "|" + encode(pointing) + AT + path);
             if (chat) {
                 chatPointing.add(new ProviderPointing(provider, pointing));
             }
@@ -339,7 +374,7 @@ public class LlmProviderAuthorPolicy {
         } catch (Exception e) {
             // Not inspectable means not provably harmless.
             Facts unknown = new Facts();
-            unknown.privileged.add("unreadable|");
+            unknown.add("unreadable|");
             return unknown;
         }
         Facts facts = new Facts();
@@ -359,8 +394,13 @@ public class LlmProviderAuthorPolicy {
                     facts.ambiguous = true;
                 }
             }
+            boolean workflowSteps = WORKFLOW_STEPS.equals(path);
             int index = 0;
             for (JsonNode element : node) {
+                if (workflowSteps) {
+                    walk(element, path + "[" + stepKey(element) + "]", facts);
+                    continue;
+                }
                 // An element keeps its identity in the path — its "id" where it has one
                 // (an LLM task), its position otherwise — so a setting approved on one
                 // task cannot be moved to another.
@@ -402,6 +442,23 @@ public class LlmProviderAuthorPolicy {
             return "id=" + URLEncoder.encode(id.asText().trim(), StandardCharsets.UTF_8);
         }
         return index + "#" + digest(element == null ? "" : canonical(element).toString());
+    }
+
+    /** Where a workflow document lists its steps. */
+    private static final String WORKFLOW_STEPS = "/workflowSteps";
+
+    /**
+     * A workflow step in a fact's path: its type. A step has no {@code id}; its
+     * place changes when another step is added before it, and the digest of
+     * {@link #elementKey} would count every edit to a parser step (a dictionary
+     * moved to its new version by a cascade, say) as a change of the restricted
+     * setting in its {@code semanticFallback}. The fact names the provider with
+     * everything that points it, and {@link Facts#carriedOverBy} counts how often
+     * it occurs, so another step of the type can take it over but not add to it.
+     */
+    private static String stepKey(JsonNode step) {
+        JsonNode type = step != null && step.isObject() ? step.get("type") : null;
+        return "step=" + (type != null && type.isTextual() ? URLEncoder.encode(type.asText().trim(), StandardCharsets.UTF_8) : "");
     }
 
     /**
@@ -551,7 +608,7 @@ public class LlmProviderAuthorPolicy {
 
     /**
      * Whether a parameter of this name points a provider somewhere: its model,
-     * region, endpoint, profile, deployment or credential.
+     * region, endpoint, profile, deployment, credential or guardrail.
      */
     public static boolean isPointing(String parameter) {
         String lower = parameter.toLowerCase(Locale.ROOT);
@@ -588,7 +645,7 @@ public class LlmProviderAuthorPolicy {
             // a cascade's judge or step, which is a model specification without them.
             boolean modelSpec = !"type".equals(field) || node.has("parameters") || isModelSpecPath(path);
             if (modelSpec && value != null && value.isTextual() && isIndirect(value.asText())) {
-                facts.privileged.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
+                facts.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
                 indirectProvider = true;
             }
         }
@@ -602,8 +659,12 @@ public class LlmProviderAuthorPolicy {
 
         if (!contentLoggingEditorsAllowed) {
             for (String flag : LOG_FLAGS) {
-                if (isOn(settings.get(flag)) || isOn(settings.get(SHADOWED + flag))) {
-                    facts.privileged.add("log|" + path + "|" + flag);
+                // With its value: "${vars:debug}" resolving to false and "true" are not
+                // the same setting, although both count as on.
+                for (String value : Arrays.asList(settings.get(flag), settings.get(SHADOWED + flag))) {
+                    if (isOn(value)) {
+                        facts.add("log|" + flag + "|" + value.trim() + AT + path);
+                    }
                 }
             }
         }
@@ -642,7 +703,7 @@ public class LlmProviderAuthorPolicy {
             }
             boolean inside = jlamaBase.isPresent() && JlamaModelDirectory.confine(value, jlamaBase.get()).isPresent();
             if (!inside) {
-                facts.privileged.add("jlama-path|" + key + "|" + value.trim() + AT + path);
+                facts.add("jlama-path|" + key + "|" + value.trim() + AT + path);
             }
         }
     }
@@ -746,7 +807,7 @@ public class LlmProviderAuthorPolicy {
     private String describe(String fact) {
         String[] parts = fact.split("\\|", 3);
         return switch (parts[0]) {
-            case "log" -> "content logging ('" + parts[2] + "'; " + CONTENT_LOGGING_EDITORS_PROPERTY + ")";
+            case "log" -> "content logging ('" + parts[1] + "'; " + CONTENT_LOGGING_EDITORS_PROPERTY + ")";
             case "jlama-path" -> "the Jlama path '" + parts[1] + "'" + (jlamaBase.isPresent()
                     ? " outside " + JlamaModelDirectory.PROPERTY
                     : " (set " + JlamaModelDirectory.PROPERTY + " to let editors choose paths under it)");

@@ -388,6 +388,19 @@ class ChatModelRegistryTest {
         }
 
         @Test
+        @DisplayName("logRequestsAndResponses is one of them: not handed to either builder, honoured as both flags by EDDI's decorator")
+        void combinedFlagBehavesTheSame() throws Exception {
+            Map<String, String> params = Map.of("apiKey", "test", "logRequestsAndResponses", "true");
+
+            ChatModel model = registry.getOrCreate("openai", params, SecretAccess.outsideAgentGrants("test"));
+            registry.getOrCreateStreaming("openai", params, SecretAccess.outsideAgentGrants("test"));
+
+            assertFalse(lastBuildParams.get().containsKey("logRequestsAndResponses"));
+            assertFalse(lastBuildStreamingParams.get().containsKey("logRequestsAndResponses"));
+            assertTrue(assertInstanceOf(ObservableChatModel.class, model).logsRequests());
+        }
+
+        @Test
         @DisplayName("logging flags are stripped from the streaming builder input but still wrap the model")
         void getOrCreateStreaming_loggingFlagsStrippedFromBuilder() throws Exception {
             var params = new HashMap<String, String>();

@@ -774,6 +774,18 @@ public class UserDirectory {
         return store.find(principal);
     }
 
+    /**
+     * The teams of {@code principal}, for an access decision made without their
+     * token: those of their last recorded sign-in, or none when that is older than
+     * the {@value #STALE_AFTER_PROPERTY} window. Without a window an entry of any
+     * age counts. Reads through to the store and lets a failure propagate, like
+     * {@link #findForAccessCheck}.
+     */
+    public List<String> teamsForAccessCheck(String principal) {
+        Instant since = visibleSince();
+        return findForAccessCheck(principal).filter(user -> seenSince(user, since)).map(DirectoryUser::teams).orElse(List.of());
+    }
+
     /** The stored entry for a principal, for a data export. */
     public Optional<DirectoryUser> export(String principal) {
         return store.find(principal);

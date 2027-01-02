@@ -76,6 +76,8 @@ public class ChatModelRegistry {
     private static final String KEY_TIMEOUT = "timeout";
     private static final String KEY_LOG_REQUESTS = "logRequests";
     private static final String KEY_LOG_RESPONSES = "logResponses";
+    /** Azure OpenAI's and Gemini's spelling of both flags at once. */
+    private static final String KEY_LOG_REQUESTS_AND_RESPONSES = "logRequestsAndResponses";
 
     private static final Logger LOGGER = Logger.getLogger(ChatModelRegistry.class);
 
@@ -491,8 +493,8 @@ public class ChatModelRegistry {
         // The logging flags as the cache key sees them: a "${vars:…}" flag and the
         // literal it expands to share one cached model, so the model must honour the
         // expanded value, not the raw reference (which parses as false).
-        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
-        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
+        var logReq = logFlag(expandedParams, KEY_LOG_REQUESTS);
+        var logResp = logFlag(expandedParams, KEY_LOG_RESPONSES);
 
         ChatModel cached = modelCache.get(cacheKey);
         if (cached != null) {
@@ -601,8 +603,8 @@ public class ChatModelRegistry {
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
         // Expanded, as on the sync path, so the wrapper matches the cache key.
-        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
-        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
+        var logReq = logFlag(expandedParams, KEY_LOG_REQUESTS);
+        var logResp = logFlag(expandedParams, KEY_LOG_RESPONSES);
 
         StreamingChatModel cached = streamingModelCache.get(cacheKey);
         if (cached != null) {
@@ -807,20 +809,31 @@ public class ChatModelRegistry {
     /**
      * The parameter map actually handed to a provider builder.
      * <p>
-     * {@code logRequests}/{@code logResponses} are removed: the provider builders
-     * turn them into langchain4j's {@code LoggingHttpClient}, which writes the
-     * entire request and response body to the application log at INFO with no
-     * truncation — full prompts, full conversation history, full model output.
-     * EDDI's own {@link ObservableChatModel}/{@link ObservableStreamingChatModel}
-     * already honour both flags and deliberately truncate to 200/500 chars, so they
-     * stay the single logging path. The flags remain part of the cache key above,
-     * because they still change which model instance a task gets.
+     * {@code logRequests}, {@code logResponses} and {@code logRequestsAndResponses}
+     * are removed: the provider builders turn them into langchain4j's
+     * {@code LoggingHttpClient}, which writes the entire request and response body
+     * to the application log at INFO with no truncation — full prompts, full
+     * conversation history, full model output. EDDI's own
+     * {@link ObservableChatModel}/{@link ObservableStreamingChatModel} already
+     * honour them ({@link #logFlag}) and deliberately truncate to 200/500 chars, so
+     * they stay the single logging path. The flags remain part of the cache key
+     * above, because they still change which model instance a task gets.
      */
     private static Map<String, String> builderParams(Map<String, String> filteredParams) {
         var builderMap = new HashMap<>(filteredParams);
         builderMap.remove(KEY_LOG_REQUESTS);
         builderMap.remove(KEY_LOG_RESPONSES);
+        builderMap.remove(KEY_LOG_REQUESTS_AND_RESPONSES);
         return builderMap;
+    }
+
+    /**
+     * {@code logRequests} or {@code logResponses} as EDDI's own logging honours it:
+     * on as well when {@code logRequestsAndResponses} is.
+     */
+    private static String logFlag(Map<String, String> expandedParams, String flag) {
+        String both = expandedParams.get(KEY_LOG_REQUESTS_AND_RESPONSES);
+        return both != null && Boolean.parseBoolean(both.trim()) ? both.trim() : expandedParams.get(flag);
     }
 
     /**

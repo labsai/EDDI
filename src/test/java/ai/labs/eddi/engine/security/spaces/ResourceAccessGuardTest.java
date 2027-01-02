@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
+import java.util.Set;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -11,6 +13,7 @@ import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard.UseCheck;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.junit.jupiter.api.DisplayName;
@@ -97,6 +100,44 @@ class ResourceAccessGuardTest {
         when(store.readCurrentDescriptor(RESOURCE_ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
         assertNull(g.ownerOf(RESOURCE_ID), "a deleted resource has no owner");
         assertNull(g.ownerOf(" "));
+    }
+
+    @Test
+    @DisplayName("checkOwnerLevel: the owner's own, granted and team-space resources, judged now; nobody's rights otherwise")
+    void ownerLevel() throws Exception {
+        String target = "fedcba0987654321fedcba";
+        var settings = settings(true, true, WorkspaceSettings.LEGACY_ADMIN_ONLY);
+        var store = mock(IDocumentDescriptorStore.class);
+        // Whoever is chatting plays no part.
+        var g = guard(identity("bob"), settings, store);
+        when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(ownedBy("alice"));
+
+        when(store.readCurrentDescriptor(target)).thenReturn(ownedBy("alice"));
+        assertEquals(UseCheck.ALLOWED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+
+        DocumentDescriptor foreign = ownedBy("carol");
+        when(store.readCurrentDescriptor(target)).thenReturn(foreign);
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+        foreign.setGrants(List.of(new ResourceGrant(Subjects.personalSpace("alice"), AccessLevel.USE.name(), "carol", new Date())));
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW), "USE is not VIEW");
+        foreign.setGrants(List.of(new ResourceGrant(Subjects.personalSpace("alice"), AccessLevel.VIEW.name(), "carol", new Date())));
+        assertEquals(UseCheck.ALLOWED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+
+        // An agent in a team space draws on what that team holds.
+        foreign.setGrants(List.of(new ResourceGrant("team:support", AccessLevel.VIEW.name(), "carol", new Date())));
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+        DocumentDescriptor teamAgent = ownedBy("alice");
+        teamAgent.setSpaceId("team:support");
+        when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(teamAgent);
+        assertEquals(UseCheck.ALLOWED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+
+        when(store.readCurrentDescriptor(target)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+        when(store.readCurrentDescriptor(RESOURCE_ID)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertEquals(UseCheck.UNKNOWN, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(null, target, AccessLevel.VIEW));
+        assertEquals(UseCheck.ALLOWED, guard(identity("bob"), settings(false, true, WorkspaceSettings.LEGACY_SHARED), store)
+                .checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW), "not enforced");
     }
 
     @Nested
@@ -915,5 +956,34 @@ class ResourceAccessGuardTest {
             assertEquals(AccessLevel.OWN, g.currentLevel(RESOURCE_ID));
             verify(store, never()).readCurrentDescriptor(anyString());
         }
+    }
+
+    @Test
+    @DisplayName("checkOwnerLevel counts the teams the owner last signed in with, and refuses when they cannot be read")
+    void ownerTeamsFromTheDirectory() throws Exception {
+        String target = "fedcba0987654321fedcba";
+        var settings = settings(true, true, WorkspaceSettings.LEGACY_ADMIN_ONLY);
+        var store = mock(IDocumentDescriptorStore.class);
+        when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(ownedBy("alice"));
+        DocumentDescriptor team = ownedBy("carol");
+        team.setSpaceId("team:support");
+        when(store.readCurrentDescriptor(target)).thenReturn(team);
+        var directory = mock(UserDirectory.class);
+        var alice = identity("alice");
+        var spaces = mock(SpaceContext.class);
+        when(spaces.currentPrincipal()).thenReturn("alice");
+        when(spaces.current()).thenReturn(new CallerSpaces(Set.of("alice"), Set.of("user:alice", "team:support"),
+                Set.of("user:alice", "team:support")));
+        var g = new ResourceAccessGuard(alice, new OwnershipValidator(true), spaces, settings, store, directory);
+
+        when(directory.teamsForAccessCheck("alice")).thenReturn(List.of());
+        assertTrue(g.hasAccess(target, AccessLevel.VIEW), "the request knows her team");
+        assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+
+        when(directory.teamsForAccessCheck("alice")).thenReturn(List.of("team:support"));
+        assertEquals(UseCheck.ALLOWED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
+
+        when(directory.teamsForAccessCheck("alice")).thenThrow(new IllegalStateException("directory down"));
+        assertEquals(UseCheck.UNKNOWN, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW), "an outage is no answer");
     }
 }

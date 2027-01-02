@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.rest.IRestConversationStore;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.DeploymentFailure;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceNotices;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
@@ -148,21 +149,25 @@ class RestAgentAdministrationFailureTest {
             admin.personalAccountAgents = mock(PersonalAccountAgents.class);
             when(admin.personalAccountAgents.assess(AGENT_ID, 1))
                     .thenReturn(new PersonalAccountAgents.Assessment(AGENT_ID, 1, List.of("mail"), List.of(), true, false, "Ask an administrator."));
+            admin.referenceNotices = mock(ConfigurationReferenceNotices.class);
+            when(admin.referenceNotices.notices(AGENT_ID, 1))
+                    .thenReturn(List.of(new DeploymentPreflight.Notice(ConfigurationReferenceNotices.NOT_USABLE, false, "Share it.")));
             var agent = new Agent(AGENT_ID, 1);
             agent.setDeploymentStatus(Deployment.Status.READY);
             when(agentFactory.getAgent(ENV, AGENT_ID, 1)).thenReturn(agent);
-            String codes = PersonalAccountAgents.NEEDS_APPROVAL + "," + KnowledgeBaseApprovals.NEEDS_APPROVAL;
+            String codes = PersonalAccountAgents.NEEDS_APPROVAL + "," + KnowledgeBaseApprovals.NEEDS_APPROVAL + ","
+                    + ConfigurationReferenceNotices.NOT_USABLE;
 
             for (boolean waited : List.of(true, false)) {
                 Response response = admin.deployAgent(ENV, AGENT_ID, 1, true, waited);
                 assertEquals(waited ? 200 : 202, response.getStatus());
                 assertEquals(codes, response.getHeaderString("X-Eddi-Warnings"));
-                assertEquals(List.of("Ask an administrator.", "Approve it."), ((Map<?, ?>) response.getEntity()).get("warnings"));
+                assertEquals(List.of("Ask an administrator.", "Approve it.", "Share it."), ((Map<?, ?>) response.getEntity()).get("warnings"));
             }
             DeploymentPreflight preflight = admin.preflightDeployment(ENV, AGENT_ID, 1);
             assertTrue(preflight.ready());
             assertNull(preflight.notices().getFirst().knowledgeBase());
-            assertEquals(knowledgeBase, preflight.notices().getLast().knowledgeBase());
+            assertEquals(knowledgeBase, preflight.notices().get(1).knowledgeBase());
         }
     }
 

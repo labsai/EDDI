@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.patch.ConfigJsonPatcher;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
@@ -88,6 +89,10 @@ public class RestLlmStore implements IRestLlmStore {
     // skips the check (the runtime check in ChatModelRegistry still applies).
     @Inject
     VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    // Field-injected for the same reason; null there, which skips the check.
+    @Inject
+    ConfigurationReferenceAccess referenceAccess;
 
     private static final String KIND = "langchain";
 
@@ -166,6 +171,22 @@ public class RestLlmStore implements IRestLlmStore {
         return withSaveNotice(restVersionInfo.update(id, target, llmConfiguration), llmConfiguration);
     }
 
+    /**
+     * {@link #updateLlm} for the rollback of a failed import: {@code previous} is
+     * what this deployment stored before, so the configurations it names are not
+     * asked about again — an administrator may have set them. Everything else is
+     * checked. Not an endpoint.
+     */
+    public Response restoreLlm(String id, Integer version, LlmConfiguration previous) {
+        restVersionInfo.requireEditAccess(id);
+        final Integer target = restVersionInfo.validateParameters(id, version);
+        requireMayAuthorCallerToken(previous);
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(previous, storedOrNull(id, target), KIND);
+        }
+        return restVersionInfo.update(id, target, previous);
+    }
+
     @Override
     public Response patchLlm(String id, Integer version, String jsonPatch) {
         final Integer target = restVersionInfo.validateParameters(id, version);
@@ -230,9 +251,11 @@ public class RestLlmStore implements IRestLlmStore {
         LlmConfiguration llmConfiguration = restVersionInfo.read(id, version);
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(llmConfiguration);
-        requireMayAuthorProvider(llmConfiguration, null, null);
         // A copy of a config that exists: the save-time checks only warn.
-        return withSaveNotice(LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration)), llmConfiguration);
+        return withSaveNotice(LenientConfigWrite.call(() -> {
+            requireMayAuthorProvider(llmConfiguration, null, null);
+            return restVersionInfo.create(llmConfiguration);
+        }), llmConfiguration);
     }
 
     /**
@@ -258,11 +281,17 @@ public class RestLlmStore implements IRestLlmStore {
      * Refuses restricted providers, Jlama paths and content logging from a caller
      * who is not an administrator, unless the version being replaced already had
      * exactly that setting — see {@link LlmProviderAuthorPolicy}. {@code id} and
-     * {@code version} name that version; null for a new resource.
+     * {@code version} name that version; null for a new resource. The same goes for
+     * the configurations the document only names (a summary model, a document
+     * index) — see {@link ConfigurationReferenceAccess}.
      */
     private void requireMayAuthorProvider(LlmConfiguration candidate, String id, Integer version) {
+        LlmConfiguration stored = storedOrNull(id, version);
         if (llmProviderAuthorPolicy != null) {
-            llmProviderAuthorPolicy.requireMayAuthor(candidate, storedOrNull(id, version), KIND);
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, KIND);
+        }
+        if (referenceAccess != null) {
+            referenceAccess.requireMayReference(candidate, stored, LenientConfigWrite.isActive());
         }
     }
 

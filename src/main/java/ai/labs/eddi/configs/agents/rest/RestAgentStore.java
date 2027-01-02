@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceNotices;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
@@ -79,6 +80,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -429,24 +431,37 @@ public class RestAgentStore implements IRestAgentStore {
     KnowledgeBaseApprovals knowledgeBaseApprovals;
 
     /**
+     * Which configurations an agent version names that will not work for it.
+     * Field-injected for the same reason.
+     */
+    @Inject
+    ConfigurationReferenceNotices referenceNotices;
+
+    /**
      * {@code response} with the notices for the version just saved, when there are
      * any: the code in {@code X-Eddi-Warnings}, the sentences in the body's
      * {@code warnings} where the response has no body of its own.
      */
     private Response withKnowledgeBaseNotice(Response response, String id) {
-        if (knowledgeBaseApprovals == null || response == null || response.getStatus() >= 300 || response.getLocation() == null) {
+        if (response == null || response.getStatus() >= 300 || response.getLocation() == null) {
             return response;
         }
         IResourceId saved = RestUtilities.extractResourceId(response.getLocation());
-        List<String> warnings = saved == null
-                ? List.of()
-                : knowledgeBaseApprovals.notices(id, saved.getVersion()).stream().map(DeploymentPreflight.Notice::message).toList();
-        if (warnings.isEmpty()) {
+        List<DeploymentPreflight.Notice> notices = new ArrayList<>();
+        if (saved != null && knowledgeBaseApprovals != null) {
+            notices.addAll(knowledgeBaseApprovals.notices(id, saved.getVersion()));
+        }
+        if (saved != null && referenceNotices != null) {
+            notices.addAll(referenceNotices.notices(id, saved.getVersion()));
+        }
+        if (notices.isEmpty()) {
             return response;
         }
+        List<String> warnings = notices.stream().map(DeploymentPreflight.Notice::message).toList();
+        String added = notices.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
         Object codes = response.getHeaders().getFirst(WARNINGS_HEADER);
         Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, null).header(WARNINGS_HEADER,
-                codes == null ? KnowledgeBaseApprovals.NEEDS_APPROVAL : codes + "," + KnowledgeBaseApprovals.NEEDS_APPROVAL);
+                codes == null ? added : codes + "," + added);
         if (!response.hasEntity()) {
             answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", warnings));
         }

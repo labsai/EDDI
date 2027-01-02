@@ -773,6 +773,35 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
+### Summary models and document indexes need VIEW for the agent's owner
+
+Only with workspaces enforced (`eddi.workspaces.enabled=true`). An LLM task may name another configuration by id:
+`documents.large.summary.llm` and `documents.index.rag`. EDDI now checks when the task runs that the **agent's
+owner** (personally or through a team), or the team space the agent lives in, may view that configuration. An agent that used somebody else's private
+one stops: `summarizeDocument` answers "… does not exist, or this agent may not use it", and document search stays
+lexical. Saving or deploying the agent, and its deployment preflight, warn with `NAMED_CONFIGURATION_NOT_USABLE`. This includes an agent an administrator wired to their own private configuration.
+
+For each LLM configuration that sets one of the two fields, share the named configuration (VIEW) with the owner of the
+agent that runs it, or with a team they or the agent belong to. The owner's teams come from the user directory
+(`eddi.workspaces.directory.enabled`, on by default with workspaces) as of their last sign-in, without a time limit unless
+`eddi.workspaces.directory.stale-after` is set; with it off, share with the owner by name, or move the agent to the
+team's space. Somebody with VIEW reads it with its credentials redacted. Saving such a
+field needs VIEW as well, and an administrator when the named configuration runs on a restricted provider; see
+[Security](security.md#llm-provider-settings-only-an-administrator-may-author).
+
+Whether or not workspaces are enforced, look once for what was saved before the upgrade and keeps running: parsers on
+`bedrock` or `vertex`, and LLM tasks that name a configuration on a restricted provider. The upgrade note in that
+section says what to search for.
+
+An import or a sync leaves out a summary model or document index that does not exist on the receiving instance and says
+so in its warnings. Before, a missing document index failed the whole import.
+
+### `logRequestsAndResponses` no longer writes whole bodies to the log
+
+On Azure OpenAI and Gemini tasks, `logRequestsAndResponses: true` made the provider client write every request and
+response in full at INFO. It now means `logRequests` and `logResponses` together: EDDI's own log lines, shortened and
+passed through the secret redaction, at DEBUG. To see them, set the logger `ai.labs.eddi.modules.llm.impl` to DEBUG.
+
 ### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
 
 6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again

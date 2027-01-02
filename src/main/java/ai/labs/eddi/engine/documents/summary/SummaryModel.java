@@ -141,6 +141,16 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
     }
 
     /**
+     * The task whose provider and parameters make the calls: the first one that
+     * names a provider, or {@code null}.
+     */
+    public static LlmConfiguration.Task taskOf(LlmConfiguration configuration) {
+        return configuration == null || configuration.tasks() == null
+                ? null
+                : configuration.tasks().stream().filter(t -> t != null && t.getType() != null && !t.getType().isBlank()).findFirst().orElse(null);
+    }
+
+    /**
      * The model {@code reference} names.
      *
      * @throws Unusable
@@ -167,12 +177,9 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
         if (found == null || found.configuration() == null) {
             throw new Unusable(
                     "the summary model's LLM configuration " + parsed.id() + (parsed.version() == null ? "" : " version " + parsed.version())
-                            + " does not exist");
+                            + " does not exist, or this agent may not use it (the agent's owner needs view access to it)");
         }
-        LlmConfiguration.Task task = found.configuration().tasks() == null
-                ? null
-                : found.configuration().tasks().stream().filter(t -> t != null && t.getType() != null && !t.getType().isBlank()).findFirst()
-                        .orElse(null);
+        LlmConfiguration.Task task = taskOf(found.configuration());
         if (task == null) {
             throw new Unusable("the summary model's LLM configuration " + parsed.id() + " has no task with a provider type");
         }

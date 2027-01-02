@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.SummaryCacheKey;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
@@ -221,6 +222,17 @@ class DocumentSummaryServiceTest {
                     300, 12, 4, 4, 5.0, null, List.of());
             SummaryModel.Unusable unusable = assertThrows(SummaryModel.Unusable.class, () -> service.model(other));
             assertTrue(unusable.getMessage().contains("does not exist"));
+        }
+
+        @Test
+        @DisplayName("a configuration the agent may not use now is answered like a missing one, whatever was saved")
+        void withdrawnShare() throws Exception {
+            service.referenceAccess = mock(ConfigurationReferenceAccess.class);
+            when(service.referenceAccess.agentMayUse("agent-1", LLM)).thenReturn(true, false);
+
+            assertEquals("anthropic", service.model(request(null)).provider());
+            SummaryModel.Unusable refused = assertThrows(SummaryModel.Unusable.class, () -> service.model(request(null)));
+            assertTrue(refused.getMessage().contains("does not exist, or this agent may not use it"), refused.getMessage());
         }
     }
 

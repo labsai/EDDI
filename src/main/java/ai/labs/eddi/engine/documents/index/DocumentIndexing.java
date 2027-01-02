@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
@@ -119,7 +120,7 @@ public class DocumentIndexing {
      * deployment's default; empty when neither names one (or it does not parse —
      * save and startup validation refuse that, so it is only logged).
      */
-    public Optional<Reference> indexFor(String taskIndexRag) {
+    private Optional<Reference> indexNamed(String taskIndexRag) {
         String reference = taskIndexRag != null && !taskIndexRag.isBlank() ? taskIndexRag : defaultIndex.get().orElse(null);
         if (reference == null) {
             return Optional.empty();
@@ -130,6 +131,30 @@ public class DocumentIndexing {
             LOGGER.warnf("A document index reference could not be read; search stays lexical: %s", sanitize(e.getMessage()));
             return Optional.empty();
         }
+    }
+
+    /**
+     * Whether an agent may use the document index its task names. Field-injected so
+     * the constructors keep their shape; null in tests built by hand, which skips
+     * the check.
+     */
+    @Inject
+    ConfigurationReferenceAccess referenceAccess;
+
+    /**
+     * The index a task of {@code agentId} indexes into: an index the task names but
+     * the agent may not use (now, whatever was checked when it was saved) is not
+     * used, and search stays lexical. The deployment's default is the operator's
+     * choice and needs no access.
+     */
+    public Optional<Reference> indexFor(String taskIndexRag, String agentId) {
+        Optional<Reference> index = indexNamed(taskIndexRag);
+        if (index.isEmpty() || taskIndexRag == null || taskIndexRag.isBlank() || referenceAccess == null
+                || referenceAccess.agentMayUse(agentId, index.get().id())) {
+            return index;
+        }
+        LOGGER.warnf("Agent %s names a document index (documents.index.rag) that its owner may not view; search stays lexical", sanitize(agentId));
+        return Optional.empty();
     }
 
     /** Where the root's index stands for its current owner. Never throws. */

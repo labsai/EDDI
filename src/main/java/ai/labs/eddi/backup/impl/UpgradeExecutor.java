@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
@@ -153,6 +154,18 @@ public class UpgradeExecutor {
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Whether the caller may use the configurations an LLM configuration names (a
+     * summary model, a document index). Null when built outside the container,
+     * where the check is skipped.
+     */
+    private ConfigurationReferenceAccess referenceAccess;
+
+    @Inject
+    void useReferenceAccess(ConfigurationReferenceAccess access) {
+        this.referenceAccess = access;
     }
 
     /**
@@ -1494,6 +1507,7 @@ public class UpgradeExecutor {
             // resource failing (nothing is written), exactly as the same refusal from
             // the REST store does on the update path. Throwing here would abort the run
             // with earlier resources already written and no rollback.
+            List<String> leftOut = dropUnusableReferences(content, null);
             requireMayCreate(content, source.type());
             if (content instanceof ParserConfiguration parser) {
                 // RestParserStore's create check, recorded like the one above: a
@@ -1536,6 +1550,7 @@ public class UpgradeExecutor {
             // only warn.
             IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
             unwritten = null;
+            outcome.addFindings(leftOut);
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
             recordWritten(outcome, content, createdUri.toString());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
@@ -1704,6 +1719,13 @@ public class UpgradeExecutor {
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
             content = jsonSerialization.deserialize(contentJson, ops.configClass());
+            List<String> leftOut = content instanceof LlmConfiguration
+                    ? dropUnusableReferences(content,
+                            targetContentJson == null ? null : jsonSerialization.deserialize(targetContentJson, ops.configClass()))
+                    : List.of();
+            if (!leftOut.isEmpty()) {
+                contentJson = jsonSerialization.serialize(content);
+            }
             Integer version = targetVersion;
             Response resp;
             try {
@@ -1738,6 +1760,7 @@ public class UpgradeExecutor {
                         withValidatorFindings("the store did not accept the update", content));
                 return null;
             }
+            outcome.addFindings(leftOut);
             recordWritten(outcome, content, documentIdentity(source.name(), targetId));
             outcome.versionsWritten.put(targetId, version + 1);
             return new WrittenExtension(
@@ -1747,8 +1770,11 @@ public class UpgradeExecutor {
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to update %s '%s' (target=%s)", LogSanitizer.sanitize(source.type()), LogSanitizer.sanitize(source.name()),
                     LogSanitizer.sanitize(targetId));
+            // A refusal says what the caller may not do, and is written for them.
+            boolean refused = e instanceof ForbiddenException || e instanceof WebApplicationException answered
+                    && answered.getResponse().getStatus() == Response.Status.FORBIDDEN.getStatusCode();
             outcome.failed(source.sourceId(), source.type(), source.name(),
-                    withValidatorFindings("the store did not accept the update", content));
+                    withValidatorFindings("the store did not accept the update" + (refused ? ": " + e.getMessage() : ""), content));
             return null;
         }
     }
@@ -1880,12 +1906,28 @@ public class UpgradeExecutor {
         if (llmProviderAuthorPolicy != null) {
             llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
         }
+        if (referenceAccess != null && content instanceof LlmConfiguration llm) {
+            // Without the references it cannot have here; createExtension reports them.
+            referenceAccess.dropUnusable(llm, null);
+            referenceAccess.requireMayReference(llm, null, true);
+        }
         if (content instanceof RagConfiguration rag && sourceConnectionAccess != null) {
             // Also here, not only at the final create: the workflow preflight runs this
             // before anything is written, and a refusal at the create boundary alone
             // left the workflow's earlier extensions created and unattached on every retry.
             sourceConnectionAccess.requireMayUseAll(rag);
         }
+    }
+
+    /**
+     * Takes the configurations an LLM configuration names by id but cannot have on
+     * this instance out of it; see
+     * {@link ConfigurationReferenceAccess#dropUnusable}.
+     */
+    private List<String> dropUnusableReferences(Object content, Object target) {
+        return referenceAccess != null && content instanceof LlmConfiguration llm
+                ? referenceAccess.dropUnusable(llm, target instanceof LlmConfiguration before ? before : null)
+                : List.of();
     }
 
     private URI createNewWorkflow(WorkflowSourceData sourceWf, Set<String> selectedSourceIds, Outcome outcome) {
@@ -1925,15 +1967,30 @@ public class UpgradeExecutor {
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
             ownerGuard.requireMayBind(preview, repointed);
+            // The workflow's own inline settings as well: a parser step can name a
+            // restricted embedding provider in its semanticFallback.
+            requireMayCreate(preview, "workflow");
             // Every extension's authoring policies and hidden credentials too, before the
             // first is created: a refusal of the third (a restricted LLM config, say) once
             // the first two were written left those two behind, unreferenced, on every
             // retry. The checks run again in createExtension on what is actually stored.
-            for (ExtensionSourceData extension : sourceWf.extensions().values()) {
+            // In the order they are created, so that a parser's reference to a dictionary
+            // created before it is a stand-in here, as in the workflow above.
+            Map<String, URI> standIns = new HashMap<>();
+            for (ExtensionSourceData extension : parsersLast(sourceWf.extensions()).stream().map(Map.Entry::getValue).toList()) {
                 ExtensionStoreOps<Object> ops = resolveExtensionOps(extension.type());
-                Object content = jsonSerialization.deserialize(extension.contentJson(), ops.configClass());
+                String json = PARSER_EXT.equals(extension.type())
+                        ? NestedReferences.repointBySourceId(extension.contentJson(), standIns)
+                        : extension.contentJson();
+                Object content = jsonSerialization.deserialize(json, ops.configClass());
                 requireMayCreate(content, extension.type());
                 RedactionMarkerGuard.requireNoneIfRedactedType(content);
+                if (content instanceof ParserConfiguration parser) {
+                    WorkflowReferenceAccess.requireAccessToParserReferences(resourceAccessGuard, parser, repointed);
+                }
+                URI created = URI.create(ops.resourceUri() + "created-by-this-run-" + standIn++ + ops.versionQueryParam() + 1);
+                repointed.add(WorkflowReferenceAccess.keyOf(created));
+                standIns.put(extension.sourceId(), created);
             }
         } catch (Exception e) {
             outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);

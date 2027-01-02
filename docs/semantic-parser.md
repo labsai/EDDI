@@ -538,7 +538,7 @@ Dictionaries only know the words they were given. The semantic fallback catches 
 
 | Key | Default | Description |
 | --- | ------- | ----------- |
-| `embeddingProvider`, `embeddingParameters` | — (required) | The embedding model, configured exactly as for a [knowledge base](rag.md): `openai`, `azure-openai`, `ollama`, `mistral`, `bedrock`, `cohere`, `gemini`, `vertex`. API keys are vault references |
+| `embeddingProvider`, `embeddingParameters` | — (required) | The embedding model, configured exactly as for a [knowledge base](rag.md): `openai`, `azure-openai`, `ollama`, `mistral`, `bedrock`, `cohere`, `gemini`, `vertex`. API keys are vault references. `bedrock` and `vertex` use the server's own cloud identity, so [only an administrator may set them](security.md#llm-provider-settings-only-an-administrator-may-author), here as in a knowledge base |
 | `minScore` | `0.8` | Least cosine similarity that counts as a match, above 0 and at most 1 |
 | `includeDictionaryPhrases` | `true` | Use the parser's dictionary phrases that carry expressions as examples, so a paraphrase of a phrase you already wrote finds it |
 | `includeDictionaryWords` | `false` | Use the single dictionary words as examples too |

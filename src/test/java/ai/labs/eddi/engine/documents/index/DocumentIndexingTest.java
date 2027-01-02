@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexing.Availability;
 import ai.labs.eddi.engine.documents.index.DocumentIndexing.State;
@@ -205,8 +206,21 @@ class DocumentIndexingTest {
     void indexFor() {
         var withDefault = new DocumentIndexing(() -> jobs, () -> store, () -> STRUCTURE, reference -> config,
                 () -> Optional.of("65f0aa11bb22cc33dd44ee88"));
-        assertEquals(INDEX_ID, withDefault.indexFor(INDEX_ID).orElseThrow().id());
-        assertEquals("65f0aa11bb22cc33dd44ee88", withDefault.indexFor(null).orElseThrow().id());
-        assertTrue(indexing.indexFor(null).isEmpty());
+        assertEquals(INDEX_ID, withDefault.indexFor(INDEX_ID, "agent-1").orElseThrow().id());
+        assertEquals("65f0aa11bb22cc33dd44ee88", withDefault.indexFor(null, "agent-1").orElseThrow().id());
+        assertTrue(indexing.indexFor(null, "agent-1").isEmpty());
+    }
+
+    @Test
+    @DisplayName("an index the agent may not use is not used; the deployment's default needs no access")
+    void indexForAgent() {
+        var withDefault = new DocumentIndexing(() -> jobs, () -> store, () -> STRUCTURE, reference -> config,
+                () -> Optional.of("65f0aa11bb22cc33dd44ee88"));
+        withDefault.referenceAccess = mock(ConfigurationReferenceAccess.class);
+        when(withDefault.referenceAccess.agentMayUse("agent-1", INDEX_ID)).thenReturn(true);
+
+        assertEquals(INDEX_ID, withDefault.indexFor(INDEX_ID, "agent-1").orElseThrow().id());
+        assertTrue(withDefault.indexFor(INDEX_ID, "agent-2").isEmpty());
+        assertEquals("65f0aa11bb22cc33dd44ee88", withDefault.indexFor(null, "agent-2").orElseThrow().id());
     }
 }

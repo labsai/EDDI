@@ -203,7 +203,7 @@ class DocumentToolsProvider implements ToolSourceProvider {
                 settings != null ? settings.searchMaxScanBytes() : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
         if (semanticSearch != null && indexing != null) {
             documentTools.withSemanticSearch(semanticSearch, indexing,
-                    indexing.indexFor(effective.index() != null ? effective.index().rag() : null).orElse(null));
+                    indexing.indexFor(effective.index() != null ? effective.index().rag() : null, memory.getAgentId()).orElse(null));
         }
         tools.add(documentTools);
         // summarizeDocument exists only for a task that names a summary model, and

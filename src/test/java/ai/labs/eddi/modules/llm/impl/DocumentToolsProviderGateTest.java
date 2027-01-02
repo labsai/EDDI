@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import java.util.Optional;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -30,6 +33,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -241,5 +246,21 @@ class DocumentToolsProviderGateTest {
 
         assertTrue(assemble(new DocumentToolsProvider(null, structure, new AttachmentTextExtractor(10), null), task("ON_DEMAND")).isEmpty());
         assertTrue(assemble(new DocumentToolsProvider(store, null, new AttachmentTextExtractor(10), null), task("ON_DEMAND")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the document index is asked for as the conversation's agent, so the access check has somebody to check")
+    void indexIsResolvedForTheAgent() {
+        attach("application/pdf", "book.pdf", BOOK);
+        var indexing = mock(DocumentIndexing.class);
+        when(indexing.indexFor("65f0aa11bb22cc33dd44ee77", "agent-a")).thenReturn(Optional.empty());
+        var task = task("ON_DEMAND");
+        var index = new DocumentsConfig.Index();
+        index.setRag("65f0aa11bb22cc33dd44ee77");
+        task.getDocuments().setIndex(index);
+
+        assemble(provider(DocumentSettings.none()).withSemanticSearch(mock(SemanticDocumentSearch.class), indexing), task);
+
+        verify(indexing).indexFor("65f0aa11bb22cc33dd44ee77", "agent-a");
     }
 }

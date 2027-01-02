@@ -509,6 +509,63 @@ public class ResourceAccessGuard {
     }
 
     /**
+     * Whether {@code resourceId} may draw on {@code targetId} while it runs, with
+     * no caller to ask: whether its <em>owner</em>, or the team space it lives in,
+     * holds {@code required} on the target now. For a configuration that names
+     * another one by id which the engine reads below this guard — the check when it
+     * was saved does not notice a share withdrawn since, nor a document saved
+     * before that check existed.
+     * <p>
+     * The owner's teams are the ones their most recent sign-in listed in the user
+     * directory, the source a continuation's re-check uses too, so a share with one
+     * of their teams counts, unless that sign-in is older than the directory's
+     * {@code stale-after} window. With the directory off nothing knows them, and
+     * only the owner's own access and the space's count.
+     * <p>
+     * Nothing records which roles an owner has, so an owner who is an administrator
+     * is judged by what they own and were given, like anybody else. An unowned
+     * resource is judged as nobody: only published and legacy targets admit it.
+     */
+    public UseCheck checkOwnerLevel(String resourceId, String targetId, AccessLevel required) {
+        if (!settings.isEnforcing()) {
+            return UseCheck.ALLOWED;
+        }
+        if (resourceId == null || resourceId.isBlank() || targetId == null || targetId.isBlank()) {
+            return UseCheck.DENIED;
+        }
+        try {
+            DocumentDescriptor running = currentDescriptorOrNull(resourceId);
+            String owner = running == null ? null : running.getOwnerId();
+            CallerSpaces self = CallerSpaces.of(owner == null || ReservedPrincipals.isReserved(owner) ? null : owner, Set.of());
+            Set<String> subjects = new LinkedHashSet<>(self.subjects());
+            if (running != null && running.getSpaceId() != null && running.getSpaceId().startsWith(Subjects.TEAM_PREFIX)) {
+                subjects.add(running.getSpaceId());
+            }
+            if (directory != null && !self.isAnonymous()) {
+                subjects.addAll(directory.teamsForAccessCheck(owner.trim()));
+            }
+            DocumentDescriptor target = currentDescriptorOrNull(targetId);
+            if (target == null) {
+                return settings.admitsLegacy() && !required.includes(AccessLevel.EDIT) ? UseCheck.ALLOWED : UseCheck.DENIED;
+            }
+            AccessLevel granted = DescriptorAccess.effectiveLevel(target, new CallerSpaces(self.selfPrincipals(), subjects, subjects),
+                    settings.admitsLegacy());
+            return granted != null && granted.includes(required) ? UseCheck.ALLOWED : UseCheck.DENIED;
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not check what %s may draw on: %s", sanitize(resourceId), e.getMessage());
+            return UseCheck.UNKNOWN;
+        }
+    }
+
+    private DocumentDescriptor currentDescriptorOrNull(String resourceId) throws ResourceStoreException {
+        try {
+            return documentDescriptorStore.readCurrentDescriptor(resourceId);
+        } catch (ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    /**
      * Whether some team could hold {@code USE} on the resource: it lives in a team
      * space, or a team subject was granted {@code USE} or more on it.
      * <p>
