@@ -96,12 +96,12 @@ public final class UrlValidationUtils {
             InetAddress[] addresses = resolver.resolveAll(host);
             for (InetAddress addr : addresses) {
                 if (isPrivateAddress(addr)) {
-                    throw new IllegalArgumentException("URL resolves to a private/internal address which is not allowed: " + host);
+                    throw new UnreachableTargetException("URL resolves to a private/internal address which is not allowed: " + host);
                 }
             }
             return addresses;
         } catch (UnknownHostException e) {
-            throw new IllegalArgumentException("Cannot resolve hostname: " + host);
+            throw new UnreachableTargetException("Cannot resolve hostname: " + host);
         }
     }
 
@@ -158,14 +158,26 @@ public final class UrlValidationUtils {
     /**
      * Hostnames and literal addresses of cloud instance-metadata services: AWS,
      * Azure, GCP and OpenStack share 169.254.169.254; AWS also serves IPv6
-     * fd00:ec2::254; Alibaba uses 100.100.100.200; Azure's WireServer sits on
-     * 168.63.129.16; Oracle Cloud (OCI) serves 192.0.0.192; GCP names its own.
+     * fd00:ec2::254, and EKS Pod Identity credentials on fd00:ec2::23; GCP serves
+     * IPv6-only instances on fd20:ce::254; Alibaba uses 100.100.100.200; Azure's
+     * WireServer sits on 168.63.129.16; Oracle Cloud (OCI) serves 192.0.0.192; GCP
+     * names its own.
      */
-    private static final Set<String> METADATA_HOSTS = Set.of("169.254.169.254", "fd00:ec2::254", "100.100.100.200", "168.63.129.16",
-            "192.0.0.192", "metadata.google.internal", "metadata.goog");
+    private static final Set<String> METADATA_HOSTS = Set.of("169.254.169.254", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",
+            "100.100.100.200", "168.63.129.16", "192.0.0.192", "metadata.google.internal", "metadata.goog");
 
-    /** fd00:ec2::254 — the AWS Nitro IPv6 metadata endpoint. */
-    private static final byte[] AWS_IPV6_METADATA = {(byte) 0xfd, 0x00, 0x0e, (byte) 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
+    /**
+     * The IPv6 metadata addresses, compared as bytes so that every spelling of one
+     * matches: fd00:ec2::254 (AWS Nitro), fd00:ec2::23 (the EKS Pod Identity agent;
+     * the AWS SDK's {@code ContainerCredentialsProvider} names it) and fd20:ce::254
+     * (Compute Engine, IPv6-only instances; Google's "View and query VM metadata"
+     * page). Exact addresses, not their prefixes: this refusal also runs with SSRF
+     * protection off, where the rest of the unique-local range stays reachable.
+     */
+    private static final List<byte[]> IPV6_METADATA = List.of(
+            new byte[]{(byte) 0xfd, 0x00, 0x0e, (byte) 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54},
+            new byte[]{(byte) 0xfd, 0x00, 0x0e, (byte) 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x23},
+            new byte[]{(byte) 0xfd, 0x20, 0x00, (byte) 0xce, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54});
 
     /**
      * Refuse a URL that targets a cloud instance-metadata service — always,
@@ -280,9 +292,10 @@ public final class UrlValidationUtils {
     }
 
     /**
-     * Link-local (which contains 169.254.169.254), AWS's IPv6 metadata address, or
-     * one of the literal cloud-metadata IPv4 addresses — including every IPv6
-     * embedding of an IPv4 address ({@link #embeddedIPv4Addresses(byte[])}), so a
+     * Link-local (which contains 169.254.169.254), one of the IPv6 metadata
+     * addresses of AWS and GCP, or one of the literal cloud-metadata IPv4 addresses
+     * — including every IPv6 embedding of an IPv4 address
+     * ({@link #embeddedIPv4Addresses(byte[])}), so a
      * NAT64/6to4/Teredo/IPv4-compatible wrapper of a metadata address is caught the
      * same as its bare IPv4 or {@code ::ffff:} mapped form.
      */
@@ -294,8 +307,10 @@ public final class UrlValidationUtils {
         if (bytes.length == 4) {
             return isMetadataIPv4(bytes);
         }
-        if (Arrays.equals(bytes, AWS_IPV6_METADATA)) {
-            return true;
+        for (byte[] metadata : IPV6_METADATA) {
+            if (Arrays.equals(bytes, metadata)) {
+                return true;
+            }
         }
         for (byte[] embedded : embeddedIPv4Addresses(bytes)) {
             if (isMetadataIPv4(embedded)) {

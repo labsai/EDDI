@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 
+import static ai.labs.eddi.modules.llm.tools.UnreachableTargetException.reasonForCaller;
 import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -74,7 +75,7 @@ public class PdfReaderTool {
 
         } catch (Exception e) {
             LOGGER.warnf("PDF extraction failed for %s: %s", sanitize(pdfLocation), sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract text from PDF - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract text from PDF - " + reasonForCaller(e));
         }
     }
 
@@ -92,7 +93,7 @@ public class PdfReaderTool {
 
         } catch (Exception e) {
             LOGGER.warnf("PDF page extraction failed: %s", sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract text from PDF pages - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract text from PDF pages - " + reasonForCaller(e));
         }
     }
 
@@ -130,7 +131,7 @@ public class PdfReaderTool {
 
         } catch (Exception e) {
             LOGGER.warnf("PDF info extraction failed: %s", sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not get PDF information - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not get PDF information - " + reasonForCaller(e));
         }
     }
 

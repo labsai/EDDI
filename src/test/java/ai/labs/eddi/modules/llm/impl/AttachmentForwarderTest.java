@@ -541,6 +541,8 @@ class AttachmentForwarderTest {
 
             UserMessage enhanced = (UserMessage) messages.get(0);
             assertTrue(enhanced.contents().stream().noneMatch(ImageContent.class::isInstance), enhanced.contents().toString());
+            assertTrue(capturePersisted("attachments:errors").stream().noneMatch(e -> e.contains("resolves to a private")),
+                    capturePersisted("attachments:errors").toString());
             assertTrue(capturePersisted("attachments:errors").stream().anyMatch(e -> e.contains("could not be attached")),
                     capturePersisted("attachments:errors").toString());
             verifyNoInteractions(httpClient);

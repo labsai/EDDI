@@ -830,6 +830,8 @@ public class EmbeddingModelFactory {
     private EmbeddingModel buildCohere(Map<String, String> params) {
         var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("cohere")))
                 .apiKey(params.get("apiKey"));
+        // Re-checks the destination per request, as for OpenAI (DNS rebinding).
+        builder.httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         applyBaseUrl(params, builder::baseUrl);
         applyTimeout(params, builder::timeout);
         return builder.build();

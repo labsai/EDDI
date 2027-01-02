@@ -33,7 +33,8 @@ class UrlValidationUtilsTest {
         @ParameterizedTest
         @ValueSource(strings = {"http://169.254.169.254/latest/meta-data/", "http://metadata.google.internal/computeMetadata/v1/",
                 "http://[fd00:ec2::254]/latest/meta-data/", "http://100.100.100.200/latest/meta-data/", "https://METADATA.GOOGLE.INTERNAL/",
-                "http://169.254.170.2/v2/credentials"})
+                "http://169.254.170.2/v2/credentials", "http://[fd00:ec2::23]/v1/credentials", "http://[FD00:0EC2:0:0:0:0:0:0023]/",
+                "http://[fd20:ce::254]/computeMetadata/v1/", "http://[FD20:00CE:0000:0000:0000:0000:0000:0254]:80/"})
         @DisplayName("metadata hosts and link-local literals are refused without any DNS lookup")
         void metadataTargetsAreRefused(String url) {
             var e = assertThrows(IllegalArgumentException.class, () -> UrlValidationUtils.rejectCloudMetadataTarget(url, unresolvable));
@@ -47,6 +48,10 @@ class UrlValidationUtilsTest {
                     InetAddress.getByAddress(new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})};
             assertThrows(IllegalArgumentException.class,
                     () -> UrlValidationUtils.rejectCloudMetadataTarget("http://rebind.example.com/", rebinding));
+            for (String literal : new String[]{"fd00:ec2::23", "fd20:ce::254"}) {
+                assertThrows(IllegalArgumentException.class, () -> UrlValidationUtils.rejectCloudMetadataTarget("http://rebind.example.com/",
+                        host -> new InetAddress[]{InetAddress.getByName(literal)}), literal);
+            }
         }
 
         @ParameterizedTest
@@ -88,6 +93,11 @@ class UrlValidationUtilsTest {
         @DisplayName("IPv4-mapped and IPv6 forms of the metadata addresses are recognised")
         void addressFormsAreRecognised() throws Exception {
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec2::254")));
+            assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec2::23")));
+            assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd20:ce::254")));
+            // Protection off leaves the rest of the unique-local range reachable.
+            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec2::24")));
+            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd20:ce::253")));
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fe80::1")));
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByAddress(
                     new byte[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xff, (byte) 0xff, (byte) 169, (byte) 254, (byte) 169, (byte) 254})));

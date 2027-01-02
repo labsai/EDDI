@@ -1157,8 +1157,7 @@ public class EmbeddingStoreFactory {
      * KnowledgeBaseStorage)</li>
      * </ul>
      */
-    @SuppressWarnings("removal") // serverUrl/apiKey/userName/password deprecated in favor of
-                                 // restClient(RestClient), but usable without direct ES REST client dependency
+    @SuppressWarnings("removal") // restClient(RestClient) is deprecated in favour of client(ElasticsearchClient)
     private EmbeddingStore<TextSegment> buildElasticsearch(RagConfiguration config, String ragConfigId, Map<String, String> expanded,
                                                            SecretAccess access, List<String> captured, List<String> heldOnly) {
         Map<String, String> params = resolveParams(config, expanded, access, captured, heldOnly);
@@ -1167,19 +1166,17 @@ public class EmbeddingStoreFactory {
         targetPolicy.validateUrl(serverUrl);
         String indexName = physicalName(params, "indexName", ragConfigId, config);
 
-        var builder = ElasticsearchEmbeddingStore.builder().serverUrl(serverUrl).indexName(indexName);
-
-        if (params.containsKey("apiKey")) {
-            builder.apiKey(params.get("apiKey"));
-        }
-        if (params.containsKey("userName") && params.containsKey("password")) {
-            builder.userName(params.get("userName"));
-            builder.password(params.get("password"));
-        }
+        boolean basicAuth = params.containsKey("userName") && params.containsKey("password");
 
         LOGGER.infof("Building Elasticsearch store: serverUrl=%s, index=%s", endpointForLog(serverUrl), sanitize(indexName));
 
-        return builder.build();
+        // Never the builder's own serverUrl(...): that client follows redirects, and
+        // only serverUrl was checked.
+        return ElasticsearchEmbeddingStore.builder()
+                .restClient(NoRedirectElasticsearchClient.create(serverUrl, params.get("apiKey"), basicAuth ? params.get("userName") : null,
+                        basicAuth ? params.get("password") : null))
+                .indexName(indexName)
+                .build();
     }
 
     // ──────────────────────────────────────────────────
