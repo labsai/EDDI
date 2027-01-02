@@ -233,6 +233,9 @@ data:
   {{- if kindIs "bool" (.Values.eddi.updateCheck | default dict).enabled }}
   EDDI_UPDATE_CHECK_ENABLED: {{ .Values.eddi.updateCheck.enabled | quote }}
   {{- end }}
+  {{- if kindIs "bool" (.Values.eddi.userSurvey | default dict).enabled }}
+  EDDI_USER_SURVEY_ENABLED: {{ .Values.eddi.userSurvey.enabled | quote }}
+  {{- end }}
   {{- /*
     Large uploads (eddi.attachments.large.*). dig, because the values stored by an
     older chart have no such block (`helm upgrade --reuse-values`).

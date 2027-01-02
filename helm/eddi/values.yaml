@@ -359,6 +359,12 @@ eddi:
   updateCheck:
     enabled: true
 
+  # The Manager's card linking administrators to the EDDI user survey, shown from
+  # a week after first use until one of them opens or declines it. EDDI sends
+  # nothing. false never shows it.
+  userSurvey:
+    enabled: true
+
   # White-labeling (docs/white-labeling.md). Everything here is the SEED: the
   # brand used while no admin has saved one on the Manager's Admin → Branding
   # page. Each value set becomes the matching eddi.branding.* property; an empty

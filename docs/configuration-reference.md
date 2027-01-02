@@ -1109,6 +1109,7 @@ The brand is normally edited at runtime (`/administration/branding`, `eddi-admin
 | `eddi.update-check.interval` | `24h` | How often the update check runs |
 | `eddi.update-check.initial-delay` | `1m` | Delay after boot before the first update check |
 | `eddi.update-check.url` | GitHub `labsai/EDDI` `releases/latest` API | Release lookup endpoint; change only for a mirror or a test |
+| `eddi.user-survey.enabled` | `true` (env `EDDI_USER_SURVEY_ENABLED`) | The Manager's card and Updates page link that take administrators to the EDDI user survey. EDDI sends nothing either way. `false` removes both. See [Docker → User survey](docker.md#user-survey) |
 | `eddi.branding.assets-dir` | *(unset)* | Directory of brand images under fixed names (`logo.svg\|png\|webp`, `logo-dark.*`, `icon.*`, `favicon.ico\|png\|svg`, `og-image.*`), each checked like an upload. A missing directory or a refused file fails startup |
 
 The Helm chart sets each of these from its `eddi.branding.*` values, and mounts a ConfigMap of images as `assets-dir` ([White-Labeling → Helm](white-labeling.md#helm)). The MCP server's `serverInfo` follows the product name unless `quarkus.mcp.server.server-info.name` is set.

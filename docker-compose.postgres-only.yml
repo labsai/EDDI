@@ -48,6 +48,8 @@ services:
       EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED: "${EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED:-true}"
       # Update check (see docker-compose.yml): false switches it off entirely.
       EDDI_UPDATE_CHECK_ENABLED: "${EDDI_UPDATE_CHECK_ENABLED:-true}"
+      # Survey card in the Manager (see docker-compose.yml): false never shows it.
+      EDDI_USER_SURVEY_ENABLED: "${EDDI_USER_SURVEY_ENABLED:-true}"
       # Host allow-list while authentication is off — see docker-compose.yml.
       EDDI_SECURITY_UNAUTHENTICATED_ALLOWED_HOSTS: "${EDDI_SECURITY_UNAUTHENTICATED_ALLOWED_HOSTS:-eddi}"
       # Empty DISABLES the vault (it fails closed); set a key in .env to use it.

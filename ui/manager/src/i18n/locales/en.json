@@ -5613,6 +5613,14 @@
     "autoCheckLocked": "Switched off by this deployment's configuration (EDDI_UPDATE_CHECK_ENABLED=false). Remove that setting and restart to allow it.",
     "autoCheckAdminOnly": "Only an administrator can change this."
   },
+  "userSurvey": {
+    "title": "How do you use {{productName}}?",
+    "description": "{{productName}} sends us no usage data, so we only know who uses it if you tell us. The survey takes about two minutes and every question is optional. It opens on eddi.technology, and this server sends nothing.",
+    "take": "Take the survey",
+    "later": "Later",
+    "never": "Don't ask again",
+    "link": "Tell us how you use {{productName}}"
+  },
   "landing": {
     "hint": "We'll remember your choice and take you there automatically next time.",
     "manager": {

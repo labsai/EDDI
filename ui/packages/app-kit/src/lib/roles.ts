@@ -75,6 +75,7 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   Workforce's "My memory"); `userdata.conversations`: admin only —
  *   `IRestUserConversationStore`.
  * - `updates.read`: admin, editor, user, viewer — `IRestUpdateCheck.read`.
+ * - `userSurvey.answer`: admin only — `IRestUserSurvey`, the dashboard's survey card.
  *
  * The pending-approvals lists (`IRestAgentEngine`, `IRestGroupConversation`) admit
  * exactly the `approvals.decide` roles, so the hooks that poll them ask only for those.
@@ -139,6 +140,7 @@ export const CAPABILITY_ROLES = {
   // `IRestUserConversationStore` is class-level admin only (the other two tabs admit eddi-user).
   "userdata.conversations": [ROLE_ADMIN],
   "updates.read": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_VIEWER],
+  "userSurvey.answer": [ROLE_ADMIN],
 } as const satisfies Record<string, readonly string[]>;
 
 export type Capability = keyof typeof CAPABILITY_ROLES;

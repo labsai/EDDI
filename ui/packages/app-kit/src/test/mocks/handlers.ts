@@ -843,6 +843,9 @@ export const WORKSPACE_SEED_KEY = "eddi-e2e-workspaces";
 /** Where an E2E spec plants the update-check switch it wants (default: on). */
 export const UPDATE_CHECK_SEED_KEY = "eddi-e2e-update-check";
 
+/** Where a dev or an E2E spec plants the survey card's status (default: not due). */
+export const USER_SURVEY_SEED_KEY = "eddi-e2e-user-survey";
+
 /** Where an E2E spec plants the sharing state of one resource, keyed by id. */
 export const SHARE_SEED_KEY = "eddi-e2e-shares";
 
@@ -1149,6 +1152,11 @@ export const handlers = [
     const { enabled } = (await request.json()) as { enabled: boolean };
     return HttpResponse.json({ enabled, lockedByConfig: false, uiEnabled: enabled });
   }),
+  // The invitation to the user survey: not due, as in a deployment's first week.
+  http.get("*/administration/user-survey", () =>
+    HttpResponse.json(readSeed<{ enabled: boolean; show: boolean }>(USER_SURVEY_SEED_KEY) ?? { enabled: true, show: false }),
+  ),
+  http.put("*/administration/user-survey", () => HttpResponse.json({ enabled: true, show: false })),
 
   // Conversation ratings: /ratings (maintainers) and /agents/{id}/rating (owner).
   ...ratingHandlers,

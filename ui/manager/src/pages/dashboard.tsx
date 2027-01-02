@@ -47,6 +47,7 @@ import { useOperatorConfig, useOperatorUpgradeAssessment } from "@/hooks/use-ope
 import { useAttentionCount } from "@/hooks/use-ratings";
 import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade-hint";
 import { AgentHealthCard } from "@/components/health/agent-health-card";
+import { UserSurveyCard } from "@/components/shared/user-survey-card";
 
 // ─── State badge color helper ────────────────────────────────────────────────
 
@@ -388,6 +389,9 @@ export function DashboardPage() {
           </Button>
         </div>
       </div>
+
+      {/* ─── Invitation to the user survey, when it is due. Below the deployment's own figures on purpose ─── */}
+      <UserSurveyCard />
 
       {/* Recent conversations */}
       <div>
