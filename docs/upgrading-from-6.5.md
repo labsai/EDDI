@@ -956,23 +956,30 @@ Read the catalog with `GET`, change it and send all of it back.
 
 ### Deployment files, installer and Helm chart
 
+**Installed with `install.sh` or `install.ps1`, on MongoDB? Renew the `eddi` command first.** Run the current
+installer once while EDDI is running (this only renews the command), then `eddi update`. The update replaces
+MongoDB's public root password `changeme`, which every account on the machine can use, with a generated one in
+`.env`. An older `eddi` command updates EDDI without doing that:
+
+- On a loopback address the default stays, and only `docker compose logs bind-guard` says so.
+- With sign-in on and EDDI published beyond loopback, EDDI does not start. The same log shows the line to add to `.env`.
+
+**On a VM made by `gcp/provision-vm.sh`, do this before anything else:** run a current copy of the tool, from the machine you
+created the VM with: `./gcp/provision-vm.sh update <vm> --eddi-version=<release>`. Such a VM runs the `install.sh` of the
+release it was created with at every boot, and an older one deletes the new password from `.env`.
+
+Do not run an older installer afterwards. Update your own tools that log in to MongoDB as `eddi` / `changeme`. How to check, and how to
+get the password back: [MongoDB root password](security.md#mongodb-root-password).
+
 | If you run | Do this |
 |---|---|
 | An install made by `install.ps1` or `install.sh` | Run the current installer once with `-RepairPermissions -EddiDir <folder>` (PowerShell) or `--repair-permissions` (bash); `eddi update` does not do it. See [Security](security.md) |
-| An install on MongoDB made by `install.ps1` or `install.sh` | Run the current installer once while EDDI is running, which renews the `eddi` command, then `eddi update`. That replaces MongoDB's public root password `changeme` with a generated one in `.env`. See below |
 | `docker-compose.yml` with sign-in, without the installer | Put `MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24>` into `.env` and start the stack. With `changeme` it warns, and EDDI does not start on an `EDDI_BIND` other than loopback |
 | `docker-compose.cluster.yml` | Put `NATS_ROUTE_PASSWORD=<openssl rand -hex 24>` into `.env`: it is required now. Then run `docker compose -f docker-compose.cluster.yml down` and `up -d`, because servers with and without it do not form one cluster |
 | The `k8s/overlays/nats` component | Nothing to set. Re-applying it restarts the NATS pods one after the other |
-| `cosign` on the machine that runs `eddi update` | Use cosign 3 or later and Docker's `buildx` plugin: the signature of the EDDI image is checked as well now |
+| `cosign` on the machine that runs `eddi update` | Use cosign 3 or later: the signature of the EDDI image is checked as well now |
 | The Keycloak overlay | Back up the Keycloak volume, then update: Keycloak moves from 26.8.2 to 26.8.4 |
 | Helm with `keycloak.enabled` and your own `keycloak.image` | Update `tag` and `digest` together; the digest wins |
 | Helm with `eddi.datastore.externalJdbcUsername` or `externalJdbcPassword` | Write the plain value. One pre-escaped for the old file (a doubled backslash, or two dollar signs before a brace) is escaped again and the login fails |
 | The monitoring overlay | Grafana moves from 11 to 13.4.1. Back up its volume first if you keep your own dashboards |
 | The Open WebUI demo | Open WebUI moves from 0.6.5 to 0.14.3. Back up its volume first if you want to go back |
-
-**MongoDB's root password.** The new password is stored as `MONGO_INITDB_ROOT_PASSWORD` in `.env` and set in
-the database as the stack starts; an interrupted update finishes on the next start. Update your own tools that
-log in as `eddi` / `changeme`. An `eddi update` started with the old `eddi` command does not do this. With
-sign-in on and EDDI published beyond loopback, EDDI then does not start, and
-`docker compose logs bind-guard` shows the line to add to `.env`. How to check, and what to do when `.env` was lost:
-[MongoDB root password](security.md#mongodb-root-password).

@@ -1740,12 +1740,22 @@ whatever sign-in EDDI itself asks for.
 
 - **The installers** (`install.sh`, `install.ps1`) generate `MONGO_INITDB_ROOT_PASSWORD`, keep it in
   the owner-only `.env` next to the other generated passwords, and never print it.
-- **An existing install** gets one from `eddi update`, or from running the installer again while EDDI is
-  stopped. The password is written to `.env` first; then, as the stack starts, the one-shot
-  `mongodb-app-user` service finds that the database still accepts `changeme` and changes it. Until
-  that has happened the service tries both, so an update interrupted at any point locks nobody out: the
-  next start finishes it. A password you chose yourself is kept, and one exported in the shell is never
+- **An existing install** needs the current `eddi` command first: `eddi update` does not renew itself, and
+  an older one leaves the default in place without a word. Run the current installer once while EDDI is
+  running, which only renews the command, then `eddi update`. Running the installer while EDDI is stopped
+  works too. The password is written to `.env` first, and the previous `.env` is kept beside it as
+  `.env.bak-<time>`; then, as the stack starts, the one-shot `mongodb-app-user` service finds that the
+  database still accepts `changeme` and changes it. An update interrupted at any point is finished by the
+  next start. A password you chose yourself is kept as you wrote it, and one exported in the shell is never
   replaced, because Compose prefers it over `.env`.
+- **A second copy** is kept inside the database volume, in `/data/db/.eddi-root-password`, readable only by
+  the owner of the database files. Whoever can read it could read the database files as well. With it,
+  `mongodb-app-user` recovers by itself when `.env` lost the password or got another one.
+- **On a VM made by `gcp/provision-vm.sh`**, the startup script reinstalls EDDI at every boot with the
+  `install.sh` of the release the VM was created with. One from before this change would delete the
+  password from `.env`. So `eddi update` and the installer check the startup script first and change nothing
+  while it names such a release. Refresh it with a current copy of the tool, from the machine you
+  created the VM with: `./gcp/provision-vm.sh update <vm> --eddi-version=<release>`.
 - **By hand** (`docker compose` without the installer), put
   `MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24>` into `.env` and run `docker compose … up -d`. This
   works for an existing volume too.
@@ -1761,10 +1771,29 @@ docker exec "$(docker ps -q -f label=com.docker.compose.service=mongodb)" \
 ```
 
 A backup job or a database tool of yours that logs in as `eddi` / `changeme` needs the new password from
-`.env`. Keep `.env` together with the volume: with `.env` lost, the password is lost too, and
-`mongodb-app-user` stops the start and says so. Going back to a release from before this change is fine
-once the password was changed; before that, such a release cannot change it and EDDI does not start
-until `MONGO_INITDB_ROOT_PASSWORD` is removed from `.env` again.
+`.env`.
+
+**If EDDI does not start because of this password,** `eddi logs mongodb-app-user` (or `docker compose logs
+mongodb-app-user`) says which case it is:
+
+- **`.env` lost the password** (the folder was deleted, or an older `install.sh` or `install.ps1` rewrote the
+  file). With current compose files, run the current installer again, or put the password back yourself:
+
+  ```bash
+  docker exec "$(docker ps -q -f label=com.docker.compose.service=mongodb)" \
+    head -n 1 /data/db/.eddi-root-password
+  ```
+
+  Write it into `.env` as `MONGO_INITDB_ROOT_PASSWORD=…` and start EDDI.
+- **"Authentication failed" and nothing else** comes from compose files of an earlier release. The same
+  command reads the password; with it back in `.env`, those files work too.
+- **The volume accepts none of the known passwords.** It was set by hand, or under an earlier release. Look
+  for it in the `.env.bak-*` files next to `.env` and in your own records.
+- **The database could not be reached.** No password was touched. Look at `docker compose logs mongodb`.
+
+**Going back to an earlier release** works with its compose files and with `eddi update --eddi-version=…`. Do
+not run that release's **installer**: it rewrites `.env` without the password, and its compose files cannot
+recover it. If that happened, read the password as above.
 
 PostgreSQL has no such default: `docker-compose.postgres-only.yml` requires `POSTGRES_PASSWORD` and
 publishes no port. An install from before that rule keeps the old password `eddi` after `eddi update`,
@@ -1932,14 +1961,17 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 **The image is checked the same way, when `cosign` is installed.** The checksums cover the
 files, not the image, and an image tag can be moved. So both installers and `eddi update`
-look up the digest behind `labsai/eddi:<tag>` (`docker buildx imagetools inspect`), require the
+ask Docker Hub for the digest behind `labsai/eddi:<tag>`, require the
 signature of the EDDI release workflow on that digest, pull exactly that digest and give it the
-tag the compose files name. A release tag must be signed at that tag, and `latest` at the release
-the compose files come from (at any release tag, when you chose the ref yourself). If the lookup or
-the signature check fails, nothing is downloaded or changed. This needs cosign 3 or later and
-Docker's `buildx` plugin. What it does not cover:
+tag the compose files name. A release tag must be signed at that tag. For `latest` they take the
+release the compose files come from, so files and image always match, even while the next release is
+being published; if you chose the ref yourself, `latest` must be signed at any release tag. If the
+lookup or the signature check fails, nothing is downloaded or changed. This needs cosign 3 or later.
+What it does not cover:
 
 - **Without `cosign`** the image is pulled by its tag, unchecked.
+- **`gcp/provision-vm.sh update`** pulls the image by its tag, unchecked. The installer that runs at every
+  boot of such a VM does check it.
 - **Releases before 6.6.0** and tags that are not a release (a `-b` build of `main`) are pulled by
   tag, with a warning.
 - **`eddi start` and `eddi restart`** run the local image that has the tag and check nothing. If you

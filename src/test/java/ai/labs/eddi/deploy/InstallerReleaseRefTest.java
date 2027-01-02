@@ -161,6 +161,8 @@ class InstallerReleaseRefTest {
         assertTrue(cosign.contains("verify --certificate-identity " + SIGNER_IDENTITY_PREFIX + STUB_TAG + " --certificate-oidc-issuer "
                 + SIGNER_ISSUER + " labsai/eddi@" + IMAGE_DIGEST), "`latest` must be the release the files come from: " + cosign);
         assertTrue(latest.output().contains("pull [EDDI_VERSION=latest@" + IMAGE_DIGEST + "]"), latest.toString());
+        assertTrue(latest.output().contains("/v2/labsai/eddi/manifests/" + STUB_TAG + "\n"),
+                "`latest` is looked up as that release, not as Docker Hub's `latest`, which may be newer: " + latest);
         int tagged = latest.output().indexOf("DOCKER tag labsai/eddi@" + IMAGE_DIGEST + " labsai/eddi:latest");
         assertTrue(tagged > latest.output().indexOf(" pull [") && latest.output().indexOf(" up -d") > tagged, latest.toString());
 
@@ -177,6 +179,12 @@ class InstallerReleaseRefTest {
             assertTrue(refused.env().contains("EDDI_VERSION=latest") && !refused.config().contains("6.7.1"), refused.toString());
         }
 
+        // A failed start names the two logs that say why.
+        Run notStarted = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_UP", "1"), false);
+        assertNotEquals(0, notStarted.exit(), notStarted.toString());
+        assertTrue(notStarted.output().contains("eddi logs bind-guard mongodb-app-user") && !notStarted.output().contains("EDDI updated"),
+                notStarted.toString());
+
         // A release from before the first signed one, and a tag that is no release,
         // have
         // nothing to check against: said, and pulled by tag as before.
@@ -191,9 +199,13 @@ class InstallerReleaseRefTest {
     @DisplayName("both installers verify the image before anything is downloaded, and do nothing new without cosign")
     void installersVerifyTheImage() throws Exception {
         Path dir = sandbox("image-signature");
-        String sh = InstallerScripts.shFunctions("release_is_signed", "verify_image_signature", "pull_images") + """
+        String sh = InstallerScripts.shFunctions("release_is_signed", "image_digest", "verify_image_signature", "pull_images") + """
                 FIRST_SIGNED_RELEASE=6.6.0 RELEASE_SIGNER_IDENTITY_PREFIX='%1$s' RELEASE_SIGNER_ISSUER='%2$s'
-                docker() { if [[ "$1" == buildx ]]; then echo '%3$s'; else echo "DOCKER $*"; fi; }
+                docker() { echo "DOCKER $*"; }
+                curl() {
+                  echo "$*" >> asked.log
+                  case "$*" in *auth.docker.io*) echo '{"token": "t"}' ;; *) printf 'Docker-Content-Digest: %%s\\r\\n' '%3$s' ;; esac
+                }
                 compose_cmd() { echo "COMPOSE $* $EDDI_VERSION"; }
                 EDDI_VERSION=latest EDDI_BRANCH=6.8.0 EDDI_BRANCH_SOURCE=latest-release
                 verify_image_signature; echo "without=[$IMAGE_PIN]"; pull_images
@@ -210,20 +222,27 @@ class InstallerReleaseRefTest {
         assertTrue(shell.output().contains("COMPOSE pull latest@" + IMAGE_DIGEST + "\nDOCKER tag labsai/eddi@" + IMAGE_DIGEST
                 + " labsai/eddi:latest\nafter=latest"), shell.toString());
 
-        String ps = InstallerScripts.psFunctions("Get-VerifiedImagePin {") + """
-                $FirstSignedRelease = [version]'6.6.0'; $ReleaseSignerIdentityPrefix = '%1$s'; $ReleaseSignerIssuer = '%2$s'
-                function docker { '%3$s' }
-                function Write-Warn($msg) { Write-Host "WARN: $msg" }
-                function Write-Fail($msg) { Write-Host "FAIL: $msg"; exit 1 }
-                $EddiBranch = '6.8.0'
-                $path = $env:PATH; $env:PATH = ''; "without=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"; $env:PATH = $path
-                function cosign { $global:LASTEXITCODE = if ("$args".Contains($good)) { 0 } else { 1 } }
-                $good = 'refs/tags/6.8.0 '; "with=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"
-                $EddiBranch = 'main'; $good = 'identity-regexp'; "any=[$(Get-VerifiedImagePin 'latest' 'explicit')]"
-                "build=[$(Get-VerifiedImagePin '6.8.0-b42' 'explicit')]"
-                $good = 'nothing'; "$(Get-VerifiedImagePin '6.8.0' 'explicit')"; 'NOT_REACHED'
-                """.formatted(SIGNER_IDENTITY_PREFIX, SIGNER_ISSUER, IMAGE_DIGEST);
-        checkImageVerification(InstallerScripts.runPowerShell(dir, ps));
+        String ps = InstallerScripts.psFunctions("Get-VerifiedImagePin {")
+                + """
+                        $FirstSignedRelease = [version]'6.6.0'; $ReleaseSignerIdentityPrefix = '%1$s'; $ReleaseSignerIssuer = '%2$s'
+                        function Invoke-RestMethod { @{ token = 't' } }
+                        function Invoke-WebRequest { param($Method, $Uri, $Headers, [switch]$UseBasicParsing, $TimeoutSec) Write-Host "ASKED $Uri"; @{ Headers = @{ 'Docker-Content-Digest' = @('%3$s') } } }
+                        function Write-Warn($msg) { Write-Host "WARN: $msg" }
+                        function Write-Fail($msg) { Write-Host "FAIL: $msg"; exit 1 }
+                        $EddiBranch = '6.8.0'
+                        $path = $env:PATH; $env:PATH = ''; "without=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"; $env:PATH = $path
+                        function cosign { $global:LASTEXITCODE = if ("$args".Contains($good)) { 0 } else { 1 } }
+                        $good = 'refs/tags/6.8.0 '; "with=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"
+                        $EddiBranch = 'main'; $good = 'identity-regexp'; "any=[$(Get-VerifiedImagePin 'latest' 'explicit')]"
+                        "build=[$(Get-VerifiedImagePin '6.8.0-b42' 'explicit')]"
+                        $good = 'nothing'; "$(Get-VerifiedImagePin '6.8.0' 'explicit')"; 'NOT_REACHED'
+                        """
+                        .formatted(SIGNER_IDENTITY_PREFIX, SIGNER_ISSUER, IMAGE_DIGEST);
+        Run powerShell = InstallerScripts.runPowerShell(dir, ps);
+        checkImageVerification(powerShell);
+        assertTrue(powerShell.output().contains("manifests/6.8.0") && powerShell.output().contains("manifests/latest"), powerShell.toString());
+        String asked = Files.readString(dir.resolve("asked.log"), StandardCharsets.UTF_8);
+        assertTrue(asked.contains("manifests/6.8.0") && asked.contains("manifests/latest"), asked);
 
         String installSh = InstallerScripts.read(INSTALL_SH);
         assertTrue(installSh.indexOf("then verify_image_signature; fi\n  resolve_compose_files\n") > 0, "before the first download");
@@ -1071,9 +1090,9 @@ class InstallerReleaseRefTest {
         writeCurlStub(dir);
         Files.writeString(dir.resolve("stub").resolve("docker"), """
                 #!/usr/bin/env bash
-                if [[ "$1" == buildx ]]; then echo "${STUB_DIGEST-%s}"; exit 0; fi
                 echo "DOCKER $* [EDDI_VERSION=${EDDI_VERSION:-}]"
-                """.formatted(IMAGE_DIGEST), StandardCharsets.US_ASCII);
+                [[ "$*" != *" up -d" ]] || exit "${STUB_UP:-0}"
+                """, StandardCharsets.US_ASCII);
         dir.resolve("stub").resolve("docker").toFile().setExecutable(true, false);
         // The stub curl writes "stub" as SHA256SUMS.sigstore.json, which a real cosign
         // on
@@ -1352,12 +1371,13 @@ class InstallerReleaseRefTest {
         Path curl = stub.resolve("curl");
         Files.writeString(curl, """
                 #!/usr/bin/env bash
-                out=""; url=""; w=""
+                out=""; url=""; w=""; head=""
                 while [[ $# -gt 0 ]]; do
                   case "$1" in
                     -o) out="$2"; shift ;;
                     -w) w=1; shift ;;
                     -H|--max-time) shift ;;
+                    -I) head=1 ;;
                     http*) url="$1" ;;
                   esac
                   shift
@@ -1372,6 +1392,9 @@ class InstallerReleaseRefTest {
                   exit 0
                 fi
                 case "$url" in
+                  *auth.docker.io/token*) echo '{"token":"anonymous","expires_in":300}' ;;
+                  *registry-1.docker.io*)
+                    if [[ -n "$head" ]]; then printf 'HTTP/2 200\\r\\ndocker-content-digest: %%s\\r\\n\\r\\n' "${STUB_DIGEST-%s}"; fi ;;
                   *api.github.com*)
                     if [[ "$STUB_API_FAIL" == "1" ]]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
                     printf '{\\n  "url": "https://api.github.com/x",\\n  "tag_name": "%s",\\n  "prerelease": false\\n}\\n' "%s" ;;
@@ -1383,7 +1406,7 @@ class InstallerReleaseRefTest {
                 esac
                 if [[ -n "$w" && -n "${STUB_HTTP_CODE:-}" ]]; then printf '%%s' "$STUB_HTTP_CODE"; fi
                 exit 0
-                """.formatted("%s", STUB_TAG), StandardCharsets.US_ASCII);
+                """.formatted(IMAGE_DIGEST, "%s", STUB_TAG), StandardCharsets.US_ASCII);
         curl.toFile().setExecutable(true, false);
     }
 

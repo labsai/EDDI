@@ -217,6 +217,9 @@ services:
               echo "  Put a generated one in .env and start the stack again; mongodb-app-user" >&2
               echo "  then changes it in an existing database too:" >&2
               echo "    MONGO_INITDB_ROOT_PASSWORD=<generated, e.g. openssl rand -hex 24>" >&2
+              echo "  On a VM made by gcp/provision-vm.sh, FIRST run 'provision-vm.sh update <vm>" >&2
+              echo "  --eddi-version=<release>' where you created it: an older startup script would" >&2
+              echo "  otherwise delete that line again at the next reboot." >&2
               case "$$EDDI_BIND" in
                 ""|127.0.0.1|localhost|::1|"[::1]") ;;
                 *)

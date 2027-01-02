@@ -137,7 +137,11 @@ docker compose -f docker-compose.postgres-only.yml up
 # Give MongoDB's root user a password too, or the database stays open to every
 # local account behind the sign-in.
 (umask 077 && touch .env) && chmod 600 .env && {
-  grep -q '^MONGO_INITDB_ROOT_PASSWORD=.' .env || printf '\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+  # No value, or the public default: replace the line (a second one would win over the first).
+  grep '^MONGO_INITDB_ROOT_PASSWORD=' .env | tail -n 1 | grep -Eqv "=[\"']?(changeme)?[\"']?[[:space:]]*$" || {
+    sed -i.bak '/^MONGO_INITDB_ROOT_PASSWORD=/d' .env &&
+    printf '\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+  }
 }
 docker compose -f docker-compose.yml -f docker-compose.auth.yml up
 

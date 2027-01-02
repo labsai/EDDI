@@ -298,6 +298,9 @@ $MongoAppSecret = $env:MONGO_APP_PASSWORD
 # MongoDB's root login; an exported value wins here too. See Resolve-MongoRootCredential.
 $MongoRootUser = $env:MONGO_INITDB_ROOT_USERNAME
 $MongoRootSecret = $env:MONGO_INITDB_ROOT_PASSWORD
+# What .env holds for the two, character for character; see Get-StoredEnvText.
+$MongoRootUserStored = ""
+$MongoRootSecretStored = ""
 # <tag>@<digest> of the EDDI image whose signature was verified, else empty.
 $ImagePin = ""
 # One entry per realm account this run looked at: Account, and Secret (empty
@@ -804,8 +807,20 @@ function Resolve-StackCredential {
     # MongoDB's root user: a stored value is carried forward like the ones above (the
     # volume answers to it). Whether a new one may be generated depends on the compose
     # file, which is not downloaded yet: see Resolve-MongoRootCredential.
-    if (-not $script:MongoRootUser) { $script:MongoRootUser = Get-EnvFileValue "MONGO_INITDB_ROOT_USERNAME" }
-    if (-not $script:MongoRootSecret) { $script:MongoRootSecret = Get-EnvFileValue "MONGO_INITDB_ROOT_PASSWORD" }
+    # Their text in .env goes back as it is; a value exported for this run wins, except
+    # the public default, which would only hide a stored password from Compose.
+    $storedFile = Join-Path -Path $EddiDir -ChildPath ".env"
+    $script:MongoRootUserStored = Get-StoredEnvText "MONGO_INITDB_ROOT_USERNAME" $storedFile
+    $script:MongoRootSecretStored = Get-StoredEnvText "MONGO_INITDB_ROOT_PASSWORD" $storedFile
+    if ($script:MongoRootSecret -ceq "changeme") {
+        $script:MongoRootSecret = ""
+        Remove-Item Env:\MONGO_INITDB_ROOT_PASSWORD -ErrorAction SilentlyContinue
+    }
+    foreach ($stored in @($script:MongoRootUserStored, $script:MongoRootSecretStored)) {
+        if ($stored -match '^(["''])' -and -not $stored.Substring(1).Contains($Matches[1])) {
+            Write-Fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in $storedFile spans several lines, which cannot be carried over. Write it on one line, then run the installer again. Nothing was changed."
+        }
+    }
     # Written single-quoted into .env, where compose reads the value literally.
     foreach ($value in @($script:MongoRootUser, $script:MongoRootSecret, $script:MongoAppSecret, $script:KeycloakAdminUser, $script:KeycloakAdminSecret, $script:GrafanaAdminUser, $script:GrafanaAdminSecret, $script:PostgresSecret)) {
         if ($value -and $value.Contains("'")) {
@@ -814,28 +829,63 @@ function Resolve-StackCredential {
     }
 }
 
+# The text after "KEY=" in an existing .env, character for character, from the LAST line
+# that sets KEY -- the one Compose uses -- in every form Compose accepts (leading spaces,
+# `export KEY=`, spaces around `=`, `KEY: value`). Empty when there is none. Not decoded,
+# for the reason given at Get-StoredVaultKeyValue: writing the same text back is the only
+# way to be sure the value stays the same.
+function Get-StoredEnvText([string]$Key, [string]$EnvFile) {
+    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return "" }
+    $stored = ""
+    foreach ($line in [System.IO.File]::ReadAllLines($EnvFile)) {
+        if ($line -cmatch "^\s*(?:export\s+)?$([regex]::Escape($Key))\s*[=:]\s*(.*)$") { $stored = $Matches[1] }
+    }
+    return $stored
+}
+
+# Whether a stored text is no password at all or the public default, quoted or followed
+# by a comment.
+function Test-DefaultMongoRoot([string]$Text) {
+    return $Text -cmatch '^(""|''''|changeme|"changeme"|''changeme'')?\s*$' -or
+        $Text -cmatch '^(""|''''|changeme|"changeme"|''changeme'')\s+#' -or $Text.StartsWith('#')
+}
+
+# Keeps the .env of an existing install, owner-only, before a run that puts a new database
+# password into it: whatever that run got wrong, the old value is still there. Copying
+# into an existing, already restricted file keeps its access rules.
+function Backup-EnvFile([string]$EnvFile) {
+    $backup = "$EnvFile.bak-$(Get-Date -Format 'yyyyMMddHHmmss')-$PID"
+    Initialize-SensitiveFile $backup
+    [System.IO.File]::WriteAllBytes($backup, [System.IO.File]::ReadAllBytes($EnvFile))
+    Write-Information -MessageData "  The previous .env is kept as $backup"
+}
+
 # Gives MongoDB's root user a generated password when this install has none, or still
 # the public default `changeme` that docker-compose.yml falls back to. Called once the
 # compose file is in place and before .env is written. Never prints the value.
 #
-# A fresh install (no .env) gets one: mongod creates the user with it. An existing data
-# volume keeps the password it was created with, so there a new value is only safe when
-# the compose file also changes it in the database, which its mongodb-app-user service
-# does (rotate_default_root). The value goes into .env first and into the database on
-# the next `up`: whatever interrupts that, the database accepts either the old default
-# or the value in .env, and that service tries both. A compose file from before that
-# service could do it keeps the default.
+# A new database gets one: mongod creates the user with it. An existing data volume keeps
+# the password it was created with, so there a new value is only safe when the compose
+# file also changes it in the database, which its mongodb-app-user service does
+# (rotate_root_password). The value goes into .env first and into the database on the next
+# `up`; that service tries both, and also keeps the password in the volume. A compose file
+# from before that service could do it keeps the default, unless there is no volume yet: a
+# reinstall into an empty folder can find the old one.
 function Resolve-MongoRootCredential([string]$ComposePath) {
     if ($Database -eq "postgres") { return }
-    if ($script:MongoRootSecret -and $script:MongoRootSecret -cne "changeme") { return }
-    $rotates = (Test-Path -LiteralPath $ComposePath -PathType Leaf) -and (Select-String -LiteralPath $ComposePath -Pattern "rotate_default_root" -SimpleMatch -Quiet)
-    if (-not $rotates -and (Test-Path (Join-Path -Path $EddiDir -ChildPath ".env"))) {
-        Write-Warn "MongoDB keeps the public default root password (changeme): the compose files of $EddiBranch cannot change it in an existing database. Every account on this machine can use it. Update to a newer release to replace it."
-        return
+    if ($script:MongoRootSecret -or -not (Test-DefaultMongoRoot $script:MongoRootSecretStored)) { return }
+    $envFile = Join-Path -Path $EddiDir -ChildPath ".env"
+    $existing = Test-Path -LiteralPath $envFile -PathType Leaf
+    $rotates = (Test-Path -LiteralPath $ComposePath -PathType Leaf) -and (Select-String -LiteralPath $ComposePath -Pattern "rotate_root_password" -SimpleMatch -Quiet)
+    if (-not $rotates) {
+        $volume = & docker volume ls -q --filter "name=$(Get-ComposeProjectName)_mongodb-db"
+        if ($existing -or ($volume -contains "$(Get-ComposeProjectName)_mongodb-db")) {
+            Write-Warn "MongoDB keeps the public default root password (changeme): the compose files of $EddiBranch cannot change it in an existing database. Every account on this machine can use it. Update to a newer release to replace it."
+            return
+        }
     }
+    if ($existing) { Backup-EnvFile $envFile }
     $script:MongoRootSecret = Get-StackPassword
-    # Compose reads the environment before .env: an exported default would win over it.
-    Remove-Item Env:\MONGO_INITDB_ROOT_PASSWORD -ErrorAction SilentlyContinue
 }
 
 # The already-running path refreshes no compose file, so it changes no password either;
@@ -844,8 +894,7 @@ function Write-DefaultMongoRootWarning {
     $configPath = Join-Path -Path $EddiDir -ChildPath ".eddi-config"
     if (-not (Test-Path $configPath) -or -not (Test-Path (Join-Path -Path $EddiDir -ChildPath ".env"))) { return }
     if (-not (Get-Content $configPath | Where-Object { $_ -match '^COMPOSE_FILES=.*docker-compose\.yml' })) { return }
-    $stored = if ($script:MongoRootSecret) { $script:MongoRootSecret } else { Get-EnvFileValue "MONGO_INITDB_ROOT_PASSWORD" }
-    if (-not $stored -or $stored -ceq "changeme") {
+    if (-not $script:MongoRootSecret -and (Test-DefaultMongoRoot (Get-StoredEnvText "MONGO_INITDB_ROOT_PASSWORD" (Join-Path -Path $EddiDir -ChildPath ".env")))) {
         Write-Warn "MongoDB still has the public default root password (changeme), which every account on this machine can use. Replace it with a generated one: $(Join-Path -Path $EddiDir -ChildPath 'eddi.cmd') update"
     }
 }
@@ -857,14 +906,31 @@ function Add-MongoRootSecret([string]$EnvFile, [string]$ComposePath) {
     # Compose reads the environment before .env, so an exported value is left alone.
     if ($env:MONGO_INITDB_ROOT_PASSWORD) { return $false }
     if (-not (Test-Path -LiteralPath $ComposePath -PathType Leaf) -or
-        -not (Select-String -LiteralPath $ComposePath -Pattern "rotate_default_root" -SimpleMatch -Quiet)) { return $false }
+        -not (Select-String -LiteralPath $ComposePath -Pattern "rotate_root_password" -SimpleMatch -Quiet)) { return $false }
+    if (-not (Test-DefaultMongoRoot (Get-StoredEnvText "MONGO_INITDB_ROOT_PASSWORD" $EnvFile))) { return $false }
     # Latin-1 maps every byte to one character and back, so the other lines of the file,
     # the vault key among them, stay exactly as they are whatever their encoding.
     $latin1 = [System.Text.Encoding]::GetEncoding(28591)
     $text = [System.IO.File]::ReadAllText($EnvFile, $latin1)
-    $current = ""
-    foreach ($match in [regex]::Matches($text, '(?m)^MONGO_INITDB_ROOT_PASSWORD=([^\r\n]*)')) { $current = $match.Groups[1].Value.Trim(' ', '"', "'") }
-    if ($current -and $current -cne "changeme") { return $false }
+    # The previous file stays beside it, with the same access rules (Copy-Item would take
+    # the folder's). Through .NET and not Get-Acl, which Windows PowerShell 5.1 cannot
+    # load when `eddi` was started from PowerShell 7.
+    $backup = "$EnvFile.bak-$(Get-Date -Format 'yyyyMMddHHmmss')-$PID"
+    if ($IsWindows -or $null -eq $IsWindows) {
+        $sections = [System.Security.AccessControl.AccessControlSections]::Access
+        $original = New-Object System.Security.AccessControl.FileSecurity($EnvFile, $sections)
+        $same = New-Object System.Security.AccessControl.FileSecurity
+        $same.SetSecurityDescriptorSddlForm($original.GetSecurityDescriptorSddlForm($sections), $sections)
+        [System.IO.File]::WriteAllBytes($backup, [byte[]]@())
+        $item = Get-Item -LiteralPath $backup -Force
+        if ($item.PSObject.Methods['SetAccessControl']) { $item.SetAccessControl($same) }
+        else { [System.IO.FileSystemAclExtensions]::SetAccessControl($item, $same) }
+    }
+    else {
+        & install -m 600 /dev/null $backup
+        if ($LASTEXITCODE -ne 0) { throw "could not keep a copy of $EnvFile" }
+    }
+    [System.IO.File]::WriteAllBytes($backup, [System.IO.File]::ReadAllBytes($EnvFile))
     $text = [regex]::Replace($text, '(?m)^MONGO_INITDB_ROOT_PASSWORD=[^\r\n]*(\r\n|\n|\z)', '')
     if ($text -and -not $text.EndsWith([string][char]10)) { $text += [Environment]::NewLine }
     $text += "MONGO_INITDB_ROOT_PASSWORD='$(Get-StackPassword)'" + [Environment]::NewLine
@@ -1251,19 +1317,31 @@ function Get-VerifiedImagePin {
         Write-Warn "Release $release is older than $($script:FirstSignedRelease) -- the signature of its image is not checked."
         return ""
     }
-    $digest = [string](& docker buildx imagetools inspect "labsai/eddi:$Tag" --format '{{.Manifest.Digest}}' 2>$null | Select-Object -First 1)
+    # `latest` is looked up as the release the files come from: while the next release is
+    # being published, Docker Hub's `latest` is already newer than those files.
+    $lookup = if ($release) { $release } else { $Tag }
+    # Asked over HTTP so that no Docker plugin is needed. It is only a claim: the
+    # signature check below decides.
+    $digest = ""
+    try {
+        $token = (Invoke-RestMethod -Uri "https://auth.docker.io/token?service=registry.docker.io&scope=repository:labsai/eddi:pull" -TimeoutSec 20 -ErrorAction Stop).token
+        $accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+        $response = Invoke-WebRequest -Method Head -Uri "https://registry-1.docker.io/v2/labsai/eddi/manifests/$lookup" -Headers @{ Authorization = "Bearer $token"; Accept = $accept } -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+        $digest = [string]($response.Headers['Docker-Content-Digest'] | Select-Object -First 1)
+    }
+    catch { Write-Verbose "labsai/eddi:$lookup could not be looked up: $($_.Exception.Message)" }
     if ($digest -notmatch '^sha256:[0-9a-f]{64}\z') {
         if ($env:EDDI_LOCAL_FILES -eq "true") {
-            Write-Warn "Could not look up the image labsai/eddi:$Tag -- its signature is not checked."
+            Write-Warn "Could not look up the image labsai/eddi:$lookup -- its signature is not checked."
             return ""
         }
-        Write-Fail "Could not look up the image labsai/eddi:$Tag to check its signature (docker buildx imagetools inspect). Nothing was changed. Check the connection to Docker Hub and that 'docker buildx version' works, then retry."
+        Write-Fail "Could not look up the image labsai/eddi:$lookup on Docker Hub to check its signature. Nothing was changed. Check the connection to auth.docker.io and registry-1.docker.io, then retry."
     }
     $identity = if ($release) { @("--certificate-identity", "$($script:ReleaseSignerIdentityPrefix)$release") }
     else { @("--certificate-identity-regexp", '^https://github\.com/labsai/EDDI/\.github/workflows/ci\.yml@refs/tags/[0-9]+\.[0-9]+\.[0-9]+$') }
     & cosign verify @identity --certificate-oidc-issuer $script:ReleaseSignerIssuer "labsai/eddi@$digest" *> $null
     if ($LASTEXITCODE -ne 0) {
-        Write-Fail "The image labsai/eddi:$Tag ($digest) is not signed by the EDDI release workflow$(if ($release) { " at $release" }) (cosign verify failed; it needs cosign 3 or later). Nothing was changed. A release being published right now is signed within minutes: retry later; if it persists, report it."
+        Write-Fail "The image labsai/eddi:$lookup ($digest) is not signed by the EDDI release workflow$(if ($release) { " at $release" }) (cosign verify failed; it needs cosign 3 or later). Nothing was changed. A release being published right now is signed within minutes: retry later; if it persists, report it."
     }
     return "$Tag@$digest"
 }
@@ -1548,7 +1626,9 @@ EDDI_VERSION=$EddiVersion
     # MongoDB's root login (see Resolve-MongoRootCredential); kept across a switch to
     # PostgreSQL and back, like the password above.
     if ($script:MongoRootUser) { $publishedPorts["MONGO_INITDB_ROOT_USERNAME"] = "'$($script:MongoRootUser)'" }
+    elseif ($script:MongoRootUserStored) { $publishedPorts["MONGO_INITDB_ROOT_USERNAME"] = $script:MongoRootUserStored }
     if ($script:MongoRootSecret) { $publishedPorts["MONGO_INITDB_ROOT_PASSWORD"] = "'$($script:MongoRootSecret)'" }
+    elseif ($script:MongoRootSecretStored) { $publishedPorts["MONGO_INITDB_ROOT_PASSWORD"] = $script:MongoRootSecretStored }
     # EDDI's MongoDB user password (see Resolve-StackCredential): written only when
     # one is known, so an existing install without one keeps its root-password fallback.
     if ($script:MongoAppSecret) {
@@ -2600,6 +2680,7 @@ goto cmd_help
 
 :cmd_start
 docker compose %FLAGS% up -d
+if errorlevel 1 goto up_failed
 echo EDDI started on port %EDDI_PORT%
 goto :eof
 
@@ -2611,8 +2692,14 @@ goto :eof
 :cmd_restart
 docker compose %FLAGS% down
 docker compose %FLAGS% up -d
+if errorlevel 1 goto up_failed
 echo EDDI restarted.
 goto :eof
+
+:up_failed
+echo EDDI did not start. If the message above names bind-guard or mongodb-app-user, their log
+echo says why and what to do:  eddi logs bind-guard mongodb-app-user
+exit /b 1
 
 :cmd_status
 echo Containers:
@@ -2778,7 +2865,7 @@ docker compose %FLAGS% pull
 if errorlevel 1 goto update_failed
 :pulled
 docker compose %FLAGS% up -d
-if errorlevel 1 goto update_failed
+if errorlevel 1 goto up_failed
 echo EDDI updated.
 goto :eof
 
@@ -3107,7 +3194,7 @@ if ($EnvFile) {
 }
 exit 0
 '@
-    $fetchFunctions = (@('Confirm-ReleaseChecksumsSignature', 'Initialize-ReleaseChecksums', 'Confirm-DownloadChecksum', 'Get-VerifiedImagePin', 'Get-StackPassword', 'Add-MongoRootSecret', 'Get-MonitoringAssets') | ForEach-Object {
+    $fetchFunctions = (@('Confirm-ReleaseChecksumsSignature', 'Initialize-ReleaseChecksums', 'Confirm-DownloadChecksum', 'Get-VerifiedImagePin', 'Get-StackPassword', 'Get-StoredEnvText', 'Test-DefaultMongoRoot', 'Add-MongoRootSecret', 'Get-MonitoringAssets') | ForEach-Object {
             "function $_ {" + [Environment]::NewLine + (Get-Command -Name $_ -CommandType Function).ScriptBlock.ToString() + [Environment]::NewLine + "}"
         }) -join ([Environment]::NewLine + [Environment]::NewLine)
     ($fetchHead, $fetchFunctions, $fetchMain) -join ([Environment]::NewLine + [Environment]::NewLine) | Set-Content -Path $fetchPath -Encoding UTF8
@@ -3222,4 +3309,5 @@ finally {
     $KeycloakAdminSecret = $null
     $GrafanaAdminSecret = $null
     $MongoRootSecret = $null
+    $MongoRootSecretStored = $null
 }
