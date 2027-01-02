@@ -14,6 +14,7 @@ import java.text.MessageFormat;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.logging.LogRecord;
 
@@ -162,9 +163,15 @@ public final class LogRecordRedactor {
     }
 
     /**
-     * Removes model and store credentials from the record's MDC values. By value
-     * only: the MDC holds the ids the log store filters by, which must not change
-     * because they resemble something.
+     * The MDC keys {@link BoundedLogStore} reads: a record is found, filtered and
+     * erased by them, so they stay as they are. An editor can make somebody's user
+     * id a credential, and the lines of that user would be lost to all three.
+     */
+    private static final Set<String> LOG_IDS = Set.of("environment", "agentId", "agentVersion", "conversationId", "userId");
+
+    /**
+     * Removes resolved credentials from the record's other MDC values, by value
+     * only.
      */
     private static boolean scrubMdc(LogRecord record) {
         if (!(record instanceof ExtLogRecord extRecord)) {
@@ -174,11 +181,11 @@ public final class LogRecordRedactor {
         if (mdc == null || mdc.isEmpty()) {
             return false;
         }
-        UnaryOperator<String> byValue = ResolvedCredentials.identifierScrubber();
+        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(null, mdc.get("conversationId"));
         boolean modified = false;
         for (Map.Entry<String, String> entry : mdc.entrySet()) {
             String value = entry.getValue();
-            String scrubbed = value == null ? null : byValue.apply(value);
+            String scrubbed = value == null || LOG_IDS.contains(entry.getKey()) ? null : byValue.apply(value);
             if (scrubbed != null && !scrubbed.equals(value)) {
                 extRecord.putMdc(entry.getKey(), scrubbed);
                 modified = true;

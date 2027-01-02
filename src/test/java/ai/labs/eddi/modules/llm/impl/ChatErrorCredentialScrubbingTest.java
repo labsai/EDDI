@@ -9,6 +9,7 @@ import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
+import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
@@ -19,6 +20,7 @@ import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import jakarta.inject.Provider;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -40,6 +42,7 @@ import java.util.function.UnaryOperator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -125,6 +128,36 @@ class ChatErrorCredentialScrubbingTest {
         // Only what replaced the reference: the JSON around it is not a secret.
         assertEquals("{\"api-key\":", registry.resolvedCredentials.scrub("{\"api-key\":"));
         verify(secretResolver, never()).resolveValue(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a user's own key stays with the model and the conversation using it, never in the process-wide set")
+    void usersOwnKeyIsNotRecordedProcessWide() throws Exception {
+        String key = "Exception" + "u".repeat(3) + "7";
+        String reference = "${vault:" + AutoVaultedSecrets.newSlotName("agent1", "alice", "headers") + "}";
+        var registry = registry(mock(SecretResolver.class), Map.of(reference, "{\"x-key\":\"" + key + "\"}"));
+        var credentials = registry.resolvedCredentials;
+        Map<String, String> params = Map.of("apiKey", "literal", "customHeaders", reference);
+        String line = "rejected " + key;
+
+        var model = registry.getOrCreate("openai", params, SecretAccess.outsideAgentGrants("test"));
+
+        assertEquals(line, credentials.scrub(line), "not in anybody else's error digest");
+        assertEquals(line, credentials.scrubberForOutput(null, "conv-b").apply(line), "nor in anybody else's log");
+        assertTrue(credentials.heldBy(model).contains(key));
+        var failure = new IllegalStateException(line);
+        credentials.pin(failure, credentials.heldBy(model));
+        assertEquals("rejected <REDACTED>", credentials.scrubFailure(failure, line), "the model's own failures are still scrubbed");
+
+        // The model is cached now: a later turn resolves nothing.
+        MDC.put("conversationId", "conv-a");
+        try {
+            assertSame(model, registry.getOrCreate("openai", params, SecretAccess.outsideAgentGrants("test")));
+        } finally {
+            MDC.clear();
+        }
+        assertEquals("rejected <REDACTED>", credentials.scrubberForOutput(null, "conv-a").apply(line));
+        assertEquals(line, credentials.scrubberForOutput(null, "conv-b").apply(line));
     }
 
     @Test

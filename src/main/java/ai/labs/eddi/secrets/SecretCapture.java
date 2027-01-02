@@ -43,6 +43,11 @@ import java.util.Set;
  * {@code heldOnly}: the caller records it against the client that holds it only
  * ({@link ResolvedCredentials#recordHeld}), so it withholds that client's
  * failures and nobody else's.
+ * <p>
+ * A user's own secret (a slot auto-vaulted from a {@code scope: "secret"}
+ * property, reaching the parameter through a template) goes into
+ * {@code heldOnly} as well, whatever its length: recorded process-wide, a text
+ * of that user's choice would vanish from everybody's log and errors.
  */
 public final class SecretCapture {
 
@@ -68,10 +73,10 @@ public final class SecretCapture {
      *            receives the plaintexts to record process-wide and against the
      *            client
      * @param heldOnly
-     *            receives the short members of a vaulted header or query map, to
-     *            record against the client that holds them only — never
-     *            process-wide, where a value such as {@code "prod"} would withhold
-     *            every agent's errors
+     *            receives the short members of a vaulted header or query map, and
+     *            users' own secrets, to record against the client that holds them
+     *            only — never process-wide, where a value such as {@code "prod"}
+     *            would withhold every agent's errors
      * @param uncapturedKeys
      *            parameters whose references are resolved but not captured: an
      *            identity such as a database {@code user}, which is no secret on
@@ -108,12 +113,14 @@ public final class SecretCapture {
             if (plaintext != null && !plaintext.equals(reference)) {
                 plaintextOf.put(reference, plaintext);
                 if (capturedReferences.contains(reference)) {
-                    capturedValues.add(plaintext);
+                    boolean usersOwn = AutoVaultedSecrets.isReservedName(SecretReference.parse(reference).keyName());
+                    List<String> target = usersOwn ? heldOnlyValues : capturedValues;
+                    target.add(plaintext);
                     if (wholeValueReferences.contains(reference)) {
                         for (String member : objectValues(plaintext)) {
                             int length = member.strip().length();
                             if (length >= ResolvedCredentials.MIN_LENGTH) {
-                                capturedValues.add(member);
+                                target.add(member);
                             } else if (length >= ResolvedCredentials.MIN_SHORT_LENGTH) {
                                 heldOnlyValues.add(member);
                             }

@@ -47,6 +47,8 @@ class LogCredentialScrubTest {
      * so no key-shaped literal is in the source.
      */
     private static final String VAULT_VALUE = "opaque" + "7Qz".repeat(5) + "/&+\"x9";
+    private static final List<String> LOG_IDS = List.of("environment", "agentId", "agentVersion", "conversationId", "userId");
+
     /** What the model factories record: a credential, whatever it reads like. */
     private static final String CONFIGURED_VALUE = "gateway" + "q".repeat(12);
 
@@ -118,16 +120,19 @@ class LogCredentialScrubTest {
         var record = new ExtLogRecord(Level.WARNING, "calling %s", FormatStyle.PRINTF, getClass().getName());
         record.setLoggerName("test.logger");
         record.setParameters(new Object[]{VAULT_VALUE});
-        record.putMdc("userId", CONFIGURED_VALUE);
-        record.putMdc("conversationId", "conv-1");
-        credentials.rememberConfigured("jane.doe7@example.com", null);
-        record.putMdc("agentId", "jane.doe7@example.com");
+        for (String id : LOG_IDS) {
+            record.putMdc(id, CONFIGURED_VALUE);
+        }
+        record.putMdc("upstream", CONFIGURED_VALUE);
 
         assertCarriesNone(bothSinks(record), VAULT_VALUE);
 
-        assertEquals("<REDACTED>", record.getMdc("userId"));
-        assertEquals("jane.doe7@example.com", record.getMdc("agentId"), "a vaulted login may be an id that erasure looks for");
-        assertEquals("conv-1", store.getEntries(null, null, null, 1).getFirst().conversationId(), "the ids the log is filtered by stay");
+        assertEquals("<REDACTED>", record.getMdc("upstream"));
+        for (String id : LOG_IDS) {
+            assertEquals(CONFIGURED_VALUE, record.getMdc(id), "records are filtered and erased by " + id);
+        }
+        LogEntry entry = store.getEntries(null, CONFIGURED_VALUE, null, 1).getFirst();
+        assertEquals(CONFIGURED_VALUE, entry.userId());
     }
 
     @Test

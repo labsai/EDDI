@@ -803,14 +803,21 @@ public class VaultSecretProvider implements ISecretProvider {
                 throw new SecretNotFoundException("Secret not found: " + describe(reference));
             }
             LOGGER.infof("Secret deleted: %s", describe(reference));
-            ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOf(reference));
-            if (clusterEvents != null) {
-                clusterEvents.publish(ClusterEvent.SECRET_CHANGED,
-                        Map.of("tenantId", reference.tenantId(), "keyName", reference.keyName(), SecretResolver.DELETED, true));
-            }
+            forgetDeleted(reference);
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while deleting " + describe(reference), e);
+        }
+    }
+
+    /**
+     * Ends the log scrub of a deleted secret's value, here and on the other nodes.
+     */
+    private void forgetDeleted(SecretReference reference) {
+        ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOf(reference));
+        if (clusterEvents != null) {
+            clusterEvents.publish(ClusterEvent.SECRET_CHANGED,
+                    Map.of("tenantId", reference.tenantId(), "keyName", reference.keyName(), SecretResolver.DELETED, true));
         }
     }
 
@@ -1907,6 +1914,7 @@ public class VaultSecretProvider implements ISecretProvider {
             for (var secret : secrets) {
                 if (persistence.deleteSecret(tenantId, secret.getKeyName())) {
                     deletedCount++;
+                    forgetDeleted(new SecretReference(tenantId, secret.getKeyName()));
                 }
             }
 

@@ -13,7 +13,9 @@ clear, and a user with `eddi-viewer` could read it there through MCP `read_agent
   and the captured log: message, parameters, and the exception with its causes and suppressed exceptions.
 - **What is known:** the credentials recorded for model and store clients, plus the vault secrets configurations
   reference and the tokens `ConnectionResolver` obtains, each also in its base64, percent, JSON and HTML forms. What a
-  user or caller supplies (`scope: "secret"`, `CALLER_SUPPLIED`) is removed from the records of that conversation only.
+  user or caller supplies (`scope: "secret"`, `CALLER_SUPPLIED`) is removed from the records of that conversation only,
+  also when a model was built with it. The ids records are filtered and erased by are never changed.
+- **A resumed turn logs under its conversation's ids**, as every other turn does.
 - **Other places that kept raw provider text** are scrubbed as `taskErrors` is: schedule fire logs, the cascade step
   trace and its aggregated error, `gen_ai` spans, Dream, lesson, cadence and convergence-judge results, sub-agent start
   errors and MCP servers' error texts. Dead letters, read by administrators only, are scrubbed as the log is.

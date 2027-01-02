@@ -295,7 +295,7 @@ public class ResolvedCredentials {
         String user = userId == null ? null : ownerOfUser(KvKeys.sha256(userId.toString()));
         turnValues.asMap().compute(conversation.toString(), (id, current) -> {
             List<Held> held = new ArrayList<>(current == null ? List.of() : current.held());
-            Held known = held.stream().filter(one -> one.value().equals(value) && Objects.equals(one.owner(), owner)
+            Held known = held.stream().filter(one -> one.value().equals(value) && (owner == null || owner.equals(one.owner()))
                     && Objects.equals(one.user(), user)).findFirst().orElse(null);
             held.remove(known);
             held.addFirst(known != null ? known : new Held(value, owner, user, CredentialValueIndex.of(List.of(value))));
@@ -307,6 +307,19 @@ public class ResolvedCredentials {
     public static void rememberForTurn(ResolvedCredentials credentials, String value, String owner) {
         if (credentials != null) {
             credentials.rememberForTurn(value, owner);
+        }
+    }
+
+    /**
+     * {@link #rememberForTurn} for what {@code holder} holds and is not known
+     * process-wide: users' own secrets. Called on every use of a cached client,
+     * which was built with them in some earlier turn and resolves nothing now.
+     */
+    public void rememberHeldForTurn(Object holder) {
+        for (String value : heldBy(holder)) {
+            if (!plaintexts.contains(value)) {
+                rememberForTurn(value, null);
+            }
         }
     }
 
@@ -494,16 +507,6 @@ public class ResolvedCredentials {
     public static UnaryOperator<String> outputScrubber(Throwable failure, String conversationId) {
         ResolvedCredentials current = active;
         return current == null ? UnaryOperator.identity() : current.scrubberForOutput(failure, conversationId);
-    }
-
-    /**
-     * The scrubber for a record's MDC: model and store credentials only. The other
-     * resolved values may include a login that is also somebody's user id, and a
-     * log entry must keep the user id it is found, and erased, by.
-     */
-    public static UnaryOperator<String> identifierScrubber() {
-        ResolvedCredentials current = active;
-        return current == null ? UnaryOperator.identity() : text -> CredentialValueIndex.scrub(text, current.plaintexts);
     }
 
     /**

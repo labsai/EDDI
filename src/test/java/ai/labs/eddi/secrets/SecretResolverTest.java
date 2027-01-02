@@ -286,6 +286,24 @@ class SecretResolverTest {
             bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("all", true));
             assertEquals(3, listened.size());
         }
+
+        @Test
+        @DisplayName("a secret deleted on another node is no longer scrubbed from the log here; a rotated one still is")
+        void remoteDeletionEndsTheLogScrub() {
+            var bus = new RecordingEventBus();
+            var clustered = new SecretResolver(mock(ISecretProvider.class), new SimpleMeterRegistry(), 5, 100);
+            var credentials = new ResolvedCredentials();
+            clustered.clusterEvents = bus;
+            clustered.resolvedCredentials = credentials;
+            clustered.init();
+            credentials.rememberConfigured("old-value-1", ResolvedCredentials.ownerOf(new SecretReference("t1", "openai")));
+
+            bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("tenantId", "t1", "keyName", "openai"));
+            assertEquals("<REDACTED>", credentials.scrubberForOutput(null, null).apply("old-value-1"));
+
+            bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("tenantId", "t1", "keyName", "openai", "deleted", true));
+            assertEquals("old-value-1", credentials.scrubberForOutput(null, null).apply("old-value-1"));
+        }
     }
 
     @Nested

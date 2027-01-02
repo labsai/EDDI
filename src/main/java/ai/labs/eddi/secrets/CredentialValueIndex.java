@@ -167,6 +167,11 @@ final class CredentialValueIndex {
         }
     }
 
+    /** Whether {@code value} itself is kept. */
+    boolean contains(String value) {
+        return byValue.getIfPresent(value) != null;
+    }
+
     /** Removes the values kept on {@code owner}'s account and nobody else's. */
     void forget(String owner) {
         byValue.asMap().forEach((value, entry) -> {
