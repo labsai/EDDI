@@ -280,6 +280,14 @@ class EmbeddingFactoriesTargetPolicyTest {
                     SecretAccess.outsideAgentGrants("test")));
             assertTrue(e.getMessage().startsWith("mongodb-atlas storeParameters.host refused"), e.getMessage());
             assertThrows(IllegalArgumentException.class, () -> OFF.resolveValidatedHost("8.8.8.8#x.attacker.test"));
+            for (String proxyHost : new String[]{"[2001:4860:4860::8888]x.attacker.test", "%20" + PUBLIC_HOST}) {
+                for (var policy : new OutboundTargetPolicy[]{ON, OFF}) {
+                    assertThrows(IllegalArgumentException.class, () -> new EmbeddingStoreFactory(gvr, sr, policy).getOrCreate("kb-mongo-cut2",
+                            store("mongodb-atlas", Map.of("connectionString",
+                                    "mongodb://" + PUBLIC_HOST + ":27017/eddi?proxyHost=" + proxyHost + "&proxyPort=1080")),
+                            SecretAccess.outsideAgentGrants("test")), proxyHost);
+                }
+            }
         }
 
         @Test

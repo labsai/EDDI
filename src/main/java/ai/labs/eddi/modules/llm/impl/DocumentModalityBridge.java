@@ -1438,7 +1438,7 @@ public class DocumentModalityBridge {
             targetPolicy.validateUrl(destination.strip());
             if ("azure-openai".equals(model.type())) {
                 // The Azure SDK parses the text by its own rules.
-                UrlValidationUtils.requirePlainEndpoint(destination);
+                destination = UrlValidationUtils.requirePlainEndpoint(destination).toString();
             }
         }
         AudioTranscriptionModel transcription = switch (model.type()) {
@@ -1450,7 +1450,7 @@ public class DocumentModalityBridge {
                     .modelName(p.getOrDefault("modelName", DocumentSettings.DEFAULT_BRIDGE_AUDIO_MODEL)).timeout(CALL_TIMEOUT).maxRetries(0).build();
             // The Azure SDK brings its own HTTP client, as for the Azure chat model.
             case "azure-openai" -> {
-                var builder = AzureOpenAiAudioTranscriptionModel.builder().endpoint(p.get("endpoint")).deploymentName(p.get("deploymentName"))
+                var builder = AzureOpenAiAudioTranscriptionModel.builder().endpoint(destination).deploymentName(p.get("deploymentName"))
                         .serviceVersion(p.get("serviceVersion")).timeout(CALL_TIMEOUT).maxRetries(0);
                 if (p.get("apiKey") != null) {
                     builder.apiKey(p.get("apiKey"));

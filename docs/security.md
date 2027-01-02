@@ -1089,7 +1089,7 @@ IPv6 addresses that carry an IPv4 address are unwrapped and the IPv4 address is 
 Cloud provider metadata services are explicitly blocked by IP and hostname:
 
 - `169.254.169.254` (AWS, GCP, Azure metadata)
-- `fd00:ec2::/32` (AWS: IPv6 metadata on `::254`, EKS Pod Identity credentials on `::23`, DNS and time). AWS keeps its instance services in this prefix, so it is refused whole; nothing you run can be there
+- `fd00:ec2::/32` (AWS: IPv6 metadata on `::254`, EKS Pod Identity credentials on `::23`, DNS and time). AWS keeps its instance services in this prefix, so it is refused whole; nothing you run should be there
 - `fd20:ce::254` (GCP metadata on IPv6-only instances)
 - `fd00:c1::a9fe:a9fe` (Oracle Cloud IPv6 metadata), `fd00:42::42` (Scaleway)
 - `100.100.100.200` (Alibaba Cloud)

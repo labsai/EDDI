@@ -1,4 +1,4 @@
-## 🔒 fix(security): the Elasticsearch store no longer follows redirects, and two more metadata addresses are refused (2027-01-02)
+## 🔒 fix(security): the Elasticsearch store no longer follows redirects, and more cloud metadata addresses are refused (2027-01-02)
 
 **Repo:** EDDI (`fix/elasticsearch-redirects-and-metadata-list`)
 
@@ -31,16 +31,21 @@
 - The other vector stores and embedding models were checked and need no change; the table in
   [Security → DNS rebinding](../security.md#dns-rebinding) says what each client does.
   `VectorStoreRedirectTest` fails when a store or embedding model is added without being classified.
-- No upgrade step: the old client did not follow `301`, `302`, `307` or `308` for a search or a bulk
+- Endpoints with a user name, query or fragment need a change, see
+  [Upgrading from 6.5](../upgrading-from-6.5.md#model-and-vector-store-endpoints-hold-only-scheme-host-port-and-path).
+  The redirect fix itself needs none: the old client did not follow `301`, `302`, `307` or `308` for a search or a bulk
   write, so an Elasticsearch behind a redirecting proxy did not work before either.
 - AWS's prefix is refused whole because AWS reserves it. For the other clouds only the exact address
   is: the check also runs with SSRF protection off, where unique-local addresses stay reachable.
 
 ### Left open
 
-- The Elasticsearch, Qdrant and pgvector clients still look their host up again when they connect,
-  after the check (DNS rebinding), as documented.
+- The clients of Elasticsearch, Qdrant, pgvector, Azure, Vertex AI and Hugging Face, and the MongoDB
+  driver for its `proxyHost`, still look the host up again when they connect, after the check (DNS
+  rebinding).
 - The time an answer takes can still differ between an unknown and an internal name.
+- Not examined: whether the Oracle and Vertex AI chat clients and the telemetry exporters follow
+  redirects, and Bedrock `region` and Vertex AI `location` values, which become part of a host name.
 
 **Files:** [`NoRedirectElasticsearchClient.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/NoRedirectElasticsearchClient.java),
 [`EmbeddingStoreFactory.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/EmbeddingStoreFactory.java),

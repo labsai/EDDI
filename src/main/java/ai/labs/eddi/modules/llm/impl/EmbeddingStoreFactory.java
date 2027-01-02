@@ -2112,14 +2112,17 @@ public class EmbeddingStoreFactory {
      */
     static String requirePlainHost(String host, String storeType) {
         String candidate = host == null ? "" : host.trim();
-        boolean bracketed = candidate.startsWith("[") || candidate.endsWith("]");
-        boolean ipv6 = IPV6_LITERAL.matcher(candidate).matches()
-                && (!bracketed || (candidate.startsWith("[") && candidate.endsWith("]")));
-        if (candidate.isEmpty() || !(PLAIN_HOSTNAME.matcher(candidate).matches() || ipv6)) {
+        if (!isPlainHost(candidate)) {
             throw new IllegalArgumentException(storeType + " storeParameters.host must be a single hostname or IP address "
                     + "(no scheme, path, query, port or comma-separated list; set the port in storeParameters.port)");
         }
         return candidate;
+    }
+
+    private static boolean isPlainHost(String host) {
+        boolean bracketed = host.startsWith("[") || host.endsWith("]");
+        boolean ipv6 = IPV6_LITERAL.matcher(host).matches() && (!bracketed || (host.startsWith("[") && host.endsWith("]")));
+        return PLAIN_HOSTNAME.matcher(host).matches() || ipv6;
     }
 
     /**
@@ -2176,6 +2179,11 @@ public class EmbeddingStoreFactory {
         if (proxyHost != null && !proxyHost.isBlank()) {
             Integer proxyPort = parsed.getProxyPort();
             guardStoreHost(hostAndPort(proxyHost, proxyPort), "mongodb-atlas");
+            // The check above trims the value and reads a bracketed address up to its
+            // bracket; the driver looks up the whole text.
+            if (!isPlainHost(proxyHost)) {
+                throw new IllegalArgumentException("mongodb-atlas connectionString refused: proxyHost must be a single hostname or IP address");
+            }
         }
     }
 

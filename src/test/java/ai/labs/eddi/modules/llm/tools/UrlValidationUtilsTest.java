@@ -56,6 +56,21 @@ class UrlValidationUtilsTest {
             }
         }
 
+        /**
+         * With a DNS search domain the two spellings are different names; the client
+         * dials the one that was written.
+         */
+        @Test
+        @DisplayName("a name with a trailing dot is resolved as written, not without the dot")
+        void trailingDotNameIsResolvedAsWritten() {
+            UrlValidationUtils.HostResolver searchDomain = host -> new InetAddress[]{host.endsWith(".")
+                    ? InetAddress.getByAddress(new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})
+                    : InetAddress.getByAddress(new byte[]{10, 9, 9, 9})};
+            assertThrows(IllegalArgumentException.class,
+                    () -> UrlValidationUtils.rejectCloudMetadataTarget("http://evil.attacker.test./", searchDomain));
+            assertDoesNotThrow(() -> UrlValidationUtils.rejectCloudMetadataTarget("http://evil.attacker.test/", searchDomain));
+        }
+
         @ParameterizedTest
         @ValueSource(strings = {"http://10.0.0.5/api", "http://127.0.0.1:7070/agents", "http://localhost:8080/", "https://api.example.com/v1"})
         @DisplayName("private, loopback and public targets stay reachable — they are what opting out of protection is for")

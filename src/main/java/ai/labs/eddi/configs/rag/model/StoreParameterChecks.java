@@ -260,8 +260,8 @@ public final class StoreParameterChecks {
             if (uri.getHost() != null && scheme != null && (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
                 boolean extras = uri.getRawAuthority().indexOf('@') >= 0 || uri.getRawQuery() != null || uri.getRawFragment() != null;
                 return plain && extras
-                        ? owner + "." + key + " must hold only a scheme, host, port and path: no user name or password, "
-                                + "query or fragment"
+                        ? owner + "." + key + " must hold only a scheme, host, port and path: no user name or password "
+                                + "(a login in the URL is never sent), query or fragment"
                         : null;
             }
         } catch (IllegalArgumentException e) {

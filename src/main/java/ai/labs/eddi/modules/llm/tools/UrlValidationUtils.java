@@ -313,20 +313,23 @@ public final class UrlValidationUtils {
     }
 
     private static void rejectMetadataHost(String host, HostResolver resolver) {
-        String bareHost = host.toLowerCase(Locale.ROOT);
+        String bareHost = host;
         if (bareHost.startsWith("[") && bareHost.endsWith("]")) {
             bareHost = bareHost.substring(1, bareHost.length() - 1);
-        }
-        if (bareHost.endsWith(".")) {
-            // The same name, written as fully qualified.
-            bareHost = bareHost.substring(0, bareHost.length() - 1);
         }
         int zone = bareHost.indexOf('%');
         if (zone > 0 && bareHost.indexOf(':') >= 0) {
             // A zone says nothing about the address, and an unknown one stops the parse.
             bareHost = bareHost.substring(0, zone);
         }
-        if (METADATA_HOSTS.contains(bareHost)) {
+        // For the name list only. The lookup below takes the name as written, as the
+        // client does: without its trailing dot a name can match a DNS search domain
+        // and resolve to another address.
+        String listed = bareHost.toLowerCase(Locale.ROOT);
+        if (listed.endsWith(".")) {
+            listed = listed.substring(0, listed.length() - 1);
+        }
+        if (METADATA_HOSTS.contains(listed)) {
             throw metadataRefusal(host);
         }
         try {
