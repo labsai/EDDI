@@ -1974,11 +1974,23 @@ public class UpgradeExecutor {
             // first is created: a refusal of the third (a restricted LLM config, say) once
             // the first two were written left those two behind, unreferenced, on every
             // retry. The checks run again in createExtension on what is actually stored.
-            for (ExtensionSourceData extension : sourceWf.extensions().values()) {
+            // In the order they are created, so that a parser's reference to a dictionary
+            // created before it is a stand-in here, as in the workflow above.
+            Map<String, URI> standIns = new HashMap<>();
+            for (ExtensionSourceData extension : parsersLast(sourceWf.extensions()).stream().map(Map.Entry::getValue).toList()) {
                 ExtensionStoreOps<Object> ops = resolveExtensionOps(extension.type());
-                Object content = jsonSerialization.deserialize(extension.contentJson(), ops.configClass());
+                String json = PARSER_EXT.equals(extension.type())
+                        ? NestedReferences.repointBySourceId(extension.contentJson(), standIns)
+                        : extension.contentJson();
+                Object content = jsonSerialization.deserialize(json, ops.configClass());
                 requireMayCreate(content, extension.type());
                 RedactionMarkerGuard.requireNoneIfRedactedType(content);
+                if (content instanceof ParserConfiguration parser) {
+                    WorkflowReferenceAccess.requireAccessToParserReferences(resourceAccessGuard, parser, repointed);
+                }
+                URI created = URI.create(ops.resourceUri() + "created-by-this-run-" + standIn++ + ops.versionQueryParam() + 1);
+                repointed.add(WorkflowReferenceAccess.keyOf(created));
+                standIns.put(extension.sourceId(), created);
             }
         } catch (Exception e) {
             outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);

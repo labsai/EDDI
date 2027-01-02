@@ -101,6 +101,16 @@ final class WorkflowReferenceAccess {
      *             naming the first reference the caller may not read
      */
     static void requireAccessToParserReferences(ResourceAccessGuard guard, ParserConfiguration parser) {
+        requireAccessToParserReferences(guard, parser, Set.of());
+    }
+
+    /**
+     * The same for a parser that is not created yet.
+     *
+     * @param exempt
+     *            the {@link #keyOf keys} of stand-ins for what this run will create
+     */
+    static void requireAccessToParserReferences(ResourceAccessGuard guard, ParserConfiguration parser, Set<String> exempt) {
         if (guard == null || guard.seesEverything() || parser == null) {
             return;
         }
@@ -109,6 +119,9 @@ final class WorkflowReferenceAccess {
         RestWorkflowStore.addConfigReference(parser.getConfig(), references);
         RestWorkflowStore.addExtensionReferences(parser.getExtensions(), references);
         for (URI uri : references.values()) {
+            if (exempt.contains(keyOf(uri))) {
+                continue;
+            }
             guard.requireAccess(RestUtilities.extractResourceId(uri).getId(), AccessLevel.VIEW,
                     "configuration referenced by this parser (" + uri.getHost() + ")");
         }

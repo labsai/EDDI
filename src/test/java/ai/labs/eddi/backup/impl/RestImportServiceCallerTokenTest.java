@@ -305,6 +305,9 @@ class RestImportServiceCallerTokenTest {
         var access = mock(ConfigurationReferenceAccess.class);
         importService.useReferenceAccess(access);
         var rest = new RestLlmStore(llmStore, documentDescriptorStore, mock(IJsonSchemaCreator.class), mock(ResourceAccessGuard.class));
+        var storesAccess = RestLlmStore.class.getDeclaredField("referenceAccess");
+        storesAccess.setAccessible(true);
+        storesAccess.set(rest, access);
         when(workflowStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("workflow store unavailable"));
 
         try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
@@ -323,6 +326,7 @@ class RestImportServiceCallerTokenTest {
         assertEquals(3, versions.size(), "the merge wrote version 2, the rollback version 3");
         assertSame(incoming, versions.get(1));
         assertSame(stored, versions.get(2));
-        verify(access, never()).requireMayReference(any(), any(), anyBoolean());
+        verify(access).requireMayReference(same(incoming), any(), anyBoolean());
+        verify(access, never()).requireMayReference(same(stored), any(), anyBoolean());
     }
 }
