@@ -1,0 +1,6 @@
+# Lines of the default operator instructions that revision note 2027-01-02-llm-price-bounds added. Generated; see history.txt.
+0645a363
+3fb88285
+a3edc34a
+e272ff0a
+e6a00f79
