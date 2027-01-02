@@ -34,8 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
@@ -84,24 +82,16 @@ public class IngestedFileService {
      */
     static final Duration UPLOAD_REQUEST_PROBE_BUDGET = Duration.ofSeconds(60);
 
-    /**
-     * Uploaded files handled at once on this node. One is read into memory, checked
-     * and stored at a time per slot, so this many files, at their size limit, are
-     * the most that uploads hold; what parsing them takes is bounded by the
-     * {@link ExtractionPool} they share with the runs.
-     */
-    static final int UPLOAD_SLOTS = 4;
-
-    /** Files that may wait for a slot; more are refused at once. */
-    static final int UPLOAD_WAITERS = 32;
-
     /** How long a file waits for a slot, and then for an extraction thread. */
     static final Duration UPLOAD_WAIT = Duration.ofSeconds(20);
 
     /** As {@link #UPLOAD_WAIT}; shortened in tests. */
     Duration uploadWait = UPLOAD_WAIT;
 
-    private final Semaphore uploadSlots = new Semaphore(UPLOAD_SLOTS, true);
+    /**
+     * What parsing an admitted file takes is bounded by the {@link ExtractionPool}.
+     */
+    private final UploadGate gate = new UploadGate();
 
     /** The time the probe budget is measured with; replaceable only in tests. */
     Clock clock = Clock.systemUTC();
@@ -124,28 +114,12 @@ public class IngestedFileService {
         this.meterRegistry = meterRegistry;
     }
 
-    private static final String PROBE_BUDGET_SPENT = "This upload took too long to check; this file was not read. "
+    static final String PROBE_BUDGET_SPENT = "This upload took too long to check; this file was not read. "
             + "Send it again in another request.";
 
     /** Why a file was refused that nothing is wrong with. */
     public static final String UPLOADS_BUSY = "The server is busy checking other uploads; this file was not stored. "
             + "Send it again in a moment.";
-
-    /** Takes a slot for one file, or says there is none. */
-    private boolean admitUpload() {
-        if (uploadSlots.tryAcquire()) {
-            return true;
-        }
-        if (uploadSlots.getQueueLength() >= UPLOAD_WAITERS) {
-            return false;
-        }
-        try {
-            return uploadSlots.tryAcquire(uploadWait.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-    }
 
     private boolean budgetSpent(Instant probeDeadline) {
         return !clock.instant().isBefore(probeDeadline);
@@ -195,18 +169,21 @@ public class IngestedFileService {
      */
     public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
                                 Set<MediaModality> media, long maxMediaBytes) {
-        return upload(ragConfigId, source, incoming, media, maxMediaBytes, () -> true);
+        return upload(ragConfigId, source, incoming, media, maxMediaBytes, null, () -> true);
     }
 
     /**
-     * As above, for a caller that can go away.
+     * As above, for a caller that is somebody and can go away.
      *
+     * @param user
+     *            who uploads, for the room one user may take; null when nobody is
+     *            signed in
      * @param wanted
      *            asked on the calling thread while a file is read; once false — the
      *            client hung up — the reading stops and the files left are not read
      */
     public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
-                                Set<MediaModality> media, long maxMediaBytes, BooleanSupplier wanted) {
+                                Set<MediaModality> media, long maxMediaBytes, String user, BooleanSupplier wanted) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         List<IIngestedFileStore.StoredFile> accepted = new ArrayList<>();
         List<RejectedFile> rejected = new ArrayList<>();
@@ -217,7 +194,7 @@ public class IngestedFileService {
             // request's
             // budget no file is read, so none waits for a slot either.
             boolean spent = budgetSpent(probeDeadline);
-            if (!spent && (!wanted.getAsBoolean() || !admitUpload())) {
+            if (!spent && (!wanted.getAsBoolean() || !gate.enter(user, uploadWait))) {
                 rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
                 continue;
             }
@@ -225,7 +202,7 @@ public class IngestedFileService {
                 acceptFile(sourceKey, source, file, media, maxMediaBytes, probeDeadline, spent, wanted, accepted, rejected);
             } finally {
                 if (!spent) {
-                    uploadSlots.release();
+                    gate.leave(user);
                 }
             }
         }
@@ -658,8 +635,10 @@ public class IngestedFileService {
          * Whether nothing was stored only because the server had no room to check it.
          */
         public boolean busy() {
-            return accepted.isEmpty() && !rejected.isEmpty()
-                    && rejected.stream().allMatch(file -> UPLOADS_BUSY.equals(file.reason()));
+            // Files that waited spend the request's time, and the rest are then not read:
+            // that is the server's doing as well.
+            return accepted.isEmpty() && rejected.stream().anyMatch(file -> UPLOADS_BUSY.equals(file.reason()))
+                    && rejected.stream().allMatch(file -> UPLOADS_BUSY.equals(file.reason()) || PROBE_BUDGET_SPENT.equals(file.reason()));
         }
     }
 

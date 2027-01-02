@@ -188,6 +188,7 @@ public interface IRestRagIngestion {
     @APIResponse(responseCode = "200", description = "What was stored and what was refused, per file.")
     @APIResponse(responseCode = "400", description = "Nothing in the request could be stored.")
     @APIResponse(responseCode = "409", description = "This source does not take uploaded files.")
+    @APIResponse(responseCode = "429", description = "The server had no room to check the files now; send them again after Retry-After seconds.")
     @Operation(summary = "Upload files to an ingestion source",
                description = "Stores one or more files on a source of type 'upload'. A file replaces any file of "
                        + "the same name. Files are not embedded here — run the source afterwards. Each file is "

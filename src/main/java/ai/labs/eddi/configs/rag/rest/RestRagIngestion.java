@@ -1399,7 +1399,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         // image too.
         var media = sourceIngestionService.admissibleMedia(ragConfigId, resolved.knowledgeBase(), resolved.source());
         var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming, media.modalities(),
-                media.maxMediaBytes(), clientIsThere());
+                media.maxMediaBytes(), resourceAccessGuard.currentPrincipal(), clientIsThere());
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));
