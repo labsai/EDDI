@@ -92,3 +92,7 @@ agrees with it (`DocumentExtractors.claimedMimeType` names the endings), readabl
 `text/plain`, and everything else is left to the store's detection. Found against running instances on MongoDB and
 PostgreSQL; the unit tests had expected the missing type. Agents read text and PDF attachments only, in every channel,
 so an Office file now carries its right type but still has no readable text; `teams-integration.md` says so.
+
+A review of that fix found that text attachments were always decoded as UTF-8: a German Excel export (Windows-1252) lost
+its umlauts and a UTF-16 file arrived as garbage. `AttachmentTextExtractor` now uses the decoder document ingestion
+already had (`PlainTextExtractor.decode`), so this is fixed for attachments of every channel and for uploads.

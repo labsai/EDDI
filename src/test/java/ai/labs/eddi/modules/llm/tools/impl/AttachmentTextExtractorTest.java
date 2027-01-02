@@ -30,6 +30,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -114,6 +115,18 @@ class AttachmentTextExtractorTest {
         void shouldDecodePlainText() throws Exception {
             byte[] bytes = "Hello, EDDI!".getBytes(StandardCharsets.UTF_8);
             assertEquals("Hello, EDDI!", extractor.extractText(bytes, "text/plain"));
+        }
+
+        @Test
+        void shouldReadTextThatIsNotUtf8() throws Exception {
+            String text = "Größe;Übersicht";
+            assertEquals(text, extractor.extractText(text.getBytes(Charset.forName("windows-1252")), "text/csv"), "a German Excel export");
+            byte[] mark = {(byte) 0xFF, (byte) 0xFE};
+            byte[] body = text.getBytes(StandardCharsets.UTF_16LE);
+            byte[] utf16 = Arrays.copyOf(mark, mark.length + body.length);
+            System.arraycopy(body, 0, utf16, mark.length, body.length);
+            assertEquals(text, extractor.extractText(utf16, "text/plain"), "Excel's Unicode text");
+            assertEquals(text, extractor.extractText(text.getBytes(StandardCharsets.UTF_8), "text/plain"));
         }
 
         @Test

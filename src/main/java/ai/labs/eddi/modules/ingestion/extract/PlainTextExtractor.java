@@ -57,7 +57,7 @@ public class PlainTextExtractor implements DocumentTextExtractor {
      * Only then does this fall back to Windows-1252, which accepts any byte and so
      * can never fail, correct or not.
      */
-    static String decode(byte[] content) {
+    public static String decode(byte[] content) {
         if (startsWith(content, 0xEF, 0xBB, 0xBF)) {
             return new String(content, 3, content.length - 3, StandardCharsets.UTF_8);
         }
