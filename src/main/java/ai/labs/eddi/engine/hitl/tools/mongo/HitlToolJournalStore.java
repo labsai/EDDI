@@ -57,8 +57,6 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
     private static final Logger LOGGER = Logger.getLogger(HitlToolJournalStore.class);
 
     private static final String COLLECTION_JOURNAL = "hitltoolexecutionjournal";
-
-    private static final int RESULT_CAPPED_MAX_BYTES = 32 * 1024;
     private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
     private static final int INDEX_OPTIONS_CONFLICT_ERROR_CODE = 85;
 

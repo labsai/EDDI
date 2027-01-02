@@ -68,6 +68,7 @@ A `block` is a returned value, never an exception, so a block message can never 
 | `judge` | output | What *your* criteria call wrong — a model grades the answer and names the issue codes you declared, each with your fix text for the reprompt. See [The `judge` type](#the-judge-type-grading-the-answer-with-issue-codes). | `provider`, `promptTemplate`, `issues` (required), … |
 | `json-object` | output | An answer that is not one JSON object (a Markdown code fence is tolerated). It checks the shape only — for a schema use [`responseSchema` with `onSchemaMismatch`](langchain.md#shape-validation-responseschema-and-nonblankfields). | — |
 | `expression` | output | A JSON answer for which your boolean expression is false — arithmetic and cross-field rules such as `sum(lines[*].amount) == total`. See [below](#the-expression-type-a-deterministic-check-over-a-json-answer). | `expr`, `issue`, `fix` (all required) |
+| `near-copy` | output | A passage that repeats retrieved context or a tool result word for word. No model call. See [below](#the-near-copy-type-text-that-repeats-its-sources). | `maxSharedWords` (12), `maxOverlapPercent`, `ignoreQuoted`, `maxQuotedWords`, `allow`, `sources`, `excludeTools` |
 | `disclosure` | output | An answer that does not carry a fixed label (e.g. "— AI-assisted reply"); used with `redact` only, which adds the label once (an answer already ending — or, with `prepend`, starting — with it is left alone). | `text` — the label (required, at most 500 characters); `position` — `append` (default) or `prepend`; `separator` (default a blank line) |
 
 Every type above, and `classifier`, can also screen tool-call **arguments** through `toolCallGuardrails` — see [Tool-call guardrails](tool-call-guardrails.md).
@@ -363,6 +364,58 @@ All three are checked at deploy time: a missing parameter, a bad issue code or a
 **Bounds.** An expression has at most 2000 characters, 32 levels of nesting, 500 parts and 32 segments per path. Evaluating it reads at most 10,000 values per path and takes at most 200,000 steps; past either, it cannot decide. Each distinct expression is compiled once and kept in a bounded cache (512 entries).
 
 **Feedback without injection.** The corrective message is EDDI's fixed frame around your `fix` text, and nothing else: no value from the answer, no computed sum, nothing the user wrote. A model cannot use the check to put words into its own next prompt. `repromptMessage` still overrides the whole message, as for every type.
+
+## The `near-copy` type: text that repeats its sources
+
+`near-copy` (output guardrails and [`toolCallGuardrails`](tool-call-guardrails.md)) flags text that repeats a source too closely: a researcher's page or a retrieved article copied into the answer instead of written in the agent's own words. It compares words, calls no model and costs nothing but time.
+
+```json
+{ "type": "near-copy", "action": "reprompt", "maxRetries": 2,
+  "parameters": { "maxSharedWords": "12", "maxOverlapPercent": "15" } }
+```
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `maxSharedWords` | A run of at least this many words that also stands in one source, in the same order, is a finding (3–1000). | `12` |
+| `maxOverlapPercent` | A finding when **more than** this share of the text's 5-word sequences occurs in one source (1–99). Catches many short copied pieces. Only for texts of at least 40 counted words. | off |
+| `ignoreQuoted` | Do not count a passage inside quotation marks: `"…"`, `“…”`, `„…“`, `‚…‘`, `«…»`, `»…«`, `‹…›`, `›…‹`. It also ends a run. A mark that is never closed exempts nothing; single quotes `'…'` and `‘…’` are not read, because they cannot be told from apostrophes. | `true` |
+| `maxQuotedWords` | Longest quoted passage that is exempt; a longer one is counted in full. | `40` |
+| `allow` | One phrase per line, for long official names and titles. Its words do not count towards a run, but do not end it either. | — |
+| `sources` | Which sources to compare with, comma-separated: `retrieved` (RAG and `httpCallRag` context), `tools` (results of the tools the turn called, web search and web scraper included), `contributed` (added by another EDDI component). | all |
+| `excludeTools` | Tool names whose results are not sources, separated by commas or lines — for example a tool that reads the agent's own draft back. | — |
+| `failMode` | As for every guardrail. `closed`, set explicitly, also refuses a turn that has no source text. | by action |
+
+An answer or a tool-call argument that is JSON (a Markdown code fence or prose around one object is tolerated) is also read value by value: each key and string value is compared as decoded text, so escaping does not hide a copied passage, the quotation marks of the JSON syntax do not count as quotation, and a run does not continue from one value into the next. A quotation inside a value is still a quotation. Where the whole text is JSON, only that reading counts; text around the JSON is compared as plain text too. An answer too long to be screened whole is compared as plain text only.
+
+Text is compared after Unicode normalisation (NFKC) and case folding (`ß` equals `ss`); punctuation, whitespace and invisible characters are ignored. Chinese, Japanese kana, Thai, Lao, Khmer, Burmese and Tibetan are written without spaces, so there **each character counts as a word**: raise `maxSharedWords` (and remember the 40-word minimum of the overlap check is then 40 characters).
+
+Actions: `block`, `reprompt`, `warn`, and `require_approval` on tool calls. `redact` has nothing to rewrite with and **fails the deploy**. A reprompt (and the tool-call refusal the model reads) is a fixed EDDI sentence asking it to rewrite the passages in its own words or to quote and attribute them; no source text is added to it. A `repromptMessage` parameter replaces that sentence. `onExhausted: "deliver-best"` delivers the attempt with the shortest copied run.
+
+The audit reason is `near_copy:run:<words>` or `near_copy:overlap:<percent>`. It carries no text, so an approver is not shown the matching passage: they see the arguments of the paused call and this reason.
+
+### What counts as a source
+
+The retrieved context of the turn and the results of the tools it called, as the model received them (truncated or summarised results are compared in that form). Failed and refused calls are left out. A result that holds JSON is compared twice, each reading on its own: as written, and value by value with escapes decoded. The user's own message, the conversation history and the system prompt are not sources. In a group, each member has its own conversation, so a writer only sees what **its own** turn retrieved or read, not what a researcher read.
+
+A turn with **no source text** cannot be checked. By default it passes, and a `warn` with reason `near_copy_no_sources` is recorded (per screened field for tool calls), so a writer without sources is not blocked and the gap is visible. With `failMode` set to `closed` explicitly, such a turn is refused instead. A text too short to be a finding records nothing and passes either way.
+
+| Path | Sources seen |
+| --- | --- |
+| Plain model call, cascade, streaming | Retrieved context, and tool results when the task runs a tool loop. |
+| Tool loop, output and tool-call arguments | Retrieved context and the tool results so far. |
+| Resume after a tool approval | The same: the results from before the pause and the retrieved context are kept with the conversation. |
+| Text beside a tool call that waits for approval; an approver's edited answer (when the task screens edits); a revision after a rejection | Retrieved context and the turn's tool results where the turn recorded them. |
+
+For a task with a `near-copy` guardrail the turn's retrieved context is kept in the conversation's step data, so that the tool-call check and a resumed turn can use it. Nothing is collected or stored for other tasks.
+
+### Limits
+
+- It finds **copying**. It does not find a paraphrase, a translation, or text copied from anything that was not a source of this turn.
+- It is an editorial aid, **not legal clearance**. A passage that is quoted correctly may still be more than you may reproduce, and a quoted passage is not checked for attribution. Several short quotations in a row are all exempt.
+- Each source is compared on its own: a run is never pieced together from two sources, or from two places of one, also where `allow` leaves words uncounted. A run is a stretch that stands word for word in one place of the text and in one place of the source.
+- In a JSON answer, a passage under a repeated key that a later one shadows, or in a second JSON object of the same reply, is read as plain text only: the quotation marks of the syntax can then exempt it.
+- Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. Of the retrieved context, the first 200,000 characters are kept in the turn's step data (`guardrail:sources:retrieved:<task id>`, also returned by `returnDetailed=true`), and only when the type is configured; reaching that length counts as cut. A tool result that a pause for approval shortened, with no complete copy in the model's transcript, counts as cut too, and so does a result replayed after a pause when no transcript holds it. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
+- What a human approver edits in a tool call is screened again after approval (a finding refuses the call). An edited **answer** is screened only when the task's review settings ask for it. Text a person writes after that is not checked.
 
 ## Where guardrails run
 

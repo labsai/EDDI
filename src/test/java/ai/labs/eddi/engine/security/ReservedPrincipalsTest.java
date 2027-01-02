@@ -153,6 +153,7 @@ class ReservedPrincipalsTest {
             Map.entry("b:", "webhook signature digest tag"),
             Map.entry("t:", "webhook signature digest tag"),
             Map.entry("event:", "webhook event dedup fallback key"),
+            Map.entry("evidence:", "handoff dedupe key of an evidence correction task (EvidenceService), not a principal"),
             Map.entry("label:", "email processedAction value label:<name> (EmailProcessedAction), not a principal"),
             Map.entry("move:", "email processedAction value move:<folder> (EmailProcessedAction), not a principal"),
             Map.entry("tool:", "tool quota counter name (ToolQuotaRules)"),

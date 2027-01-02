@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.WorkflowConfigurationException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -33,6 +34,9 @@ import ai.labs.eddi.modules.llm.guardrails.impl.ClassifierGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.ExpressionGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.JudgeGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.JsonObjectGuardrail;
+import ai.labs.eddi.modules.llm.guardrails.impl.NearCopyGuardrail;
+import ai.labs.eddi.modules.llm.guardrails.SourceText;
+import ai.labs.eddi.modules.llm.guardrails.TurnSourceContributor;
 import ai.labs.eddi.modules.llm.guardrails.impl.PiiRedactionGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.PromptInjectionGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -93,6 +97,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -184,7 +189,8 @@ class LlmTaskGuardrailsTest {
                 counterweightService, identityMaskingService, agentOrchestrator, new ConversationHistoryBuilder(), meterRegistry,
                 new CallerIdentityContext(null, null));
         llmTask.guardrailService = new GuardrailService(
-                List.of(new PromptInjectionGuardrail(), new PiiRedactionGuardrail(), new JsonObjectGuardrail(), new ExpressionGuardrail()),
+                List.of(new PromptInjectionGuardrail(), new PiiRedactionGuardrail(), new JsonObjectGuardrail(), new ExpressionGuardrail(),
+                        new NearCopyGuardrail()),
                 meterRegistry);
     }
 
@@ -778,6 +784,136 @@ class LlmTaskGuardrailsTest {
         assertEquals("{\"ok\":1}", outputItem().getText());
     }
 
+    // === near-copy: where the sources come from ===
+
+    private static final String PAGE = "the old harbour bridge will stay closed for at least eighteen months while engineers inspect it";
+
+    private void toolLoopAnswers(String answer, List<Map<String, Object>> trace) throws Exception {
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenReturn(new AgentOrchestrator.ExecutionResult(answer, trace, new HashMap<>(), List.of()));
+    }
+
+    private static List<Map<String, Object>> toolResult(String result) {
+        return new ArrayList<>(List.of(new HashMap<>(Map.of("type", "tool_result", "tool", "webscraper", "callId", "c1", "result", result))));
+    }
+
+    @Test
+    @DisplayName("near-copy: an answer copied from a tool result of the turn is blocked")
+    void nearCopy_toolLoop() throws Exception {
+        toolLoopAnswers("Report: " + PAGE, toolResult(PAGE));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
+    @DisplayName("near-copy: retrieved context is a source, kept on the step for the turn")
+    void nearCopy_retrievedContext() throws Exception {
+        var stored = new HashMap<String, IData<?>>();
+        doAnswer(inv -> {
+            IData<?> data = inv.getArgument(0);
+            stored.put(data.getKey(), data);
+            return null;
+        }).when(currentStep).storeData(any());
+        when(currentStep.getData(anyString())).thenAnswer(inv -> stored.get(inv.<String>getArgument(0)));
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn(PAGE);
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text(PAGE)));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+        assertTrue(stored.containsKey("guardrail:sources:retrieved:" + TASK_ID));
+    }
+
+    @Test
+    @DisplayName("near-copy: a resumed answer is compared with the tool results of the whole turn")
+    void nearCopy_resume() throws Exception {
+        resumeWith(PAGE, resumeTranscript());
+        when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new AgentOrchestrator.ExecutionResult(PAGE, toolResult(PAGE), new HashMap<>(), List.of(), resumeTranscript()));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
+    @DisplayName("near-copy: a result only the transcript holds is a source")
+    void nearCopy_transcriptOnly() throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+        List<ChatMessage> exchange = List.of(AiMessage.from(call), ToolExecutionResultMessage.from(call, PAGE));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenReturn(new AgentOrchestrator.ExecutionResult("Report: " + PAGE, new ArrayList<>(), new HashMap<>(), exchange));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
+    @DisplayName("near-copy: on a resumed turn too, a result only the transcript holds is a source")
+    void nearCopy_transcriptOnlyOnResume() throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+        resumeWith("Report: " + PAGE, List.of(SystemMessage.from("sys"), UserMessage.from("question"), AiMessage.from(call),
+                ToolExecutionResultMessage.from(call, PAGE)));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
+    @DisplayName("near-copy: a contributed source counts; without the guardrail nothing is asked or stored")
+    void nearCopy_contributorAndNotConfigured() throws Exception {
+        var asked = new ArrayList<String>();
+        TurnSourceContributor contributor = (m, taskId) -> {
+            asked.add(taskId);
+            return List.of(new SourceText(SourceText.KIND_CONTRIBUTED, "evidence", PAGE));
+        };
+        llmTask.turnSourceCollector = new TurnSourceCollector(List.of(contributor));
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn(PAGE);
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text(PAGE), Step.text(PAGE)));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("pii-redaction", "redact")));
+
+        run(task);
+
+        assertTrue(asked.isEmpty());
+        verify(currentStep, never()).getData(startsWith("guardrail:sources:"));
+        verify(currentStep, never()).storeData(argThat(d -> d != null && String.valueOf(d.getKey()).startsWith("guardrail:sources:")));
+        assertEquals(PAGE, outputItem().getText());
+
+        clearInvocations(currentStep);
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals(List.of(TASK_ID), asked);
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
+    @DisplayName("near-copy: the retrieved context kept in step data is bounded")
+    void nearCopy_keptRetrievedIsBounded() {
+        String longContext = "x".repeat(TurnSourceCollector.MAX_RETRIEVED_CHARS + 1);
+
+        assertEquals(TurnSourceCollector.MAX_RETRIEVED_CHARS, TurnSourceCollector.keptRetrieved(longContext).length());
+        assertEquals("short", TurnSourceCollector.keptRetrieved("short"));
+    }
+
     // === the text beside a call that waits for approval ===
 
     private static final String NARRATION = "I'll write to jane@example.org now";
@@ -785,9 +921,13 @@ class LlmTaskGuardrailsTest {
     /** A run that pauses for approval, as the tool loop hands it over. */
     private PendingToolCallBatch pauseOf(LlmConfiguration.Task task, boolean onResume) throws Exception {
         var batch = new PendingToolCallBatch();
+        batch.setUnscreenedNarration(NARRATION);
+        return pauseOf(task, onResume, batch);
+    }
+
+    private PendingToolCallBatch pauseOf(LlmConfiguration.Task task, boolean onResume, PendingToolCallBatch batch) throws Exception {
         batch.setLlmTaskId(TASK_ID);
         batch.setLlmTaskIndex(0);
-        batch.setUnscreenedNarration(NARRATION);
         var pause = new ToolApprovalRequiredException("needs approval", batch);
         if (onResume) {
             resumeWith("unused", resumeTranscript());
@@ -820,6 +960,22 @@ class LlmTaskGuardrailsTest {
         task.setOutputGuardrails(List.of(guardrail("json-object", "block")));
 
         assertNull(pauseOf(task, false).getInterimText());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"I read: " + PAGE, "Engineers need time, so the bridge is shut."})
+    @DisplayName("pause: near-copy reads a tool result that only the stored transcript holds")
+    void narrationCopiedFromTheStoredTranscriptIsDropped(String narration) throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+        var batch = new PendingToolCallBatch();
+        batch.setUnscreenedNarration(narration);
+        batch.setChatTranscriptJson(new ChatTranscriptCodec()
+                .serialize(List.of(UserMessage.from("question"), AiMessage.from(call), ToolExecutionResultMessage.from(call, PAGE)), 100_000)
+                .json());
+
+        assertEquals(narration.contains(PAGE) ? null : narration, pauseOf(task, false, batch).getInterimText());
     }
 
     @Test

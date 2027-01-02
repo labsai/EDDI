@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionPolicy;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
+import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.DataFactory;
 import ai.labs.eddi.engine.memory.IData;
@@ -27,13 +28,16 @@ import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import ai.labs.eddi.modules.llm.guardrails.impl.JsonObjectGuardrail;
+import ai.labs.eddi.modules.llm.guardrails.impl.NearCopyGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
@@ -311,6 +315,36 @@ class LlmTaskHitlRevisionTest {
             assertEquals("the revision", next.getDraft());
             List<ChatMessage> transcript = codec.deserialize(next.getTranscriptJson());
             assertEquals(4, transcript.size(), "request + draft + note");
+        }
+
+        @Test
+        @DisplayName("near-copy: a tool result only the kept transcript holds still counts, also after an earlier revision, and for an edit")
+        void nearCopyReadsTheKeptTranscript() throws Exception {
+            String page = "the old harbour bridge will stay closed for at least eighteen months while engineers inspect it";
+            llmTask.guardrailService = new GuardrailService(List.of(new NearCopyGuardrail()), new SimpleMeterRegistry());
+            var guardrail = new LlmConfiguration.GuardrailConfig();
+            guardrail.setType("near-copy");
+            guardrail.setAction("block");
+            var config = config(false);
+            config.tasks().getFirst().setOutputGuardrails(List.of(guardrail));
+            var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+            List<ChatMessage> first = List.of(SystemMessage.from("You write answers."), UserMessage.from("question"), AiMessage.from(call),
+                    ToolExecutionResultMessage.from(call, page));
+            List<ChatMessage> second = new ArrayList<>(first);
+            second.add(AiMessage.from("an earlier draft"));
+            second.add(UserMessage.from(LlmTask.revisionMessage("shorter")));
+
+            for (List<ChatMessage> kept : List.of(first, second)) {
+                var candidate = candidate("the draft", false, 0);
+                candidate.setTranscriptJson(codec.serialize(kept, 100_000).json());
+                modelAnswers("Report: " + page);
+
+                assertFalse(llmTask.reviseAnswer(memory, config, new HitlRevisionRequest(candidate, NOTE, 1)));
+                assertFalse(llmTask.replaceAnswer(memory, config, new ReviewerEditRequest(candidate, "Report: " + page, "alice", true)).applied());
+
+                modelAnswers("Engineers need time, so the bridge is shut.");
+                assertTrue(llmTask.reviseAnswer(memory, config, new HitlRevisionRequest(candidate, NOTE, 1)));
+            }
         }
 
         @Test
