@@ -17,8 +17,10 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.modules.llm.tools.AnswerReaders;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.GroupShareTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
@@ -75,6 +77,18 @@ class GroupShareToolsProvider implements ToolSourceProvider {
         this.attachmentStore = attachmentStore;
         this.settings = settings;
         this.maxAttachmentsPerTurn = maxAttachmentsPerTurn;
+    }
+
+    /**
+     * Reads who takes part in the discussion this one was started from;
+     * {@code null} (none wired) lets no library file be shared in such a
+     * discussion.
+     */
+    private TeamLibraryEnvironment teamEnvironment;
+
+    GroupShareToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
+        this.teamEnvironment = teamEnvironment;
+        return this;
     }
 
     @Override
@@ -160,7 +174,8 @@ class GroupShareToolsProvider implements ToolSourceProvider {
             return null;
         }
         return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, people,
-                maxShared);
+                maxShared)
+                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, discussion.getOriginGroupConversationId(), memory));
     }
 
     /**

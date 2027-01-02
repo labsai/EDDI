@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.llm.tools.AnswerReaders;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -91,6 +93,7 @@ public class GroupShareTool {
     private final String groupConversationId;
     private final DiscussionPeople people;
     private final int maxShared;
+    private Supplier<AnswerReaders> answerReaders = () -> null;
 
     /**
      * @param memory
@@ -121,6 +124,15 @@ public class GroupShareTool {
         this.groupConversationId = groupConversationId;
         this.people = Objects.requireNonNull(people, "people");
         this.maxShared = maxShared;
+    }
+
+    /**
+     * Who reads this discussion's answer in the one it was started from, asked
+     * before a file is shared; {@code null} from it means it was started from none.
+     */
+    public GroupShareTool withAnswerReaders(Supplier<AnswerReaders> answerReaders) {
+        this.answerReaders = answerReaders;
+        return this;
     }
 
     @Tool("Share files of this conversation with the whole group discussion, so every member can read them. "
@@ -215,10 +227,13 @@ public class GroupShareTool {
 
     /**
      * Why a file may not go to this discussion's people, or {@code null}. Without
-     * people there is nobody it could reach outside its owner.
+     * people there is nobody it could reach outside its owner. A library file must
+     * also be for those who read the discussion's answer elsewhere.
      */
     private String humanRefusal(String rootRef, String source, GroupConversation gc) {
-        return people.with(gc).mayReceive(() -> store != null ? store.ownerOf(rootRef, source) : null).verdict().text();
+        String refusal = people.with(gc).mayReceive(() -> store != null ? store.ownerOf(rootRef, source) : null).verdict().text();
+        AnswerReaders readers = refusal == null && store != null ? answerReaders.get() : null;
+        return readers == null ? refusal : readers.refusal(store, rootRef, source);
     }
 
     private static String reply(ShareResult outcome) {

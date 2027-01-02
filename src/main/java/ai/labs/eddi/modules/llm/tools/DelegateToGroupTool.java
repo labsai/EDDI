@@ -22,7 +22,6 @@ import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.org.OrgPropagation;
-import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding.AnswerReaders;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;

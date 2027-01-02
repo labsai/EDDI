@@ -1088,7 +1088,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         new HandoffFileSupport(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment)),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
-                        maxAttachmentsPerTurn),
+                        maxAttachmentsPerTurn).withTeamEnvironment(teamLibraryEnvironment),
                 documentToolsProvider().withOpenableFiles(openableFiles), libraryTools, new AttachmentToolsProvider(contextual, openableFiles)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);

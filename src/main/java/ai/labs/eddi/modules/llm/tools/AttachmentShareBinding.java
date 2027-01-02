@@ -8,7 +8,6 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ConversationListing;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.Resolution;
 import ai.labs.eddi.engine.attachments.ShareParties;
@@ -234,9 +233,10 @@ public final class AttachmentShareBinding {
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
         List<AttachmentSelector> allowed = new ArrayList<>();
         for (ConversationListing.Entry entry : resolution.resolved()) {
-            // What the discussion the answer goes back to holds already, its people have.
-            DiscussionPeople reached = readers == null || holds(readers.discussionId(), entry.rootRef()) ? people : people.and(readers.people());
-            String refusal = reached.mayReceiveLibraryFile(() -> store.ownerOf(entry.rootRef(), source)).verdict().text();
+            String refusal = people.mayReceiveLibraryFile(() -> store.ownerOf(entry.rootRef(), source)).verdict().text();
+            if (refusal == null && readers != null) {
+                refusal = readers.refusal(store, entry.rootRef(), source);
+            }
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));
             } else {
@@ -246,21 +246,6 @@ public final class AttachmentShareBinding {
         ShareResult vetted = service.vet(source, listing, allowed, ShareReason.GROUP_DELEGATION, policy);
         refused.addAll(vetted.refused());
         return new ShareResult(vetted.shared(), refused);
-    }
-
-    /**
-     * The discussion a group's answer goes back to, with everybody who reads it
-     * besides its starter.
-     */
-    public record AnswerReaders(String discussionId, DiscussionPeople people) {
-    }
-
-    private boolean holds(String discussionId, String rootRef) {
-        try {
-            return store.getMetadata(rootRef, discussionId) != null;
-        } catch (AttachmentStoreException | RuntimeException e) {
-            return false;
-        }
     }
 
     /**
