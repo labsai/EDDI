@@ -57,6 +57,9 @@ default's, or one an agent or group uses) cannot be taken by somebody else.
 Slack decisions record the workspace: `decidedBy: slack:<teamId>:<userId>` when Slack confirms it for the bot token,
 `slack:<userId>` otherwise. GDPR erasure already covered both forms.
 
+The Platform Operator's prompt knows both rules. To stay within its size limit it lost detail on turn capacity that
+[Configuration reference](../configuration-reference.md) and [Metrics](../metrics.md) hold.
+
 ### Left open
 
 - Whether an integration's owner is an administrator cannot be seen without their request, so an administrator's
