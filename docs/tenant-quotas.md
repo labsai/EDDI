@@ -104,8 +104,10 @@ Group transcript window summaries, stance summaries and the
 spent the summaries are skipped (plain truncation, an extracted stance) and the judge is not run — that
 check counts as "not converged" and the discussion goes on.
 
-Prices in a configuration are [limited to a range](model-pricing.md#the-range-of-a-configured-price), so one
-made-up price cannot spend the month in a single message. High prices inside the range are charged.
+Prices in a configuration are [held to a range](model-pricing.md#the-range-of-a-configured-price), and token counts to
+[what a call can have used](model-pricing.md#reported-token-counts-are-checked). Neither keeps one agent from
+spending the whole budget: a high price inside the range is charged, and there is no budget per agent that an
+operator sets. The tenant's budget is the limit.
 
 ### Finding what used up the budget
 

@@ -30,11 +30,18 @@ public final class PriceSaveCheck {
         if (violations.isEmpty()) {
             return;
         }
-        String message = String.join("; ", violations);
         if (!LenientConfigWrite.isActive()) {
-            throw new IllegalArgumentException(message);
+            throw new IllegalArgumentException(String.join("; ", violations));
+        }
+        warn(violations);
+    }
+
+    /** Logs the prices a copy or an import keeps although a save refuses them. */
+    public static void warn(List<String> violations) {
+        if (violations.isEmpty()) {
+            return;
         }
         LOGGER.warnf("Configuration import, sync, upgrade or copy accepted with a price that a new save would refuse and that is not "
-                + "charged as written: %s", LogSanitizer.sanitize(message));
+                + "charged as written: %s", LogSanitizer.sanitize(String.join("; ", violations)));
     }
 }

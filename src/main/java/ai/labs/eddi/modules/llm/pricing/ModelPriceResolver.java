@@ -69,6 +69,12 @@ public final class ModelPriceResolver {
         int uncatalogued = usage.containsKey(MeteredTokenUsage.UNCATALOGUED_CALLS)
                 ? (int) UsageMaps.asLong(usage.get(MeteredTokenUsage.UNCATALOGUED_CALLS))
                 : calls;
+        double reportedUsd = UsageMaps.asDouble(usage.get(MeteredTokenUsage.CATALOG_USD));
+        if (!hasTokens && (in < 0 || out < 0 || reportedUsd > 0)) {
+            // Counts that overflowed, or dollars without tokens: spend, not "no usage".
+            return new PricedSpend(reportedUsd, Math.max(1, calls), reportedUsd > 0 ? PricedSpend.Source.MIXED : PricedSpend.Source.UNPRICED,
+                    Math.max(0, cr), Math.max(0, cw));
+        }
         if (!hasTokens) {
             return new PricedSpend(0.0, 0, PricedSpend.Source.NONE, cr, cw);
         }

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.rag.rest;
 
+import ai.labs.eddi.configs.PriceSaveCheck;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
@@ -172,6 +174,27 @@ class RagStoreLayeringTest {
                 "the store serves this document through readRag, so it must not refuse to copy it");
 
         assertEquals(201, response.getStatus());
+    }
+
+    @Test
+    @DisplayName("a copy keeps a source price above the maximum and logs it")
+    void duplicateLogsAPriceAboveTheMaximum() throws Exception {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://docs.example.com/");
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setCostPerMillionTokens(20_000.0);
+        var crawl = new IngestionSource();
+        crawl.setName("docs");
+        crawl.setWeb(web);
+        crawl.setSettings(settings);
+        var config = knowledgeBase(null);
+        config.setSources(new ArrayList<>(List.of(crawl)));
+        stubStoredDocument(config);
+
+        var logged = LogCaptureSupport.captureRecordsOf(PriceSaveCheck.class,
+                () -> assertEquals(201, restRagStore.duplicateRag(RAG_ID, 1).getStatus()));
+
+        assertTrue(logged.stream().anyMatch(line -> line.message().contains("costPerMillionTokens of ingestion source 'docs'")), logged.toString());
     }
 
     /**

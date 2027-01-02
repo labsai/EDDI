@@ -63,12 +63,12 @@ class LlmConfigSaveValidatorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"1000000000000", "1e308", "1e400", "10000.01", "\"1e12\"", "\"NaN\"", "\"Infinity\""})
-    @DisplayName("M9/L9: a price above 10000, one that overflows, NaN and Infinity are refused, naming the field and the range")
+    @ValueSource(strings = {"1000000000000", "1e308", "1e400", "1000.01", "\"1e12\"", "\"NaN\"", "\"Infinity\""})
+    @DisplayName("M9/L9: a price above the maximum, one that overflows, NaN and Infinity are refused, naming the field and the range")
     void priceAboveTheRange(String price) throws Exception {
         LlmConfiguration config = json("{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{},\"inputPricePer1M\":" + price + "}]}");
         var e = assertThrows(IllegalArgumentException.class, () -> LlmConfigSaveValidator.validate(config));
-        assertTrue(e.getMessage().contains("tasks[0].inputPricePer1M must be a number between 0 and 10000"), e.getMessage());
+        assertTrue(e.getMessage().contains("tasks[0].inputPricePer1M must be a number between 0 and 1000 "), e.getMessage());
         assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
             LlmConfigSaveValidator.validate(config);
             return null;
@@ -80,7 +80,7 @@ class LlmConfigSaveValidatorTest {
     void everyPriceField() throws Exception {
         List<String> problems = problems("""
                 {"tasks":[{"id":"t","type":"openai","parameters":{},"outputPricePer1M":1e12,
-                  "toolPricing":{"websearch":101,"calculator":100},
+                  "toolPricing":{"websearch":10.5,"calculator":10},
                   "inputGuardrails":[{"type":"classifier","parameters":{"inputPricePer1M":"1e12","outputPricePer1M":"{vars.price}"}}],
                   "outputGuardrails":[{"type":"judge","parameters":{"outputPricePer1M":"1e308"}}],
                   "modelCascade":{"enabled":false,"inputPricePer1M":1e12,
@@ -98,7 +98,7 @@ class LlmConfigSaveValidatorTest {
     @Test
     @DisplayName("the limits themselves and a price sent as text pass; a variable is not a number and is refused when it is read")
     void pricesInRange() throws Exception {
-        assertTrue(problems("{\"tasks\":[{\"type\":\"openai\",\"parameters\":{},\"inputPricePer1M\":10000,\"outputPricePer1M\":\"12\"}]}").isEmpty());
+        assertTrue(problems("{\"tasks\":[{\"type\":\"openai\",\"parameters\":{},\"inputPricePer1M\":1000,\"outputPricePer1M\":\"12\"}]}").isEmpty());
         assertThrows(JsonProcessingException.class,
                 () -> json("{\"tasks\":[{\"type\":\"openai\",\"inputPricePer1M\":\"${vars:price}\"}]}"));
     }

@@ -5,7 +5,9 @@
 package ai.labs.eddi.modules.llm.pricing;
 
 import ai.labs.eddi.engine.pricing.ConfiguredPrices;
+import ai.labs.eddi.engine.pricing.model.LongContextTier;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.model.ModelPricing;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,8 +16,7 @@ import java.util.Map;
 /**
  * Every price an LLM task carries, checked against {@link ConfiguredPrices}'
  * range: the task's, its cascade's, each step's, the judge's, its guardrails'
- * and its tools'. The {@code pricing} objects are
- * {@code ModelPricingValidator}'s, the {@code documents} block is
+ * and its tools'. The {@code documents} block is
  * {@code DocumentsConfigValidator}'s.
  */
 public final class TaskPriceRanges {
@@ -35,6 +36,7 @@ public final class TaskPriceRanges {
             return problems;
         }
         check(path, task.getInputPricePer1M(), task.getOutputPricePer1M(), problems);
+        checkPricing(path + ".pricing", task.getPricing(), problems);
         LlmConfiguration.ModelCascadeConfig cascade = task.getModelCascade();
         if (cascade != null) {
             String at = path + ".modelCascade";
@@ -46,6 +48,7 @@ public final class TaskPriceRanges {
                 LlmConfiguration.CascadeStep step = cascade.getSteps().get(i);
                 if (step != null) {
                     check(at + ".steps[" + i + "]", step.getInputPricePer1M(), step.getOutputPricePer1M(), problems);
+                    checkPricing(at + ".steps[" + i + "].pricing", step.getPricing(), problems);
                 }
             }
         }
@@ -61,6 +64,21 @@ public final class TaskPriceRanges {
     private static void check(String at, Double input, Double output, List<String> problems) {
         ConfiguredPrices.checkTokenPrice(input, at + ".inputPricePer1M", problems);
         ConfiguredPrices.checkTokenPrice(output, at + ".outputPricePer1M", problems);
+    }
+
+    /** Above 10 000 the value fails the deployment too: ModelPricingValidator. */
+    private static void checkPricing(String at, ModelPricing pricing, List<String> problems) {
+        if (pricing == null) {
+            return;
+        }
+        ConfiguredPrices.checkTokenPrice(pricing.cacheReadPricePer1M(), at + ".cacheReadPricePer1M", problems);
+        ConfiguredPrices.checkTokenPrice(pricing.cacheWritePricePer1M(), at + ".cacheWritePricePer1M", problems);
+        LongContextTier tier = pricing.longContext();
+        if (tier != null) {
+            check(at + ".longContext", tier.inputPricePer1M(), tier.outputPricePer1M(), problems);
+            ConfiguredPrices.checkTokenPrice(tier.cacheReadPricePer1M(), at + ".longContext.cacheReadPricePer1M", problems);
+            ConfiguredPrices.checkTokenPrice(tier.cacheWritePricePer1M(), at + ".longContext.cacheWritePricePer1M", problems);
+        }
     }
 
     private static void checkGuardrails(String at, List<? extends LlmConfiguration.GuardrailConfig> guardrails, List<String> problems) {

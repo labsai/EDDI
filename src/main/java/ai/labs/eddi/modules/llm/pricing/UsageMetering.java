@@ -20,6 +20,9 @@ import org.jboss.logging.Logger;
  * known — so normalizing there means every pricing site downstream sees the
  * same convention.
  * <p>
+ * The counts are the provider's word, so they are held to what the call can
+ * have used, and estimated when there are none ({@link ReportedUsage}).
+ * <p>
  * Metering never fails a call: any problem returns the response unchanged.
  */
 public final class UsageMetering {
@@ -46,22 +49,34 @@ public final class UsageMetering {
 
     /** {@code response} with its usage metered against the current catalog. */
     public static ChatResponse meter(ChatResponse response, String eddiType, ChatRequest request) {
-        return meter(response, eddiType, request, ModelPriceCatalogs.current(), normalize);
+        return meter(response, eddiType, request, ReportedUsage.Origin.current());
+    }
+
+    /**
+     * As above for a call that completes on another thread than it was made on:
+     * {@code origin} is read where it was made.
+     */
+    public static ChatResponse meter(ChatResponse response, String eddiType, ChatRequest request, ReportedUsage.Origin origin) {
+        return meter(response, eddiType, request, ModelPriceCatalogs.current(), normalize, origin);
     }
 
     /** As {@link #meter(ChatResponse, String, ChatRequest)}, explicitly. */
-    public static ChatResponse meter(ChatResponse response, String eddiType, ChatRequest request, PriceCatalogSnapshot catalog,
-                                     boolean normalizeUsage) {
+    static ChatResponse meter(ChatResponse response, String eddiType, ChatRequest request, PriceCatalogSnapshot catalog,
+                              boolean normalizeUsage, ReportedUsage.Origin origin) {
         try {
             if (response == null || response.metadata() == null) {
                 return response;
             }
             ChatResponseMetadata metadata = response.metadata();
             TokenUsage raw = metadata.tokenUsage();
-            if (raw == null || raw instanceof MeteredTokenUsage) {
+            if (raw instanceof MeteredTokenUsage) {
                 return response;
             }
-            TokenUsage metered = UsageNormalizer.normalize(raw, eddiType, metadata.modelName(), requestModel(request), catalog, normalizeUsage);
+            if (isMissing(raw)) {
+                raw = ReportedUsage.estimate(request, response.aiMessage(), eddiType);
+            }
+            TokenUsage metered = UsageNormalizer.normalize(raw, eddiType, metadata.modelName(), requestModel(request), catalog, normalizeUsage,
+                    ReportedUsage.Caps.of(request, origin));
             return response.toBuilder().metadata(withUsage(metadata, metered)).build();
         } catch (RuntimeException e) {
             LOGGER.debugf("Token usage metering skipped: %s", e.getMessage());
@@ -84,6 +99,15 @@ public final class UsageMetering {
         }
         return ChatResponseMetadata.builder().id(metadata.id()).modelName(metadata.modelName()).finishReason(metadata.finishReason())
                 .tokenUsage(usage).build();
+    }
+
+    /** No counts at all: an answered call used some. */
+    private static boolean isMissing(TokenUsage usage) {
+        return usage == null || isZero(usage.inputTokenCount()) && isZero(usage.outputTokenCount()) && isZero(usage.totalTokenCount());
+    }
+
+    private static boolean isZero(Integer count) {
+        return count == null || count <= 0;
     }
 
     private static String requestModel(ChatRequest request) {

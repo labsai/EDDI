@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
@@ -2094,7 +2095,9 @@ class ToolLoopRunner {
             notExecuted = true;
         } else if (executor != null) {
             int rateLimit = resolveRateLimit(toolRateLimits, toolRequest.name(), canonicalName, defaultRateLimit);
-            Double priceOverride = ConfiguredPrices.clampPerCall(resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName));
+            Double priceOverride = ConfiguredPrices.clampPerCall(resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName),
+                    "tool '" + LogSanitizer.sanitize(toolRequest.name()) + "' of agent "
+                            + LogSanitizer.sanitize(memory != null ? memory.getAgentId() : null));
             // Read off the task rather than threaded down as a parameter, like
             // toolPricing on the line above and unlike toolRateLimits — the task is
             // already here, and this method's parameter list is long enough.

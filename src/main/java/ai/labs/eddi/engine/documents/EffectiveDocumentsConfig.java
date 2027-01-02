@@ -639,9 +639,9 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 warnings.add("documents." + path + " must not be negative; it is ignored");
                 return null;
             }
-            double max = path.endsWith(".pricePerMinute") ? ConfiguredPrices.MAX_PER_UNIT : ConfiguredPrices.MAX_PER_1M_TOKENS;
+            double max = path.endsWith(".pricePerMinute") ? ConfiguredPrices.maxPerUnit() : ConfiguredPrices.maxPerMillionTokens();
             if (designer > max) {
-                warnings.add("documents." + path + " must be at most " + (long) max + "; it is ignored");
+                warnings.add("documents." + path + " must be at most " + ConfiguredPrices.plain(max) + "; it is ignored");
                 return null;
             }
             return designer;

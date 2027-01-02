@@ -55,7 +55,7 @@ class PricingLintTest {
         List<String> warnings = PricingLint.lint(task, catalog(UnpricedPolicy.REFUSE));
         assertEquals(2, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).contains("has no price"), warnings.toString());
-        assertTrue(warnings.get(1).startsWith("task.inputPricePer1M must be a number between 0 and 10000"), warnings.toString());
+        assertTrue(warnings.get(1).startsWith("task.inputPricePer1M must be a number between 0 and 1000 "), warnings.toString());
     }
 
     @Test

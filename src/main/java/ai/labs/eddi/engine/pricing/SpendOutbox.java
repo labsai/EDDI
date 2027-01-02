@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.pricing;
 
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
@@ -582,8 +583,9 @@ public class SpendOutbox {
                     + "sinks and not added to the current month", charge.usd(), charge.month());
         }
         if (posting == CostPosting.RECORDED_OVER_BUDGET) {
-            LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was $%.6f for %s %s (group %s)",
-                    sanitize(tenantOf(charge)), charge.usd(), charge.kind(), sanitize(charge.detail()), sanitize(charge.groupId()));
+            LOGGER.warnf("The monthly cost budget of tenant '%s' is used up: the last charge was %s for %s %s (group %s)",
+                    sanitize(tenantOf(charge)), DocumentSpendGate.usd(charge.usd()), charge.kind(), sanitize(charge.detail()),
+                    sanitize(charge.groupId()));
         }
         if (posting == CostPosting.UNAVAILABLE) {
             return Applied.FAILED;

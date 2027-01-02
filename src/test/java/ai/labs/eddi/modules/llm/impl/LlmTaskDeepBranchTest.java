@@ -338,8 +338,11 @@ class LlmTaskDeepBranchTest {
             var task = createTask(Map.of("apiKey", "key"));
             llmTask.execute(memory, new LlmConfiguration(List.of(task)));
 
-            // Should NOT create audit:* data
-            verify(dataFactory, never()).createData(startsWith("audit:"), any());
+            // Should NOT create audit:* data, except what the spend is accounted with: that
+            // does not depend on the collector
+            verify(dataFactory, never()).createData(
+                    argThat(key -> key != null && key.startsWith("audit:") && !key.equals("audit:token_usage") && !key.equals("audit:pricing")),
+                    any());
         }
     }
 

@@ -79,16 +79,16 @@ class SitemapSourceAndCostValidationTest {
 
     @Test
     void aPriceAboveTheRangeIsRefusedAtSaveButAStoredSourceStillRuns() {
-        assertDoesNotThrow(() -> withCost(10_000.0, null).validate());
+        assertDoesNotThrow(() -> withCost(1_000.0, null).validate());
         var tooHigh = withCost(1e12, null);
-        assertTrue(refusal(tooHigh).contains("costPerMillionTokens of ingestion source 'docs' must be a number between 0 and 10000"));
+        assertTrue(refusal(tooHigh).contains("costPerMillionTokens of ingestion source 'docs' must be a number between 0 and 1000 "));
         assertDoesNotThrow(tooHigh::validateStored);
 
         var media = withCost(null, null);
         media.getSettings().setMediaCostPerItemUsd(1e12);
         assertTrue(refusal(media).contains("mediaCostPerItemUsd"));
         assertDoesNotThrow(media::validateStored);
-        assertEquals(100.0, media.settings().mediaCostPerItemUsdOrDefault(), "a stored one is charged at the maximum, not as written");
+        assertEquals(10.0, media.settings().mediaCostPerItemUsdOrDefault(), "a stored one is charged at the maximum, not as written");
     }
 
     @Test

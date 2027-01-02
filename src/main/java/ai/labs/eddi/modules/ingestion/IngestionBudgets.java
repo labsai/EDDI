@@ -18,6 +18,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -94,8 +96,8 @@ public class IngestionBudgets {
     public static Double pricePerMillionTokens(RagConfiguration knowledgeBase, IngestionSource source) {
         Double price = source == null ? null : source.settings().getCostPerMillionTokens();
         if (ConfiguredPrices.isOutOfRange(price)) {
-            // Stored before the range was checked: not set, as everywhere else.
-            ConfiguredPrices.warnIgnored(price, null);
+            // Stored before the range was checked: not set, as everywhere else. The source
+            // names it in the log when it runs (validateStored).
             price = null;
         }
         if (price == null && knowledgeBase != null) {
@@ -114,7 +116,7 @@ public class IngestionBudgets {
         }
         // A catalog entry that is not a price prices nothing, rather than turning every
         // cost into NaN.
-        return ConfiguredPrices.isOutOfRange(price) ? null : price;
+        return price != null && price >= 0 && price <= ConfiguredPrices.CEILING_PER_1M_TOKENS ? price : null;
     }
 
     /**
@@ -151,6 +153,13 @@ public class IngestionBudgets {
     }
 
     static String unpricedMessage(RagConfiguration knowledgeBase, IngestionSource source) {
+        List<String> tooHigh = new ArrayList<>();
+        ConfiguredPrices.checkTokenPrice(source.settings().getCostPerMillionTokens(), "settings.costPerMillionTokens", tooHigh);
+        if (!tooHigh.isEmpty()) {
+            return "Ingestion source '" + source.getName() + "' sets a dollar budget (maxCostPerRunUsd or maxCostPerDayUsd), but its own price "
+                    + "is not used and the model price catalog has none for the embedding model (provider '"
+                    + knowledgeBase.getEmbeddingProvider() + "'): " + tooHigh.getFirst();
+        }
         return "Ingestion source '" + source.getName() + "' sets a dollar budget (maxCostPerRunUsd or "
                 + "maxCostPerDayUsd), but nothing prices its embedding: set settings.costPerMillionTokens, or give "
                 + "the embedding model an input price in the model price catalog (provider '"

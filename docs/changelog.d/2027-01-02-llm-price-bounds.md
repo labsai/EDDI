@@ -1,38 +1,44 @@
-## fix(pricing): a made-up price can no longer use up the tenant's budget, or make calls free (2027-01-02)
+## fix(pricing): prices and token counts an author supplies are held to a realistic range, and spend no longer vanishes (2027-01-02)
 
 **Repo:** EDDI (`fix/llm-price-bounds`)
 
-Security review findings M9 (A8-1) and L9 (A8-2).
+Security review findings M9 (A8-1) and L9 (A8-2), and the related trust in reported token counts.
 
 ### What was wrong
 
-`inputPricePer1M` / `outputPricePer1M` were refused only when negative. One message to an agent with a price of
-`1e12` charged millions of dollars to the tenant's one monthly counter, and every agent was then refused until an
-administrator reset the usage. A price of `1e308` did the opposite: the cost overflowed and was recorded as $0, also
-with `eddi.llm.pricing.catalog-floor` and `unpricedPolicy=REFUSE`.
+- One message to an agent with `inputPricePer1M: 1e12` charged millions of dollars to the tenant's one monthly counter, and
+  every agent was then refused until an administrator reset the usage.
+- The same worked at ordinary prices: an author's own endpoint could report two billion tokens, and they were charged.
+- Spend could disappear. A price of `1e308` overflowed to $0. Two tool-loop rounds of 1.1 billion tokens wrapped to a
+  negative count, which was charged as nothing and not even counted as unpriced. A response without usage cost nothing.
 
 ### What changed
 
-- **One range** ([`ConfiguredPrices`](../../src/main/java/ai/labs/eddi/engine/pricing/ConfiguredPrices.java)): 0 to
-  10,000 USD per 1M tokens, the catalog's own, and up to 100 USD for a tool call, an audio minute or a media item.
-- **At save**: `400` naming the field, for LLM tasks (cascade, steps, judge, guardrails, tools, document bridge),
-  conversation titles, Dream, the group's own model calls and ingestion sources. Import, sync and copy only warn.
-- **At run time**: a stored token price outside the range counts as not set, in
-  [`PriceOverride`](../../src/main/java/ai/labs/eddi/modules/llm/pricing/PriceOverride.java), which every price passes.
-  A stored tool or media price is charged at the maximum.
-- **Arithmetic**: with bounded prices a cost cannot overflow. A cost that is not finite is now unpriced instead of a
-  priced $0, and a reservation that cannot be computed is refused instead of skipped.
-- **Attribution**: the WARN for the charge that uses up the budget names the agent, its version, the conversation and the
-  amount.
+- **Prices** ([`ConfiguredPrices`](../../src/main/java/ai/labs/eddi/engine/pricing/ConfiguredPrices.java)): at most 1,000 USD per 1M
+  tokens and 10 USD per tool call, audio minute or media item, both operator settings. A save above them answers `400` and names
+  the field. A stored token price above them counts as not set; a stored tool or media price is charged at the maximum.
+- **Token counts** ([`ReportedUsage`](../../src/main/java/ai/labs/eddi/modules/llm/pricing/ReportedUsage.java)): charged up to what the
+  request and its output limit allow, and never above two operator settings. A count above its cap is charged at the cap, logged
+  with agent and conversation, and counted. The same holds for embeddings.
+- **Missing usage** is estimated from characters.
+- **Model name**: the configured model's catalog entry is the most a call is priced at.
+- **Arithmetic**: token sums saturate. A cost that is not finite is unpriced instead of a priced $0. A reservation that
+  cannot be computed is refused instead of skipped.
+- **Attribution**: the WARN for the charge that reaches the budget names the agent or group and the amount.
 
 ### Decisions
 
-- A stored price outside the range does not stop a deployment. Refusing it would take agents down on upgrade for a typing
-  error. It is ignored rather than lowered to 10,000, because that would still charge a made-up amount.
-- One unusable price of the pair voids both. Otherwise the call would count as priced with one side at $0.
-- No ceiling at the catalog's price. `docs/model-pricing.md` lets a configuration price a model above the catalog.
+- A stored price above the maximum does not stop a deployment; refusing it would take agents down on upgrade. It is ignored
+  rather than lowered, because lowering it would still charge an invented amount.
+- One unusable price of a pair voids both. Otherwise the call would count as priced with one side at $0.
+- No ceiling at the catalog's price: a configuration may price a model above the catalog.
+- When the requested and the reported model both have a catalog entry, the cheaper one applies, not always the requested
+  one. A router's own entry is a cap price, and the model it chose must still be able to lower it.
+- The output cap has the same margin of 10,000 tokens as the input cap. A reasoning model with a small output limit would
+  otherwise be undercounted.
 
 ### Still open
 
-High prices inside the range are charged, and the provider's reported token counts are trusted. Cost reservation limits
-the first. See [Model pricing](../model-pricing.md#the-range-of-a-configured-price).
+One agent can still spend the whole tenant budget with real or realistic prices. Limiting one agent's share would need a budget
+per agent set by the operator, which EDDI does not have. See
+[Model pricing](../model-pricing.md#the-range-of-a-configured-price).

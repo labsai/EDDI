@@ -117,6 +117,11 @@ class IngestionBudgetsTest {
 
         kb.setSources(new ArrayList<>(List.of(source(1.0, null, 5.0))));
         assertNull(IngestionBudgets.findUnpricedBudget(kb), "an explicit price prices it");
+
+        kb.setSources(new ArrayList<>(List.of(source(20_000.0, null, 5.0))));
+        String tooHigh = IngestionBudgets.findUnpricedBudget(kb);
+        assertTrue(tooHigh.contains("its own price is not used")
+                && tooHigh.contains("settings.costPerMillionTokens must be a number between 0 and 1000"), tooHigh);
     }
 
     @Test

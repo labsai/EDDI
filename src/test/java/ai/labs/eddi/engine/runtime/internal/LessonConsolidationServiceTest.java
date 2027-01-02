@@ -535,4 +535,11 @@ class LessonConsolidationServiceTest {
                 .isLessonConsolidationSchedule(Map.of(LessonConsolidationService.METADATA_TYPE_KEY, "dream_consolidation")));
         assertFalse(LessonConsolidationService.isLessonConsolidationSchedule(null));
     }
+
+    @Test
+    void aStoredPriceAboveTheMaximumIsEstimatedLikeNoPrice() {
+        var tooHigh = new LessonConsolidationConfig("anthropic", "claude-x", Map.of(), 5.0, 1e12, 1e12, 6, 40, 30, 20);
+        var unset = new LessonConsolidationConfig("anthropic", "claude-x", Map.of(), 5.0, null, null, 6, 40, 30, 20);
+        assertEquals(LessonConsolidationService.worstCase("lessons", unset), LessonConsolidationService.worstCase("lessons", tooHigh), 1e-12);
+    }
 }

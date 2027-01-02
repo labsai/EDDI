@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import ai.labs.eddi.configs.shared.TurnDeadline;
@@ -15,6 +16,7 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.impl.ChatModelRegistry;
 import ai.labs.eddi.modules.llm.impl.LlmTask;
 import ai.labs.eddi.modules.llm.impl.TokenPricing;
+import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
@@ -209,7 +211,8 @@ final class GuardrailModelClient {
             providerTag = provider.trim();
             // strict pricing mode: an unpriced guardrail call is "could not decide", so
             // failMode applies
-            if (UnpricedCallPolicy.check(PriceOverride.of(price(context, PARAM_INPUT_PRICE), price(context, PARAM_OUTPUT_PRICE)), providerTag,
+            if (UnpricedCallPolicy.check(PriceOverride.of(price(context, PARAM_INPUT_PRICE), price(context, PARAM_OUTPUT_PRICE),
+                    "a guardrail of task '" + LogSanitizer.sanitize(context.taskId()) + "'"), providerTag,
                     LlmTask.resolveModelName(modelParameters, providerTag), null, context.spend().ceilingApplies(), "guardrail") != null) {
                 outcome = UnpricedCallPolicy.REASON;
                 throw new GuardrailUndecidedException(UnpricedCallPolicy.REASON, 0.0);
@@ -453,10 +456,10 @@ final class GuardrailModelClient {
         if (ConfiguredPrices.isOutOfRange(inputPrice)) {
             inputPrice = null;
         }
-        if (inputPrice == null && provider != null && modelName != null) {
-            inputPrice = ModelPriceResolver.resolve(provider, modelName).map(e -> e.inputPricePer1M()).orElse(null);
-        }
-        if (inputPrice == null || messages == null) {
+        Double catalogPrice = inputPrice == null && provider != null && modelName != null
+                ? ModelPriceResolver.resolve(provider, modelName).map(e -> e.inputPricePer1M()).orElse(null)
+                : null;
+        if (inputPrice == null && catalogPrice == null || messages == null) {
             return 0.0;
         }
         long chars = 0;
@@ -470,6 +473,12 @@ final class GuardrailModelClient {
         Map<String, Object> tokenUsage = new HashMap<>();
         tokenUsage.put("inputTokens", chars / 4);
         tokenUsage.put("outputTokens", 0);
+        // The catalog's price through its entry, not as a configured one: it may be
+        // above
+        // what a configuration can set.
+        if (catalogPrice != null) {
+            tokenUsage.put(MeteredTokenUsage.PRICING_MODEL, provider + "/" + modelName);
+        }
         double cost = TokenPricing.cost(inputPrice, null, tokenUsage);
         return Double.isFinite(cost) && cost > 0.0 ? cost : 0.0;
     }

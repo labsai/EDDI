@@ -87,8 +87,14 @@ public final class UsageMaps {
 
     private static void addLong(Map<String, Object> total, Map<String, Object> delta, String field) {
         if (delta.containsKey(field) || total.containsKey(field)) {
-            total.put(field, asLong(total.get(field)) + asLong(delta.get(field)));
+            total.put(field, saturatedSum(asLong(total.get(field)), asLong(delta.get(field))));
         }
+    }
+
+    private static long saturatedSum(long a, long b) {
+        long sum = a + b;
+        // Overflow: both have the sign the sum lost.
+        return ((a ^ sum) & (b ^ sum)) < 0 ? a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE : sum;
     }
 
     static long asLong(Object value) {

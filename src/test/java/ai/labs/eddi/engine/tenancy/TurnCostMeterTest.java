@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -16,14 +17,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.jboss.logmanager.ExtLogRecord;
-
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -69,34 +62,13 @@ class TurnCostMeterTest {
         when(quotaService.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.denied("Monthly cost budget exceeded"));
         IConversationMemory memory = new ConversationMemory(CONVERSATION_ID, "costly-agent", 3, "user");
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 12.5));
-        List<String> logged = new CopyOnWriteArrayList<>();
-        Handler handler = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                logged.add(record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : String.valueOf(record.getMessage()));
-            }
 
-            @Override
-            public void flush() {
-            }
+        var logged = LogCaptureSupport.captureRecordsOf(TurnCostMeter.class, () -> assertEquals(12.5, meter.meterSettledStep(memory), 1e-12));
 
-            @Override
-            public void close() {
-            }
-        };
-        var logger = Logger.getLogger(TurnCostMeter.class.getName());
-        // A shared test JVM can leave a level that drops the warning.
-        var previousLevel = logger.getLevel();
-        logger.setLevel(Level.ALL);
-        logger.addHandler(handler);
-        try {
-            assertEquals(12.5, meter.meterSettledStep(memory), 1e-12);
-        } finally {
-            logger.removeHandler(handler);
-            logger.setLevel(previousLevel);
-        }
-        assertTrue(logged.stream().anyMatch(m -> m.contains("costly-agent") && m.contains("version 3") && m.contains("$12")
-                && m.contains(CONVERSATION_ID)), logged.toString());
+        assertTrue(
+                logged.stream()
+                        .anyMatch(line -> line.message().contains("$12.50 by agent costly-agent (version 3), conversation " + CONVERSATION_ID)),
+                logged.toString());
     }
 
     @Test

@@ -236,7 +236,8 @@ public final class StanceSummaryEngine {
         if (content.isBlank()) {
             return null;
         }
-        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M()),
+        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M(),
+                "stanceSummary of group " + LogSanitizer.sanitize(gc.getGroupId())),
                 config.llmProvider(), config.llmModel(), null, false, "group_stance") != null) {
             return new StanceResult(agentId, extract(entries, coverage, maxChars), 0.0, false);
         }

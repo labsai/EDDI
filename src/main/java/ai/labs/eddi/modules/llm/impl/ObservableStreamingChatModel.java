@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.engine.runtime.LogRecordRedactor;
+import ai.labs.eddi.modules.llm.pricing.ReportedUsage;
 import ai.labs.eddi.modules.llm.pricing.UsageMetering;
 import dev.langchain4j.model.ModelProvider;
 import dev.langchain4j.model.chat.Capability;
@@ -141,6 +142,7 @@ class ObservableStreamingChatModel implements StreamingChatModel {
      * is always applied.
      */
     private StreamingChatResponseHandler metering(StreamingChatResponseHandler handler, ChatRequest request) {
+        ReportedUsage.Origin origin = ReportedUsage.Origin.current();
         return new StreamingChatResponseHandler() {
             @Override
             public void onPartialResponse(String partialResponse) {
@@ -184,7 +186,7 @@ class ObservableStreamingChatModel implements StreamingChatModel {
 
             @Override
             public void onCompleteResponse(ChatResponse completeResponse) {
-                handler.onCompleteResponse(UsageMetering.meter(completeResponse, modelType, request));
+                handler.onCompleteResponse(UsageMetering.meter(completeResponse, modelType, request, origin));
             }
 
             @Override

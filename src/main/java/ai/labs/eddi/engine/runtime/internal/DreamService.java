@@ -761,8 +761,9 @@ public class DreamService {
             // must not be reported as a failed fire: three of them in a row would
             // exhaust the schedule's retry budget and dead-letter the user's dream
             // schedule for good over what is typically a minutes-long provider blip.
-            if (UnpricedCallPolicy.check(PriceOverride.of(config.getInputPricePer1M(), config.getOutputPricePer1M()), config.getLlmProvider(),
-                    config.getLlmModel(), null, config.getMaxCostPerRun() > 0, "dream") != null) {
+            if (UnpricedCallPolicy.check(PriceOverride.of(config.getInputPricePer1M(), config.getOutputPricePer1M(),
+                    "userMemoryConfig.dream of agent " + LogSanitizer.sanitize(agentId)), config.getLlmProvider(), config.getLlmModel(), null,
+                    config.getMaxCostPerRun() > 0, "dream") != null) {
                 LOGGER.warnf("[DREAM] Consolidation for user %s skipped: the model is unpriced and strict pricing refuses it",
                         LogSanitizer.sanitize(userId));
                 break;

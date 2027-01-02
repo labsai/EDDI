@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import java.util.Objects;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LessonConfig;
@@ -289,6 +290,9 @@ public class LessonConsolidationService {
                     "The model call failed (" + config.llmProvider() + "/" + config.llmModel() + "): " + e.getMessage(), dryRun, considered.size(),
                     shown.size(), 0.0, List.of());
         }
+        // Logs a price that is not used; the amounts below drop it themselves.
+        PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M(),
+                "lessonConfig.consolidation of group " + LogSanitizer.sanitize(groupId));
         double spent = DreamService.estimateCost(llm, content.length(), config.inputPricePer1M(), config.outputPricePer1M());
         meterTenantCost(llm, content.length(), config);
 

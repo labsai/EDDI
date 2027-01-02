@@ -366,7 +366,7 @@ class AgentGroupStoreTest {
         c.setStanceSummary(new AgentGroupConfiguration.StanceSummaryConfig(160, "openai", "m", 1.0, 1e308));
         c.setLessonConfig(new AgentGroupConfiguration.LessonConfig(null, null, null, new AgentGroupConfiguration.LessonConsolidationConfig(
                 "openai", "m", Map.of(), null, Double.NaN, null, null, null, null, null)));
-        var service = new ServiceJudgeConfig("openai", "m", Map.of(), 10_000.01, null, null);
+        var service = new ServiceJudgeConfig("openai", "m", Map.of(), 1_000.01, null, null);
         var convergence = new AgentGroupConfiguration.ConvergenceConfig(true, 2, 0.8, "SERVICE", null, service);
         c.setPhases(List.of(new AgentGroupConfiguration.DiscussionPhase("P", AgentGroupConfiguration.PhaseType.OPINION, "ALL",
                 AgentGroupConfiguration.TurnOrder.SEQUENTIAL, AgentGroupConfiguration.ContextScope.FULL, false, null, 1, false, convergence)));
@@ -375,7 +375,7 @@ class AgentGroupStoreTest {
 
         for (String field : List.of("contextWindow.inputPricePer1M", "stanceSummary.outputPricePer1M",
                 "lessonConfig.consolidation.inputPricePer1M", "phases[0].convergence.service.inputPricePer1M")) {
-            assertTrue(message.contains(field + " must be a number between 0 and 10000"), field + " missing in: " + message);
+            assertTrue(message.contains(field + " must be a number between 0 and 1000 "), field + " missing in: " + message);
         }
     }
 

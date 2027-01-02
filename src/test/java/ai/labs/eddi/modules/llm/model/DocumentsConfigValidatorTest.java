@@ -67,8 +67,8 @@ class DocumentsConfigValidatorTest {
         var config = parse("{\"bridge\":{\"images\":{\"type\":\"openai\",\"inputPricePer1M\":1e12},"
                 + "\"audio\":{\"type\":\"openai\",\"pricePerMinute\":1e12}}}");
         var e = assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(config, PATH));
-        assertTrue(e.getMessage().contains(PATH + ".bridge.images.inputPricePer1M must be a number between 0 and 10000"), e.getMessage());
-        assertTrue(e.getMessage().contains(PATH + ".bridge.audio.pricePerMinute must be a number between 0 and 100 "), e.getMessage());
+        assertTrue(e.getMessage().contains(PATH + ".bridge.images.inputPricePer1M must be a number between 0 and 1000 "), e.getMessage());
+        assertTrue(e.getMessage().contains(PATH + ".bridge.audio.pricePerMinute must be a number between 0 and 10 "), e.getMessage());
     }
 
     /** The design leaves whose key is available in this version. */

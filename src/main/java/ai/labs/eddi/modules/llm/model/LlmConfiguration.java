@@ -371,8 +371,8 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * {@code ToolCostTracker.DEFAULT_TOOL_PRICES}. Keyed on the canonical built-in
          * slug (the same tokens as {@code builtInToolsWhitelist}), or on an individual
          * dispatch name for finer control — a dispatch-name entry wins over a slug
-         * entry for the same call. Negative values are clamped to 0.0; a save above 100
-         * is refused.
+         * entry for the same call. Negative values are clamped to 0.0; a save above the
+         * operator's maximum is refused.
          */
         private Map<String, Double> toolPricing;
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.rag.model;
 
 import ai.labs.eddi.configs.PriceSaveCheck;
 import ai.labs.eddi.engine.pricing.ConfiguredPrices;
+import ai.labs.eddi.utils.LogSanitizer;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -2067,12 +2068,10 @@ public class IngestionSource {
                         + "events it lost");
             }
             if (newInput) {
-                List<String> priceProblems = new ArrayList<>();
-                ConfiguredPrices.checkTokenPrice(costPerMillionTokens, "costPerMillionTokens of ingestion source '" + sourceName + "'",
-                        priceProblems);
-                ConfiguredPrices.checkUnitPrice(mediaCostPerItemUsd, "mediaCostPerItemUsd of ingestion source '" + sourceName + "'",
-                        priceProblems);
-                PriceSaveCheck.refuseOrWarn(priceProblems);
+                PriceSaveCheck.refuseOrWarn(priceProblems(sourceName));
+            } else {
+                priceProblems(sourceName).forEach(problem -> ConfiguredPrices.warnOnce(LogSanitizer.sanitize(problem)
+                        + ". The stored price is not charged as written"));
             }
             requireBudget(maxCostPerRunUsd, "maxCostPerRunUsd", sourceName);
             requireBudget(maxCostPerDayUsd, "maxCostPerDayUsd", sourceName);
@@ -2119,6 +2118,14 @@ public class IngestionSource {
 
         /** The smallest: one micro-dollar, the unit the budget ledger counts in. */
         public static final double MIN_BUDGET_USD = 0.000_001;
+
+        /** One message per price above its range. */
+        public List<String> priceProblems(String sourceName) {
+            List<String> problems = new ArrayList<>();
+            ConfiguredPrices.checkTokenPrice(costPerMillionTokens, "costPerMillionTokens of ingestion source '" + sourceName + "'", problems);
+            ConfiguredPrices.checkUnitPrice(mediaCostPerItemUsd, "mediaCostPerItemUsd of ingestion source '" + sourceName + "'", problems);
+            return problems;
+        }
 
         private static void requireBudget(Double value, String field, String sourceName) {
             if (value == null) {
@@ -2267,7 +2274,9 @@ public class IngestionSource {
         }
 
         public double mediaCostPerItemUsdOrDefault() {
-            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : ConfiguredPrices.clampPerCall(mediaCostPerItemUsd);
+            return mediaCostPerItemUsd == null
+                    ? DEFAULT_MEDIA_COST_PER_ITEM_USD
+                    : ConfiguredPrices.clampPerCall(mediaCostPerItemUsd, "a media item (mediaCostPerItemUsd of an ingestion source)");
         }
 
         public Double getMaxCostPerMonthUsd() {

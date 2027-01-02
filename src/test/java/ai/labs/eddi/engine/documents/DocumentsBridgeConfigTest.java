@@ -130,7 +130,7 @@ class DocumentsBridgeConfigTest {
     @DisplayName("a stored price above the range is not set, so the catalog or unpricedPolicy decides")
     void storedPriceAboveTheRangeIsNotSet() throws Exception {
         var tooHigh = EffectiveDocumentsConfig.resolve(parse("{\"bridge\":{\"images\":{\"type\":\"openai\",\"inputPricePer1M\":1e12},"
-                + "\"audio\":{\"type\":\"openai\",\"pricePerMinute\":101}}}"), DocumentSettings.none());
+                + "\"audio\":{\"type\":\"openai\",\"pricePerMinute\":11}}}"), DocumentSettings.none());
         assertNull(tooHigh.bridge().images().inputPricePer1M());
         assertNull(tooHigh.bridge().audio().pricePerMinute());
     }

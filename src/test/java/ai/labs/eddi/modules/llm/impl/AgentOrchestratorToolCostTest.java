@@ -518,7 +518,7 @@ class AgentOrchestratorToolCostTest {
         orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), task, memory);
 
         var costs = costTracker.getConversationCosts(CONVERSATION_ID);
-        assertEquals(100.0 * costs.getToolCallCount(), costs.getTotalCost(), 1e-9);
+        assertEquals(10.0 * costs.getToolCallCount(), costs.getTotalCost(), 1e-9);
         assertTrue(costs.getToolCallCount() > 0);
     }
 

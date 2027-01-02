@@ -64,7 +64,7 @@ class AgentStoreContinuationValidationTest {
         config.setUserMemoryConfig(memoryConfig);
 
         var e = assertThrows(IllegalArgumentException.class, () -> AgentStore.validateSettings(config));
-        assertTrue(e.getMessage().startsWith("userMemoryConfig.dream.outputPricePer1M must be a number between 0 and 10000"), e.getMessage());
+        assertTrue(e.getMessage().startsWith("userMemoryConfig.dream.outputPricePer1M must be a number between 0 and 1000 "), e.getMessage());
 
         assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
             AgentStore.validateSettings(config);

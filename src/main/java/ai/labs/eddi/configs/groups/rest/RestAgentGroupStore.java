@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
@@ -361,7 +362,8 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         requireMayUseSpaceReferences(config);
         requireMayAuthorProvider(config, null);
         TeamBudgetEditPolicy.check(null, config == null ? null : config.getTeamBudget(), teamBudgetAdminOnlyEdits, resourceAccessGuard);
-        Response response = restVersionInfo.create(config);
+        // The copy of a group that exists: a price stored before its range is logged.
+        Response response = LenientConfigWrite.call(() -> restVersionInfo.create(config));
         // Sync descriptor for the duplicate too
         URI location = response.getLocation();
         if (location != null) {

@@ -73,9 +73,10 @@ class IngestionPipelineCostTest {
 
     private static final String KB = "5a8b1c2d3e4f5a6b7c8d9e0f";
     /**
-     * USD per million tokens: the highest price a source may set, a cent per token.
+     * USD per million tokens: the highest price a source may set by default, a
+     * tenth of a cent per token.
      */
-    private static final double PRICE = 10_000.0;
+    private static final double PRICE = 1_000.0;
     private static final String BODY = "abcd".repeat(25);
 
     private InMemoryIngestionStateStore stateStore;
@@ -598,5 +599,30 @@ class IngestionPipelineCostTest {
         IngestionReport report = pipeline(one).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
 
         assertEquals(7 * PRICE / 1_000_000, report.costUsd(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a token count no text of this size can have is charged at its cap")
+    void implausibleReportedTokensAreCapped() {
+        reportedTokens = 2_000_000_000;
+        var one = new Texts();
+        one.ids = List.of("a");
+
+        IngestionReport report = pipeline(one).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertTrue(report.costUsd() >= 10_000 * PRICE / 1_000_000 && report.costUsd() < 11_000 * PRICE / 1_000_000,
+                String.valueOf(report.costUsd()));
+    }
+
+    @Test
+    @DisplayName("a dollar budget whose stored price is above the maximum stops the run, and the run names that price")
+    void storedPriceAboveTheMaximumIsNamed() {
+        var source = source(20_000.0, null);
+        source.getSettings().setMaxCostPerRunUsd(5.0);
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(0, report.documentsIngested());
+        assertTrue(report.toString().contains("settings.costPerMillionTokens must be a number between 0 and 1000"), report.toString());
     }
 }

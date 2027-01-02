@@ -55,7 +55,7 @@ class ModelCallBoundTest {
     void overflowingPriceIsNotAFreeBound() {
         // The highest allowed price with the largest token counts stays finite and
         // large.
-        double most = ModelCallBound.usd(new ModelPrices(10_000.0, 10_000.0), null, 50, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2,
+        double most = ModelCallBound.usd(new ModelPrices(1_000.0, 1_000.0), null, 50, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2,
                 Integer.MAX_VALUE);
         assertTrue(Double.isFinite(most) && most > 1e15, String.valueOf(most));
         assertTrue(new ModelPrices(1e308, 1e308).override().inputPer1M() == null, "unpriced, so unpricedPolicy decides");

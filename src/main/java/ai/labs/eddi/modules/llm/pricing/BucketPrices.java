@@ -4,7 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.pricing;
 
-import ai.labs.eddi.engine.pricing.ConfiguredPrices;
+import ai.labs.eddi.engine.pricing.ModelPriceCatalogValidator;
 import ai.labs.eddi.engine.pricing.model.LongContextTier;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 
@@ -22,8 +22,8 @@ import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
  * A cache price that is unknown is charged at the input price — conservative,
  * because over-counting is safe under a hard budget and under-counting is not.
  * A null input or output price contributes nothing for its bucket. Every price
- * outside {@link ConfiguredPrices}' range (not finite, negative, above the
- * maximum) is treated as null.
+ * outside the catalog's range (not finite, negative, above
+ * {@link ModelPriceCatalogValidator#MAX_PRICE}) is treated as null.
  */
 public record BucketPrices(Double input, Double output, Double cacheRead, Double cacheWrite) {
 
@@ -131,6 +131,6 @@ public record BucketPrices(Double input, Double output, Double cacheRead, Double
     }
 
     private static Double clean(Double price) {
-        return ConfiguredPrices.isOutOfRange(price) ? null : price;
+        return price != null && price >= 0 && price <= ModelPriceCatalogValidator.MAX_PRICE ? price : null;
     }
 }

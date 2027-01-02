@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.utils.LogCaptureSupport;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.TitleGeneration;
@@ -236,6 +237,22 @@ class ConversationTitleServiceTest {
 
             assertEquals(Optional.of(OrgId.DEFAULT), boundAtCharge.get());
             assertTrue(fallbacks.isEmpty(), "the quota key was read unbound at " + fallbacks);
+        }
+
+        @Test
+        @DisplayName("the title charge that uses up the budget is logged with its agent and amount")
+        void exhaustingChargeIsNamed() throws Exception {
+            enableLlmTitles();
+            when(summarizationService.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new SummarizationService.SummarizationResult("Vienna weather", 1_000_000, 0));
+            when(quotaService.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.denied("Monthly cost budget exceeded"));
+            var memory = conversation();
+            plainTurn(memory, "What is the weather in Vienna?", "Sunny.");
+
+            var logged = LogCaptureSupport.captureRecordsOf(ConversationTitleService.class, () -> service.afterTurn(memory, false));
+
+            assertTrue(logged.stream().anyMatch(line -> line.message().contains("$1.00 for a title by agent agent-1 (version 1)")),
+                    logged.toString());
         }
 
         @Test

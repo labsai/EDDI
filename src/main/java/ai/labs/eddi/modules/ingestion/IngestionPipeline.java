@@ -75,6 +75,7 @@ import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
+import ai.labs.eddi.modules.llm.pricing.ReportedUsage;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
@@ -6838,7 +6839,7 @@ public class IngestionPipeline {
             double usd = embedded.paidMediaCalls() * source.settings().mediaCostPerItemUsdOrDefault();
             if (body.estimatedTokens() > 0) {
                 Integer reported = embedded.reportedTokens();
-                chargedTokens = reported != null && reported > 0 ? reported : body.estimatedTokens();
+                chargedTokens = ReportedUsage.embeddingTokens(reported, body.estimatedTokens(), knowledgeBase.getEmbeddingProvider(), ragConfigId);
                 usd += priceOf(chargedTokens);
             }
             charge(usd, chargedTokens);

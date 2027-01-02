@@ -80,7 +80,7 @@ class ModelPriceResolverTest {
     }
 
     @ParameterizedTest
-    @ValueSource(doubles = {1e12, 1e308, 10_000.01, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -1})
+    @ValueSource(doubles = {1e12, 1e308, 1_000.01, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -1})
     void aStoredPriceOutsideTheRangeIsNotSet(double price) {
         // The catalog knows the model: its price, for both sides.
         PricedSpend known = ModelPriceResolver.price(PriceOverride.of(price, 1.0), usage("anthropic/claude-x", 1000, 100), CATALOG);
@@ -93,6 +93,33 @@ class ModelPriceResolverTest {
         assertEquals(PricedSpend.Source.UNPRICED, unknown.source());
         assertEquals(1, unknown.unpricedCalls());
         assertFalse(ModelPriceResolver.isPriced(own, "openai", "x", CATALOG));
+    }
+
+    @Test
+    void aNegativeCountIsNotNoUsage() {
+        PricedSpend wrapped = ModelPriceResolver.price(PriceOverride.of(1.0, 1.0), usage("openai/x", -2_094_967_296L, 0), CATALOG);
+        assertEquals(PricedSpend.Source.UNPRICED, wrapped.source());
+        assertEquals(1, wrapped.unpricedCalls());
+
+        var withDollars = usage("openai/x", 0, 0);
+        withDollars.put(MeteredTokenUsage.CATALOG_USD, 3.0);
+        assertEquals(3.0, ModelPriceResolver.price(PriceOverride.NONE, withDollars, CATALOG).usd(), EPS);
+    }
+
+    @Test
+    void aPricingObjectAboveTheMaximumIsNotUsed() {
+        var own = new PriceOverride(2.0, 10.0, new ModelPricing(5_000.0, null, null));
+        assertEquals(PriceOverride.of(2.0, 10.0), own);
+        var tier = new ModelPricing(0.1, null, new LongContextTier(null, 5_000.0, null, null, null));
+        assertEquals(PriceOverride.of(2.0, 10.0), new PriceOverride(2.0, 10.0, tier));
+    }
+
+    @Test
+    void aCatalogPriceMayBeAboveWhatAConfigurationCanSet() {
+        var catalog = PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "rare", 5_000.0, 5_000.0))),
+                UnpricedPolicy.ALLOW);
+        assertEquals(5.0, ModelPriceResolver.price(PriceOverride.NONE, usage("openai/rare", 1_000, 0), catalog).usd(), EPS);
     }
 
     @Test

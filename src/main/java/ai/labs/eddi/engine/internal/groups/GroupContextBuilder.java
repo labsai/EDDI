@@ -697,7 +697,8 @@ public class GroupContextBuilder {
                 ? "## Summary of entries 1-" + alreadyCovered + ":\n" + PeerContentGuard.fenced(previousSummary) + "\n\n## New entries:\n" + newSlice
                 : newSlice;
 
-        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(window.inputPricePer1M(), window.outputPricePer1M()),
+        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(window.inputPricePer1M(), window.outputPricePer1M(),
+                "contextWindow of group " + LogSanitizer.sanitize(gc.getGroupId())),
                 window.llmProvider(), window.llmModel(), null, false, "group_window") != null) {
             LOGGER.warnf(
                     "Group %s: tenant cost budget reached or summary model unpriced under strict pricing — plain truncation instead of a window summary",

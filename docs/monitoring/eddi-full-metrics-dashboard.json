@@ -21765,7 +21765,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_llm_calls_unpriced_total` — model calls that had no price ($0) by `provider`, `model`, `site`; `eddi_llm_pricing_refused_total` (query B) — calls the strict unpriced policy refused; `eddi_llm_pricing_explicit_zero_evaluations_total` (query C) — pricing evaluations at an explicit 0 on a hosted provider, whose spend no budget sees. Flat unpriced is the goal; add catalog prices for what shows up.",
+          "description": "`eddi_llm_calls_unpriced_total` — model calls that had no price ($0) by `provider`, `model`, `site`; `eddi_llm_pricing_refused_total` (query B) — calls the strict unpriced policy refused; `eddi_llm_pricing_explicit_zero_evaluations_total` (query C) — pricing evaluations at an explicit 0 on a hosted provider, whose spend no budget sees; `eddi_llm_usage_capped_total` (query D) — calls whose reported token count was above its cap and was charged at it; `eddi_llm_usage_estimated_total` (query E) — calls charged for an estimate because the provider reported no usage. Flat unpriced is the goal; add catalog prices for what shows up.",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -21805,6 +21805,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "explicit 0 price {{provider}}"
+            },
+            {
+              "refId": "D",
+              "expr": "sum by (provider, kind) (rate(eddi_llm_usage_capped_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "capped {{kind}} tokens {{provider}}"
+            },
+            {
+              "refId": "E",
+              "expr": "sum by (provider) (rate(eddi_llm_usage_estimated_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "estimated usage {{provider}}"
             }
           ],
           "fieldConfig": {

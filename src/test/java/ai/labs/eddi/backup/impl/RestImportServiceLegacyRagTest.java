@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import java.util.ArrayList;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,6 +81,37 @@ class RestImportServiceLegacyRagTest {
         config.setMinScore(1.5);
         config.setMaxResults(0);
         return config;
+    }
+
+    private static RagConfiguration withSourcePrice(Double maxCostPerRunUsd) {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://docs.example.com/");
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setCostPerMillionTokens(20_000.0);
+        settings.setMaxCostPerRunUsd(maxCostPerRunUsd);
+        var source = new IngestionSource();
+        source.setName("docs");
+        source.setWeb(web);
+        source.setSettings(settings);
+        var config = new RagConfiguration();
+        config.setName("kb");
+        config.setEmbeddingProvider("ollama");
+        config.setSources(new ArrayList<>(List.of(source)));
+        return config;
+    }
+
+    @Test
+    @DisplayName("a source price above the maximum imports with a warning, unless a dollar budget depends on it")
+    void sourcePriceAboveTheMaximum() {
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
+            importService.prepareImportedRag(withSourcePrice(null));
+            return null;
+        }));
+        var refused = assertThrows(IllegalArgumentException.class, () -> LenientConfigWrite.call(() -> {
+            importService.prepareImportedRag(withSourcePrice(5.0));
+            return null;
+        }));
+        assertTrue(refused.getMessage().contains("settings.costPerMillionTokens must be a number between 0 and 1000"), refused.getMessage());
     }
 
     @Test

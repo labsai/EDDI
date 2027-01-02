@@ -956,12 +956,31 @@ Read the catalog with `GET`, change it and send all of it back.
 
 ### Prices in configurations have a maximum
 
-*Affects configurations with a model price above 10,000 USD per 1M tokens, or a tool, audio-minute or media-item
-price above 100 USD.* Such a price is usually a typing error. Saving it is now refused with `400`. An agent that already
-has one still deploys, with a warning that names the field, but the price is no longer charged as written: a model or
-audio price is ignored (the price catalog applies, otherwise the call is unpriced, and is refused if `unpricedPolicy`
-refuses unpriced calls), and a tool or media-item price is charged as 100 USD. Correct the price and save. See
+*Affects configurations with a model price above 1,000 USD per 1M tokens, or a tool, audio-minute or media-item
+price above 10 USD.* Look for such prices before you upgrade. If one is right, raise
+`eddi.llm.pricing.max-configured-price-per-1m` (up to 10,000) or `eddi.llm.pricing.max-configured-price-per-unit` (up to 100).
+Otherwise correct it. Until then:
+
+- An LLM task, title, Dream, group or audio price above the maximum is ignored, with its partner: if only
+  `inputPricePer1M` is too high, `outputPricePer1M` is not used either. The price catalog applies. **Without a catalog entry the
+  agent runs at 0 USD and no longer counts against any budget**, unless `unpricedPolicy` refuses unpriced calls.
+- A tool or media-item price above the maximum is charged at the maximum.
+- A knowledge base source with a dollar budget whose price is ignored, and whose embedding model the catalog does not
+  know, stops running. Importing such a knowledge base fails.
+- **Every later save of that agent, group or knowledge base is refused** with `400` until the price is corrected, also when you
+  change something else.
+- A negative price in a guardrail now also voids the other price of the pair. Before, only the negative one was ignored.
+
+The deployment's warnings or the log name the document. See
 [The range of a configured price](model-pricing.md#the-range-of-a-configured-price).
+
+### Token counts from providers are checked
+
+*Affects every model call that is priced.* A count far above what the call can have used is charged at a cap, and a call whose
+provider reports no usage is now charged for an estimate; it used to cost nothing. Costs rise for providers
+that leave usage out, for example some OpenAI-compatible servers when streaming. When the requested and the reported model
+both have a catalog entry, the cheaper one now applies instead of the reported one. See
+[Reported token counts are checked](model-pricing.md#reported-token-counts-are-checked).
 
 ### Date filters on knowledge bases need a re-ingest
 

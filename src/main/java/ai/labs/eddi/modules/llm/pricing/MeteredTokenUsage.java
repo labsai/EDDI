@@ -149,10 +149,11 @@ public class MeteredTokenUsage extends TokenUsage {
         MeteredTokenUsage y = metered(b);
         String model = Objects.equals(x.pricingModel, y.pricingModel) ? x.pricingModel : MIXED;
         return new MeteredTokenUsage(add(x.inputTokenCount(), y.inputTokenCount()), add(x.outputTokenCount(), y.outputTokenCount()),
-                add(x.totalTokenCount(), y.totalTokenCount()), x.cacheReadTokens + y.cacheReadTokens, x.cacheWriteTokens + y.cacheWriteTokens,
-                x.reasoningTokens + y.reasoningTokens, x.lcInputTokens + y.lcInputTokens, x.lcCacheReadTokens + y.lcCacheReadTokens,
-                x.lcCacheWriteTokens + y.lcCacheWriteTokens, x.lcOutputTokens + y.lcOutputTokens, model, x.calls + y.calls,
-                x.uncataloguedCalls + y.uncataloguedCalls, x.catalogUsd + y.catalogUsd);
+                add(x.totalTokenCount(), y.totalTokenCount()), plus(x.cacheReadTokens, y.cacheReadTokens),
+                plus(x.cacheWriteTokens, y.cacheWriteTokens), plus(x.reasoningTokens, y.reasoningTokens), plus(x.lcInputTokens, y.lcInputTokens),
+                plus(x.lcCacheReadTokens, y.lcCacheReadTokens), plus(x.lcCacheWriteTokens, y.lcCacheWriteTokens),
+                plus(x.lcOutputTokens, y.lcOutputTokens), model, plus(x.calls, y.calls), plus(x.uncataloguedCalls, y.uncataloguedCalls),
+                x.catalogUsd + y.catalogUsd);
     }
 
     @Override
@@ -193,7 +194,20 @@ public class MeteredTokenUsage extends TokenUsage {
         if (a == null && b == null) {
             return null;
         }
-        return (a != null ? a : 0) + (b != null ? b : 0);
+        return plus(a != null ? a : 0, b != null ? b : 0);
+    }
+
+    /**
+     * Saturating: a sum past {@code int} used to wrap to a negative count, which
+     * was charged as nothing.
+     */
+    public static int plus(int a, int b) {
+        return saturated((long) a + b);
+    }
+
+    /** {@code value} as an {@code int}, held to its range. */
+    static int saturated(long value) {
+        return (int) Math.clamp(value, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
     @Override

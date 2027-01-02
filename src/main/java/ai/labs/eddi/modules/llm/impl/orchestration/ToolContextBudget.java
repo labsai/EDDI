@@ -263,7 +263,7 @@ public class ToolContextBudget {
     }
 
     private static Integer sumInt(Integer a, Integer b) {
-        return (a != null ? a : 0) + (b != null ? b : 0);
+        return MeteredTokenUsage.plus(a != null ? a : 0, b != null ? b : 0);
     }
 
     /**
