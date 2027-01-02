@@ -1,0 +1,2 @@
+Recognises a call refused because it sends a host-restricted vault secret outside
+a credential header or parameter, and names the two ways to fix it.

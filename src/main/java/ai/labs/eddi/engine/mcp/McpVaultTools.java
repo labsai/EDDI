@@ -59,7 +59,8 @@ public class McpVaultTools {
 
     @Tool(name = "list_vault_keys", description = "Administrators only. List the secret names stored in the vault for a tenant, with "
             + "description, created/last-accessed/rotated times, allowedAgents (which agents may resolve it), allowedHosts (where it "
-            + "may be sent; unrestrictedDestination when none) and which configurations reference it. Never returns a value or a "
+            + "may be sent; unrestrictedDestination when none), sendAsData (whether an httpcall may send it "
+            + "outside credential headers and query parameters) and which configurations reference it. Never returns a value or a "
             + "checksum. Reference a secret in a configuration as ${vault:<keyName>}. Storing or granting secrets is done in the "
             + "Manager (Secrets), never by a tool.")
     public String listVaultKeys(@ToolArg(description = "Tenant id (default: default)", required = false) String tenantId) {

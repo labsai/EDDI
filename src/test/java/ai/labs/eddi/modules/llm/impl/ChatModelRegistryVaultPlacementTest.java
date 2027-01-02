@@ -11,6 +11,8 @@ import ai.labs.eddi.modules.llm.impl.builder.AnthropicLanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.VaultReferencePlacement.MisplacedVaultReferenceException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -158,6 +160,35 @@ class ChatModelRegistryVaultPlacementTest {
         assertThrows(MisplacedVaultReferenceException.class,
                 () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "baseUrl", "https://x.example/${eddivault:any-secret}"),
                         SecretAccess.outsideAgentGrants("test")));
+    }
+
+    /**
+     * Second round of the 2027-01-01 review: an OpenRouter key sent as
+     * {@code X-Title} is shown as the app's name, in a task as in an httpcall.
+     */
+    @Test
+    @DisplayName("a secret restricted to hosts is refused in a custom header that is no credential, before anything is resolved")
+    void restrictedSecretInACustomHeader() throws Exception {
+        var secrets = mock(ISecretProvider.class);
+        when(secrets.isAvailable()).thenReturn(true);
+        when(secrets.getMetadata(any()))
+                .thenReturn(new SecretMetadata("default", "openrouter-key", null, null, null, null, "", List.of("*"), List.of("openrouter.ai")));
+        registry.vaultDataPlacement = new VaultDataPlacement(secrets, "enforce");
+        Map<String, String> params = Map.of("apiKey", "${vault:openrouter-key}", "customHeaders", "{\"X-Title\":\"${vault:openrouter-key}\"}");
+        var access = SecretAccess.outsideAgentGrants("test");
+
+        for (var refusal : List.of(
+                assertThrows(VaultDataPlacement.DataPlacementException.class, () -> registry.getOrCreate("openai", params, access)),
+                assertThrows(VaultDataPlacement.DataPlacementException.class, () -> registry.getOrCreateStreaming("openai", params, access)),
+                assertThrows(VaultDataPlacement.DataPlacementException.class, () -> registry.resolveForSideModel("openai", params, access)))) {
+            assertTrue(refusal.getMessage().contains("LLM provider 'openai' puts ${vault:openrouter-key} in header 'X-Title'"), refusal.getMessage());
+        }
+        verify(secretResolver, never()).resolveSecrets(any(), any());
+
+        assertNotNull(registry.getOrCreate("openai",
+                Map.of("apiKey", "${vault:openrouter-key}", "customHeaders", "{\"X-Api-Key\":\"${vault:openrouter-key}\"}"), access));
+        registry.vaultDataPlacement = new VaultDataPlacement(secrets, "warn");
+        assertNotNull(registry.getOrCreate("openai", params, access));
     }
 
     @Test

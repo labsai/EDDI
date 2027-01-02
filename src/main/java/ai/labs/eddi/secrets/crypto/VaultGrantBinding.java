@@ -58,6 +58,9 @@ public final class VaultGrantBinding {
     /** The label the tag key is derived under. */
     public static final String KEY_LABEL = "eddi-vault-grant-binding|v1";
 
+    /** What a {@link #sendAsDataTag} covers; no {@link Field} has this label. */
+    private static final String SEND_AS_DATA_LABEL = "send-as-data";
+
     /** Which of the two lists a tag covers. */
     public enum Field {
         AGENTS("agents"), HOSTS("hosts");
@@ -108,7 +111,28 @@ public final class VaultGrantBinding {
         if (!wellFormed(field, list)) {
             throw new IllegalArgumentException("A grant list with an entry that is not text cannot be tagged");
         }
-        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(hmac(key, encode(field, tenantId, keyName, list)));
+        return tagOf(key, encode(field.label, tenantId, keyName, list));
+    }
+
+    private static String tagOf(byte[] key, byte[] data) {
+        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(hmac(key, data));
+    }
+
+    /**
+     * The stored form of "the secret of the row {@code tenantId/keyName} may be
+     * sent as data" ({@link SecretMetadata#sendAsData}). The tag <em>is</em> the
+     * permission: nothing else is stored, and a row without it does not have the
+     * permission. So a database change alone cannot grant it, and there is no value
+     * next to a tag that could disagree with it.
+     */
+    public static String sendAsDataTag(byte[] key, String tenantId, String keyName) {
+        return tagOf(key, encode(SEND_AS_DATA_LABEL, tenantId, keyName, List.of("true")));
+    }
+
+    /** Whether {@code storedTag} is {@link #sendAsDataTag} of that row. */
+    public static boolean permitsSendAsData(byte[] key, String tenantId, String keyName, String storedTag) {
+        return storedTag != null && MessageDigest.isEqual(sendAsDataTag(key, tenantId, keyName).getBytes(StandardCharsets.UTF_8),
+                storedTag.getBytes(StandardCharsets.UTF_8));
     }
 
     /** How {@code storedTag} relates to {@code list}. Constant-time on the tag. */
@@ -129,8 +153,8 @@ public final class VaultGrantBinding {
      * Every part is length-prefixed with its UTF-8 byte length, so no choice of
      * tenant, key name or entry can make two different rows or lists encode alike.
      */
-    private static byte[] encode(Field field, String tenantId, String keyName, List<String> list) {
-        StringBuilder data = new StringBuilder("eddi-vault-grant|v1|").append(field.label).append('|');
+    private static byte[] encode(String label, String tenantId, String keyName, List<String> list) {
+        StringBuilder data = new StringBuilder("eddi-vault-grant|v1|").append(label).append('|');
         part(data, tenantId == null ? "" : tenantId);
         part(data, keyName == null ? "" : keyName);
         TreeSet<String> entries = new TreeSet<>();

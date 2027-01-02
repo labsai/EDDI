@@ -534,6 +534,24 @@ class MongoSecretPersistenceTest {
         assertThrows(PersistenceException.class, () -> persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null, "g1:agents-tag"));
     }
 
+    @Test
+    @DisplayName("updateSecretSendAsData — one field, no upsert; a stored value that is not text is no permission")
+    void updateSecretSendAsDataIsOneField() {
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class)))
+                .thenReturn(new Document("sendAsDataTag", true));
+
+        var before = persistence.updateSecretSendAsData(TENANT, "my-key", "g1:tag").orElseThrow();
+
+        assertNull(before.getSendAsDataTag());
+        assertTrue(before.getUnreadableFields().isEmpty());
+        var update = ArgumentCaptor.forClass(Bson.class);
+        verify(secretsCollection).findOneAndUpdate(any(Bson.class), update.capture());
+        BsonDocument set = update.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry())
+                .getDocument("$set");
+        assertEquals(Set.of("sendAsDataTag"), set.keySet());
+        assertEquals(new BsonString("g1:tag"), set.getString("sendAsDataTag"));
+    }
+
     // ==================== touchLastAccessed ====================
 
     @Test

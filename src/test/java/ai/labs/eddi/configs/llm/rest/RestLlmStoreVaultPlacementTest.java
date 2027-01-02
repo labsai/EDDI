@@ -16,6 +16,8 @@ import ai.labs.eddi.modules.llm.impl.builder.AnthropicLanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.secrets.VaultDataPlacement;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
@@ -38,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -91,6 +94,27 @@ class RestLlmStoreVaultPlacementTest {
         assertThrows(BadRequestException.class, () -> rest.updateLlm(ID, 1, exploit));
         verify(llmStore, never()).create(any());
         verify(llmStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a secret restricted to hosts in a custom header that is no credential is refused, naming the header")
+    void dataInACustomHeaderIsRefused() throws Exception {
+        var placement = mock(VaultDataPlacement.class);
+        when(placement.mode()).thenReturn(VaultGrantGate.Mode.ENFORCE);
+        when(placement.isKnownUnsendable(any())).thenReturn(true);
+        rest.vaultReferencePlacementGuard.useVaultDataPlacement(placement);
+        var title = config("openai", Map.of("customHeaders", "{\"X-Title\":\"${vault:k}\"}"));
+
+        var refused = assertThrows(BadRequestException.class, () -> rest.updateLlm(ID, 1, title));
+        assertTrue(refused.getMessage().contains("tasks[0].parameters puts ${vault:k} in header 'X-Title'"), refused.getMessage());
+        verify(llmStore, never()).update(anyString(), anyInt(), any());
+
+        // A credential header, one that depends on a template, and the warn mode pass.
+        rest.updateLlm(ID, 1, config("openai", Map.of("customHeaders", "{\"X-Api-Key\":\"${vault:k}\"}")));
+        rest.updateLlm(ID, 1, config("openai", Map.of("customHeaders", "{\"Authorization\":\"{properties.scheme} ${vault:k}\"}")));
+        when(placement.mode()).thenReturn(VaultGrantGate.Mode.WARN);
+        rest.updateLlm(ID, 1, title);
+        verify(llmStore, times(3)).update(eq(ID), eq(1), any());
     }
 
     @Test

@@ -48,13 +48,13 @@ ${vault:tenantId/keyName}
 ```
 
 - **tenantId** — tenant namespace (e.g., `default`, `acme-corp`)
-- **keyName** — the secret name (e.g., `openai-api-key`)
+- **keyName** — the secret name (e.g., `openai-api-key`). Dots are part of the name (`setup.demo.apiKey`). In an httpcall a name with two dots in a row, or a dot at either end, is refused: the template engine does not keep it as written. The same holds for a variable name
 
 ### Where Vault References Work
 
 | Configuration Type                    | Fields Resolved                        |
 | ------------------------------------- | -------------------------------------- |
-| **HTTP Calls** (`httpcalls.json`)     | URL, headers, body, query parameters   |
+| **HTTP Calls** (`httpcalls.json`)     | URL, headers, body, query parameters; a secret restricted by `allowedHosts` only as the credential of a header or query parameter, unless it [allows more](#where-in-an-httpcall-a-secret-may-go-sendasdata) |
 | **LangChain** (`langchain.json`)      | The provider's credential parameters only — see below |
 | **RAG** (`rag.json`)                  | `embeddingParameters.apiKey`; `storeParameters` |
 | **Property Setter** (`property.json`) | Values with `scope: secret` auto-vault |
@@ -69,7 +69,7 @@ In the parameters of a chat model (an LLM task, a cascade step, a judge model, a
 
 | Provider type | Parameters that may hold a reference |
 | --- | --- |
-| `openai`, the OpenAI-compatible presets, `openai-compatible` | `apiKey`, `customHeaders`, `customQueryParams` (for a gateway that authenticates with a query key such as `?api-key=`) |
+| `openai`, the OpenAI-compatible presets, `openai-compatible` | `apiKey`, `customHeaders`, `customQueryParams` (for a gateway that authenticates with a query key such as `?api-key=`). For a secret restricted to hosts, which entries of the two maps may hold it is a [further rule](#where-in-an-httpcall-a-secret-may-go-sendasdata), for every provider |
 | `anthropic`, `gemini`, `mistral` | `apiKey`, `customHeaders` |
 | `azure-openai` | `apiKey`, `nonAzureApiKey`, `customHeaders` |
 | `huggingface` | `accessToken` |
@@ -237,7 +237,9 @@ three-byte groups and everything in front of the secret shifts the alignment. So
 connection's header is found verbatim, as its base64 token and through its decoded password, but a
 base64 blob that merely *contains* a secret among other data is not. This redaction protects later
 readers of a conversation — team members, exports, logs — from a secret an API echoes back by
-accident. It is not a defence against the target server, which received the secret anyway.
+accident. It is not a defence against the target server, which received the secret anyway, nor against
+the author of a call who has that server re-spell it. That is why a secret restricted to hosts is sent as anything
+but a credential only when it [allows it](#where-in-an-httpcall-a-secret-may-go-sendasdata).
 
 The plaintext EDDI substitutes is redacted by value from everything it records about the request:
 the request record in conversation memory, the HITL approval preview and the request log line. The
@@ -543,11 +545,66 @@ curl -X PUT "$EDDI/secretstore/secrets/default/openai-key/grant" \
 - **A Slack integration's `botToken` is held to `slack.com`.** The channel router checks a vaulted `botToken` against `https://slack.com/api/` before resolving it, for channel integrations and legacy agent channel connectors alike; a token whose list does not name `slack.com` is withheld — the integration cannot post, and a `[SECURITY]` WARN names the secret and the integration. Signing secrets are never sent anywhere and are not checked.
 - **Enforced where the reference is resolved for an outbound request**, because that is the only moment the destination is known: an HTTP call (`httpcalls.json` — URL, headers, body and query parameters are all collected and checked against the fully resolved target URL before anything is sent), an LLM provider's configured endpoint (every parameter in `langchain.json` that names one: any key ending in `url` such as `baseUrl` or `serverUrl`, `uri`, `endpoint`, Vertex's `apiEndpoint`, `apiBase`, `api_base`, `host` or `hostname`, compared case-insensitively; for an OpenAI-compatible preset without `baseUrl`, the preset URL its `region` selects), an embedding model's endpoint parameters in a RAG configuration (the same keys; one the provider does not honour is checked first, then refused as unsupported), every host a vector store connects to (pgvector and Qdrant `host:port`, the Elasticsearch `serverUrl`, the Chroma `baseUrl`, each host of a MongoDB Atlas connection string, its `proxyHost` included — checked after the string is decrypted, since it is often the secret itself, and before anything connects; for `mongodb+srv://` that is the SRV name, which is the entry to list: the driver resolves it to replica-set hosts only within that name's parent domain, so the list trusts whoever controls that DNS zone), an MCP server's `url` for a static `apiKey`, and an A2A peer's URL — for a task call, the endpoint the peer's agent card announced, which need not be the configured host. A refusal names the reference, the destination and the list — none of them a secret — and the `PUT …/grant` call that fixes it; the call, the build or the discovery fails (an MCP server is reported as `INVALID_CONFIGURATION`), the key is not sent. A list that cannot be read is treated the same way: a key whose destinations are unknown is not a key that may go anywhere.
 - **A restricted secret cannot be a test secret.** An agent test suite hands the value of a `secretContext` reference to the agent under test in plain text, so a secret with a host list is refused there, when the suite is saved, when a run is started and again before a case resolves it — see [Agent testing](agent-testing.md).
+- **A secret pinned to hosts travels only as the credential of a header or a query parameter,** unless it also has `sendAsData`: an allowed host could hand it back to the author of the call otherwise. See [Where in an httpcall a secret may go](#where-in-an-httpcall-a-secret-may-go-sendasdata).
 - **Absent or empty means any destination.** That is what every secret stored before the field existed has, so adding the field changes nothing for those until an operator sets it. `[]` or `["*"]` on the grant endpoint removes a restriction; an omitted field on a rotation or a grant edit keeps the stored list.
 - **Changing the list evicts what was built with the old one.** Models, embedding models and stores and MCP clients are checked when they are built and then cached, so a grant edit that sets `allowedHosts` also invalidates the secret's cache entry, and every cache listening for that rebuilds — re-checking — on next use. A cached chat model whose parameters reach a secret through a `${vars:…}` variable cannot be matched to the secret, so every variable-bearing chat model is evicted along with it.
 - **A provider's default endpoint is checked too.** An LLM or embedding configuration with *no* endpoint parameter sends to the provider's own default host — and the editor chooses the provider `type`, so a key restricted to `api.openai.com` could otherwise go to `api.anthropic.com` by switching the type and leaving `baseUrl` out. The default is checked like a configured endpoint: `api.openai.com` (`openai`; `azure-openai` whenever `nonAzureApiKey` is set, which sends there even with an `endpoint`, and without an `endpoint`), `api.anthropic.com`, `generativelanguage.googleapis.com` (`gemini`), `api.mistral.ai`, `router.huggingface.co` (`huggingface`), `huggingface.co` (`jlama`'s model download, which `authToken` authenticates), `bedrock-runtime.<region>.amazonaws.com` (`us-east-1` when no `region`), `<location>-aiplatform.googleapis.com` (`gemini-vertex`), `localhost:11434` (`ollama`); for embeddings also `api.cohere.ai` and Vertex's `us-central1` default. An OpenAI-compatible preset is checked against the URL its `region` selects — also when the configuration carries an `endpoint`-style key the preset does not read. A secret **without** `allowedHosts` is unaffected.
 - **Returned in the metadata** (`GET …/{tenantId}/{keyName}`, the list endpoint, the grant response, and a space's secret list) as `allowedHosts`. The Manager's Secrets page shows a restricted secret's hosts under its agent grant and edits them in the **Access** dialog, which sends the list only when it changed (removing every host sends `[]`).
 - **Secrets that are still open are named at startup.** Every secret vaulted before the setup wizard started setting `allowedHosts` — and any an admin stored without it — may still be sent anywhere. Nothing narrows them automatically (only you know which host a key belongs to, and a wrong guess breaks a working agent). Instead, when the vault is enabled, `UnrestrictedSecretsCheck` scans the current version of every LLM, MCP-calls, RAG, httpcalls, parser and channel configuration for `${vault:…}` references after boot and logs **one** `[SECURITY]` WARN listing each referenced secret without `allowedHosts` as `tenant/key`, the configurations that use it, and the `PUT …/grant` call above. The list endpoint (`GET /secretstore/secrets/{tenantId}`) carries the same information per entry: `unrestrictedDestination: true` when `allowedHosts` is empty (live), and `referencedBy`, the configurations the last complete scan found (absent until one has finished — also after a scan that could not read every configuration, which says so in a second `[SECURITY]` WARN rather than report a shorter list as complete). The scan does not follow `${vars:…}` or `${connection:…}` indirection and reads current configuration versions only.
+
+### Where in an httpcall a secret may go (`sendAsData`)
+
+`allowedHosts` protects a key from **other hosts**. It does not protect it from the **author of a call** to an allowed host. What an API takes as input it may return in another spelling (every LLM API does: "repeat this with a space between the characters"), store, or forward: a Slack token sent as the `text` of `chat.postMessage` arrives in the author's own channel. The [echo redaction](#secret-references) looks for the exact value and its usual encodings in the response, which helps against none of that. So a secret restricted by `allowedHosts` is sent only where it is unmistakably the **credential** of the request. Anywhere else it is sent as **data**, and that needs `sendAsData: true` on the secret:
+
+| Place | Without `sendAsData` |
+| --- | --- |
+| A header with a credential name whose value is the reference alone, or one scheme word and the reference (`Bearer ${vault:k}`, `ApiKey ${vault:k}`, `Basic ${vault:k}`) | Sent |
+| `Authorization` and `Proxy-Authorization` with a scheme that has parameters: `Token token=${vault:k}`, `PVEAPIToken=user@pam!id=${vault:k}`, `key="${vault:k}", secret="${vault:s}"` | Sent, within the limits below |
+| `Cookie`: each reference is the whole value of a `name=value` pair | Sent |
+| A query parameter with a credential name whose value is the reference alone (`queryParams`, or after the `?` of `path`) | Sent |
+| Any other header (`User-Agent`, `X-Title`, `X-Request-Id`, and also a vendor's own `X-Amp-Id`) | Refused |
+| A credential header or parameter with other text around the reference, or a line break or another control character in a header | Refused |
+| Any other query parameter (`q`, `text`, `channel`) | Refused |
+| The request body; the URL before the `?`, host included | Refused |
+
+**Credential header names** are the ones for which EDDI hides a literal: a name that contains `token`, `secret`, `password`, `credential`, `signature` or `cookie`, one with the word `auth`, `authorization`, `session` or `sig`, and one that ends in `key` (`X-Api-Key`, `Ocp-Apim-Subscription-Key`). In addition names ending in `passphrase`, names with the word `jwt`, and `CF-Access-Client-Id`. Not among them, although the name reads like it: a name with the word `meta`, `forward`, `forwarded` or `property` (the author of the call makes up the rest of such a name), `Idempotency-Key`, cache, surrogate, routing and partition keys, and a session id, name or path. **For a vendor header with an unusual name** an administrator allows the secret as data.
+
+**In `Authorization` and `Proxy-Authorization`** other text may stand around the references when the configuration wrote all of it (no template expression or section in the value; a `${vars:…}` is fine), it is at most 64 characters in total, and each reference is a whole parameter value: after the start, a space, `=`, `:`, `!`, `,` or `"`, and before the end, a space, `,`, `;` or `"`. In the custom headers of a model this form is not available.
+
+Why so little text: a host may echo a value cut to a fixed length, and only the whole secret is recognised and removed from an answer. Text in front of the reference moves the cut into the secret. With a limit of 100 characters and a key of 51, 50 characters of padding leave 50 of the 51 readable.
+
+A credential name for a query parameter is the one for which a [configuration read](#configuration-read-redaction) hides a literal: `key`, `api_key`, `token`, `access_token`, `sig`, `signature`, `subscription-key`, `password` and the like; `appid` counts as well. A name with a `[` or a `.` does not (`metadata[token]`): what stands inside such a container is a name the author makes up.
+
+For **Basic authentication** store the base64 of `user:password` as the secret and write `Basic ${vault:k}`, or use a [`BASIC` connection](connections.md), which builds the header from a user name and a vaulted password.
+
+**The rule applies to secrets restricted by `allowedHosts` only.** One without a host list can already be sent to any host in a header by whoever may use it, so refusing it elsewhere would protect nothing. It starts to apply when you pin the secret to hosts.
+
+**An LLM task is held to the same rule** in `customHeaders` and `customQueryParams`, in the task, a cascade step, the judge model and a model-backed guardrail: each entry is judged as the header or query parameter it is sent as. Under `enforce` a save is a `400` and the model is not built. A parameter that is one reference and nothing else names a secret that holds the whole JSON object, header names included; that is accepted. An agent is still deployed, and the refusal comes with the turn that builds the model.
+
+The same holds for a `${vars:…}` that expands to a vault reference. A refused call fails **before anything is sent**, with an error that names the call, the field, the secret and the call below; a tool call that needs approval is refused before anybody is asked. Saving an httpcalls configuration in which such a reference is certain to be sent as data is a `400` naming the field. Where that depends on a `${vars:…}`, a template expression or a `{#if}`, the save goes through and the call is judged when it runs. A secret that does not exist yet, or one of a [space](#secrets-that-belong-to-a-space) (`${vault:<tenant>/…}`), does not stop a save: that call is refused when it runs.
+
+Some APIs take a credential nowhere else: an OAuth token endpoint that wants `client_secret` in the form body, a webhook URL or a bot API with the token in the path, a vendor header with an unusual name. An administrator allows it per secret, without needing its value:
+
+```bash
+# allowedAgents is required on this endpoint and replaces the grant: send the secret's current list
+curl -X PUT "$EDDI/secretstore/secrets/default/crm-client-secret/grant" \
+  -H 'Content-Type: application/json' \
+  -d '{"allowedAgents": ["*"], "sendAsData": true}'
+```
+
+`sendAsData` can also be sent when the secret is created. It is `false` unless somebody set it, is returned in the metadata, the listing and the grant response, and is kept by a rotation, a grant edit and a host edit that do not send it; `false` takes it away. Every change is in the audit ledger with the grant. Whoever may write an httpcall with such a secret should be trusted to read it, so narrow its `allowedAgents` and `allowedHosts` too. A [space's secret](#secrets-that-belong-to-a-space) gets it the same way, from an `eddi-admin` under the space's tenant; the space endpoints do not accept it. The setup wizard never sets it: it writes the `apiAuth` it vaults into a header, and refuses an `apiAuthHeader` that is no credential header before it stores anything. In the database the permission is a [keyed tag](#grant-lists-are-tagged), so it cannot be granted there; a tag that no longer verifies (after a lost master key, for example) means "not allowed", and it is set again with the call above.
+
+- **What is left.** The rule goes by names and shapes, so it cannot stop an allowed host from treating a credential as content:
+  - a host that echoes request headers or credential-named parameters in another form, cut short, or stores them where the author can read them;
+  - a credential-named parameter that the host *forwards*. GitLab's `POST /projects/:id/hooks?url=…&token=…` sends that `token` in plain text to `url`, so a token pinned to `gitlab.com` reaches whoever owns the project the call names;
+  - a header that contains a credential word and is content on that host. Known families are left out of the credential names: `Upstash-Forward-<Name>`, which QStash sends on to the destination as `<Name>`, and `Helicone-Property-<Name>`, which Helicone shows in its request table. Another host may have one that EDDI does not know;
+  - a cookie of any name.
+
+  Restrict such a secret to agents whose authors may know it, or do not use it with that host.
+- **Pinning a secret later can cut off a call.** When a `PUT …/grant` gives an unrestricted secret its first `allowedHosts`, every httpcall and model that sends it as data is refused from then on. The response names the stored ones (`configurationsSendingAsData`, at most 100; `configurationsSendingAsDataComplete: false` when the list was cut or something could not be read), also with `?dryRun=true`. Send `sendAsData: true` in the same request to keep them working. Setting `allowedHosts` by storing the secret again (`PUT /{tenantId}/{keyName}`), or through a space, does not list them; the next start does.
+- **Values a user typed in the conversation** (`scope: secret`, [auto-vaulted](#secret-input-agent-conversations)) have no `allowedHosts`, so a login call can post them.
+- **`eddi.vault.data-placement`** decides what a violation costs: `enforce` (the default), `warn` (the call is sent and logged once per call) or `off`. An unrecognised value fails startup.
+- **At startup**, unless the rule is `off`, one `[SECURITY]` WARN names every stored httpcalls and LLM configuration whose requests are refused, or would be under `enforce`. Like the grant response, it reads the current version of each configuration and the versions that deployed agents pin, with `${vars:…}` expanded and every branch of a template taken as sent. A credential header or parameter with `{#…}` sections is judged for each branch by itself. Two sections side by side are not judged together, nor is a reference written inside an expression (`{a ?: '${vault:k}'}`), so a call refused for that alone is not named. Not read: the models of an agent's dream, a group, a knowledge base or a channel; an agent deployed on another node with `autoDeploy=false`, and a version that only a [group's approved-result action](group-approved-result-actions.md) pins.
 
 ### Grant lists are tagged
 
@@ -903,6 +960,11 @@ eddi.vault.cache-max-size=1000
 # off | warn | enforce (default). See "Agent Grants" above.
 eddi.vault.grant-enforcement=enforce
 
+# Whether an httpcall may send a secret restricted to hosts as data (body, path, a header or
+# query parameter that is not a credential) when the secret does not allow it (sendAsData): off | warn | enforce (default).
+# See "Where in an httpcall a secret may go" above.
+eddi.vault.data-placement=enforce
+
 # Whether agent setup reuses a vault entry that already holds the same
 # plaintext key: checksum (default) | never.
 # See "Reusing one key across agents" below.
@@ -1039,7 +1101,9 @@ Every editor can read the LLM configuration that holds the reference, so a key s
 
 Under `eddi.vault.grant-enforcement=enforce` (the default) a secret is never stored open by accident: when the request names no endpoint and the provider has none setup knows (`azure-openai` without an endpoint, for one), the setup is refused with a **400** before anything is written, and the message says to pass the endpoint, a host list, or `["*"]`. Under `warn` and `off` the secret is stored open and a `[SECURITY]` warning is logged. A configuration that names no endpoint uses the provider's own default, which is checked against the list like a configured endpoint (see [A provider's default endpoint is checked too](#destination-allow-list-allowedhosts)), so the default hosts above are also what the agent needs in order to work.
 
-Plaintext reuse (below) follows the same rule: an existing entry holding the same key is reused only when it is restricted to the same hosts — an `["*"]` request reuses only an open entry — so a key vaulted open by an earlier release is not handed to new agents; a restricted copy is stored instead. An entry named in `vaultKeyName` that already exists, or a `${vault:…}` reference passed as `apiKey`, is used as it is: that entry is the administrator's own, restricted however they left it. Narrow an older open entry with `PUT /secretstore/secrets/{tenant}/{key}/grant {"allowedAgents": ["*"], "allowedHosts": [...]}`.
+Plaintext reuse (below) follows the same rule: an existing entry holding the same key is reused only when it is restricted to the same hosts — an `["*"]` request reuses only an open entry — and not marked `sendAsData`, so a key vaulted open by an earlier release is not handed to new agents; a restricted copy is stored instead. An entry named in `vaultKeyName` that already exists, or a `${vault:…}` reference passed as `apiKey`, is used as it is: that entry is the administrator's own, restricted however they left it. Narrow an older open entry with `PUT /secretstore/secrets/{tenant}/{key}/grant {"allowedAgents": ["*"], "allowedHosts": [...]}`.
+
+The list keeps the key from other hosts. It does not keep an editor from sending the key to the provider itself as part of a prompt. That is refused by [the rule on where a secret may go](#where-in-an-httpcall-a-secret-may-go-sendasdata), because a wizard key does not get `sendAsData`; what that rule leaves open is stated there.
 
 `allowedHosts` is an administrator's field like `grantReferencedSecrets`, and is not exposed on the MCP `setup_agent` / `create_api_agent` tools; those always derive the list.
 
@@ -1107,8 +1171,8 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 
 | Method   | Path                         | Description                                            |
 | -------- | ---------------------------- | ------------------------------------------------------ |
-| `PUT`    | `/{tenantId}/{keyName}`      | Store a secret (JSON body: `{"value": …, "description": …, "allowedAgents": …, "allowedHosts": …}`). A create under `enforce` must carry `allowedAgents` and `allowedHosts` |
-| `PUT`    | `/{tenantId}/{keyName}/grant` | Replace `allowedAgents` (and optionally the description and `allowedHosts`) **without** the value — see [Changing a grant](#changing-a-grant-without-the-secrets-value) and [Destination allow-list](#destination-allow-list-allowedhosts). `?dryRun=true` previews the impact without writing |
+| `PUT`    | `/{tenantId}/{keyName}`      | Store a secret (JSON body: `{"value": …, "description": …, "allowedAgents": …, "allowedHosts": …, "sendAsData": …}`). A create under `enforce` must carry `allowedAgents` and `allowedHosts` |
+| `PUT`    | `/{tenantId}/{keyName}/grant` | Replace `allowedAgents` (and optionally the description, `allowedHosts` and `sendAsData`) **without** the value — see [Changing a grant](#changing-a-grant-without-the-secrets-value), [Destination allow-list](#destination-allow-list-allowedhosts) and [Where in an httpcall a secret may go](#where-in-an-httpcall-a-secret-may-go-sendasdata). `?dryRun=true` previews the impact without writing |
 | `POST`   | `/{tenantId}/{keyName}/grant/accept` | Confirm the `allowedAgents` and `allowedHosts` of a secret the listing marks `grantUnverified`. Body (optional): the two lists you reviewed; `409` with the current lists if they are no longer the stored ones — see [Grant lists are tagged](#grant-lists-are-tagged) |
 | `POST`   | `/admin/accept-stored-grants` | Confirm the stored grant of every secret that needs it, in every tenant, and return them — for after a restore |
 | `POST`   | `/{tenantId}/{keyName}/grant/agents/{agentId}` | Add one agent to `allowedAgents`, atomically and idempotently; never changes a `*` grant — see [Adding one agent](#adding-one-agent-to-a-grant). `?dryRun=true` previews |
@@ -1121,7 +1185,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | `POST`   | `/{tenantId}/reset?confirm=true` | Delete **ALL** secrets and the DEK for a tenant — destructive; use when the master key changed and the old key is unavailable. Without `confirm=true` it is a `400` and nothing is deleted |
 | `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset and, when the checksum key was replaced, the grants it tagged anew |
 
-> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination`, `referencedBy` and, on a secret whose grant awaits confirmation, `grantUnverified`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
+> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`, `sendAsData`; the list endpoint adds `unrestrictedDestination`, `referencedBy` and, on a secret whose grant awaits confirmation, `grantUnverified`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
 
 ### Key names for agent authors
 

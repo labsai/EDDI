@@ -16,7 +16,15 @@ import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
+import ai.labs.eddi.configs.llm.ILlmStore;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
+import ai.labs.eddi.modules.apicalls.impl.DeployedConfigurations;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.VaultDataPlacement;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -89,6 +97,33 @@ class RestApiCallsStoreCallerTokenTest {
         assertThrows(ForbiddenException.class, () -> rest.updateApiCalls(ID, 1, withToken));
         verify(store, never()).create(any());
         verify(store, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a vault secret that may not be sent as data is refused in a body on create, update, patch and duplicate, not on a rollback")
+    void vaultPlacementRefused() throws Exception {
+        var secrets = mock(ISecretProvider.class);
+        when(secrets.isAvailable()).thenReturn(true);
+        when(secrets.getMetadata(any())).thenReturn(
+                new SecretMetadata("default", "k", null, null, null, null, "", List.of("*"), List.of("api.example.invalid")));
+        rest.vaultPlacementGuard = new ApiCallVaultPlacementGuard(new VaultDataPlacement(secrets, "enforce"), secrets,
+                mock(IDocumentDescriptorStore.class), store, mock(ILlmStore.class), mock(GlobalVariableResolver.class),
+                mock(DeployedConfigurations.class));
+        var inBody = config(WITH_USER_ID);
+        inBody.getHttpCalls().getFirst().getRequest().setBody("q=${vault:k}");
+
+        assertThrows(BadRequestException.class, () -> rest.createApiCalls(inBody));
+        assertThrows(BadRequestException.class, () -> rest.updateApiCalls(ID, 1, inBody));
+        assertThrows(BadRequestException.class, () -> rest.patchApiCalls(ID, 1,
+                "[{\"op\":\"add\",\"path\":\"/httpCalls/0/request/body\",\"value\":\"q=${vault:k}\"}]"));
+        verify(store, never()).update(anyString(), anyInt(), any());
+
+        rest.restoreApiCalls(ID, 1, inBody);
+        verify(store).update(ID, 1, inBody);
+
+        when(store.read(ID, 1)).thenReturn(inBody);
+        assertThrows(BadRequestException.class, () -> rest.duplicateApiCalls(ID, 1));
+        verify(store, never()).create(any());
     }
 
     @Test

@@ -111,6 +111,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.FileUtilities;
@@ -305,6 +306,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
         this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
+     * The same for a {@code ${vault:…}} in an httpcall's body or path. Not asked
+     * about content a rollback writes back ({@code restoreApiCalls} does not ask
+     * either), so an import can replace a configuration that breaks the rule.
+     */
+    private ApiCallVaultPlacementGuard apiCallVaultPlacementGuard;
+
+    @Inject
+    void useApiCallVaultPlacementGuard(ApiCallVaultPlacementGuard guard) {
+        this.apiCallVaultPlacementGuard = guard;
     }
 
     /**
@@ -2153,6 +2166,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
+        }
+        if (apiCallVaultPlacementGuard != null) {
+            apiCallVaultPlacementGuard.requireNone(document);
         }
         if (callerTokenAuthorPolicy != null) {
             // Outside the try: a 403 must fail the import (and roll it back), not be

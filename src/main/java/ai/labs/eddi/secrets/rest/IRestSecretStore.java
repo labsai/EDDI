@@ -53,7 +53,8 @@ public interface IRestSecretStore {
                        + "allowedAgents — the agent ids that may use it, or [\"*\"] to grant every agent explicitly; a create without one is a "
                        + "400. The same create must carry allowedHosts — the exact host or host:port entries the secret may be sent to, "
                        + "enforced when a ${vault:…} reference is resolved for an outbound request — or [\"*\"] to allow any host "
-                       + "explicitly. A rotation may omit either list and keeps the stored one. A create under enforce whose allowedAgents "
+                       + "explicitly. A rotation may omit either list and keeps the stored one. sendAsData=true lets an httpcall send the "
+                       + "secret as data and not only as the credential of a header or query parameter; omitted it is false on a create and kept on a rotation. A create under enforce whose allowedAgents "
                        + "leaves out an agent already deployed with a reference to the secret (or whose check could not read every "
                        + "deployed agent) is a 409 naming those agents: add them, or undeploy them first. Only with "
                        + "eddi.vault.all-nodes-enforce-grants=true, and every cluster member advertising enforce, is such a create stored "
@@ -390,12 +391,23 @@ public interface IRestSecretStore {
      *            refused there; under {@code warn} and {@code off} an omitted list
      *            leaves the secret unrestricted. Omitted on an update the stored
      *            list is kept; {@code []} or {@code ["*"]} removes a restriction
+     * @param sendAsData
+     *            whether an httpcall may send the secret as data (body, path, other
+     *            fields) and not only as the credential of a header or query
+     *            parameter ({@code eddi.vault.data-placement}). Omitted on a create
+     *            it is {@code false}; omitted on an update the stored permission is
+     *            kept
      */
-    record SecretRequest(String value, String description, List<String> allowedAgents, List<String> allowedHosts) {
+    record SecretRequest(String value, String description, List<String> allowedAgents, List<String> allowedHosts, Boolean sendAsData) {
+
+        /** A request that says nothing about sending the secret as data. */
+        public SecretRequest(String value, String description, List<String> allowedAgents, List<String> allowedHosts) {
+            this(value, description, allowedAgents, allowedHosts, null);
+        }
 
         /** A request without a destination allow-list. */
         public SecretRequest(String value, String description, List<String> allowedAgents) {
-            this(value, description, allowedAgents, null);
+            this(value, description, allowedAgents, null, null);
         }
     }
 
@@ -435,23 +447,34 @@ public interface IRestSecretStore {
      *            one is still that list (as a set; absent and empty are equal), and
      *            the answer is 409 with the current list otherwise. Without it the
      *            host list is written unconditionally
+     * @param sendAsData
+     *            optional: {@code true} lets an httpcall send the secret as data,
+     *            {@code false} takes that away, {@code null} leaves it as it is.
+     *            Whoever may write an httpcall that uses the secret can then have
+     *            an allowed host hand it back in another spelling and read it
      */
     record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts,
-            List<String> expectedAllowedHosts) {
+            List<String> expectedAllowedHosts, Boolean sendAsData) {
+
+        /** A grant update that leaves the send-as-data permission as it is. */
+        public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts,
+                List<String> expectedAllowedHosts) {
+            this(allowedAgents, description, expectedAllowedAgents, allowedHosts, expectedAllowedHosts, null);
+        }
 
         /** A grant update whose host list, if any, is written unconditionally. */
         public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts) {
-            this(allowedAgents, description, expectedAllowedAgents, allowedHosts, null);
+            this(allowedAgents, description, expectedAllowedAgents, allowedHosts, null, null);
         }
 
         /** An unconditional grant update. */
         public GrantRequest(List<String> allowedAgents, String description) {
-            this(allowedAgents, description, null, null, null);
+            this(allowedAgents, description, null, null, null, null);
         }
 
         /** A grant update without a change to the allowed hosts. */
         public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents) {
-            this(allowedAgents, description, expectedAllowedAgents, null, null);
+            this(allowedAgents, description, expectedAllowedAgents, null, null, null);
         }
     }
 

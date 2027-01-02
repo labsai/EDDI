@@ -583,8 +583,11 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   configuration it cannot run. Quote the \`message\` — it names the call and the
   cause, e.g. a \${vault:…} reference that names no secret in the tenant it was
   looked up in (\${vault:name} always means tenant \`default\`; another tenant
-  needs \${vault:tenant/name}), or a secret sent to a host its allowedHosts does
-  not list. That is the agent's configuration to fix, not a server fault; so
+  needs \${vault:tenant/name}), a secret sent to a host its allowedHosts does
+  not list, or a host-restricted secret sent as data (body, URL path, a header or
+  parameter without a credential name): move it to a credential header, or an
+  admin allows sendAsData (docs/secrets-vault.md, "Where in an httpcall a secret
+  may go"). That is the agent's configuration to fix, not a server fault; so
   are 403 \`secret_not_granted\` (a vault grant omits the agent) and 503
   \`secret_changing\` (retry once; earlier calls of that turn may repeat). A
   secret the Secrets page marks "Access needs review" is refused to every agent

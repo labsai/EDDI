@@ -341,6 +341,10 @@ public class VaultGrantService {
         output.put("allowedAgents", recorded(SecretMetadata.canonicalGrant(after.allowedAgents())));
         output.put("previousAllowedHosts", recorded(before.allowedHosts()));
         output.put("allowedHosts", recorded(after.allowedHosts()));
+        if (before.sendAsData() || after.sendAsData()) {
+            output.put("previousSendAsData", before.sendAsData());
+            output.put("sendAsData", after.sendAsData());
+        }
         return submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
     }
 
@@ -369,6 +373,19 @@ public class VaultGrantService {
         submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
     }
 
+    /**
+     * As {@link #recordAttemptedGrantEdit}, for a write of the permission to be
+     * sent as data.
+     */
+    public void recordAttemptedSendAsDataEdit(SecretReference secret, boolean sendAsData, String actor, String origin) {
+        LOGGER.warnf("An edit of the send-as-data permission of %s by '%s' (%s) failed while it was written; whether it is stored is not known.",
+                sanitize(secret.toReferenceString()), sanitize(actor != null ? actor : "unknown"), origin);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("result", "attempted, outcome unknown");
+        output.put("requestedSendAsData", sendAsData);
+        submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
     /** A list for the ledger; an entry that is not text is said in words. */
     private static List<String> recorded(List<String> list) {
         return list == null ? List.of() : list.stream().map(entry -> entry == null ? "(not text)" : entry).toList();
@@ -376,7 +393,8 @@ public class VaultGrantService {
 
     private static SecretMetadata withGrant(SecretMetadata metadata, List<String> grant) {
         return new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
-                metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant), metadata.allowedHosts());
+                metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant), metadata.allowedHosts(),
+                metadata.sendAsData());
     }
 
     private boolean audit(String taskId, SecretReference secret, String agentId, String actor, String origin, GrantWrite write) {

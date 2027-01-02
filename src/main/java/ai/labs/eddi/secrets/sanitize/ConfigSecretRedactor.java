@@ -584,7 +584,7 @@ public final class ConfigSecretRedactor {
     }
 
     /** Whether a query parameter's name says it carries a credential. */
-    static boolean isCredentialQueryName(String name) {
+    public static boolean isCredentialQueryName(String name) {
         if (name == null) {
             return false;
         }

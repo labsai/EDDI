@@ -57,13 +57,30 @@ import java.util.List;
  *            {@code baseUrl} — by
  *            {@link ai.labs.eddi.secrets.VaultHostAllowlist}, because the
  *            destination is only known at that moment.
+ * @param sendAsData
+ *            whether, although {@code allowedHosts} restricts it, an httpcall
+ *            may send the secret as <em>data</em>, in a body, a path or any
+ *            other field, and not only as the credential of a header or a query
+ *            parameter ({@link ai.labs.eddi.secrets.CredentialPlacement}).
+ *            {@code false} unless an administrator said otherwise: a host that
+ *            is allowed to receive the secret may hand back what it was sent as
+ *            data in another spelling, and the author of the call reads the
+ *            answer. Enforced by
+ *            {@link ai.labs.eddi.secrets.VaultDataPlacement}
  *
  * @author ginccc
  * @since 6.0.0
  */
 public record SecretMetadata(String tenantId, String keyName, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant createdAt,
         @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastAccessedAt, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastRotatedAt,
-        String checksum, String description, List<String> allowedAgents, List<String> allowedHosts) {
+        String checksum, String description, List<String> allowedAgents, List<String> allowedHosts,
+        boolean sendAsData) {
+
+    /** A secret that may not be sent as data, which is the default. */
+    public SecretMetadata(String tenantId, String keyName, Instant createdAt, Instant lastAccessedAt, Instant lastRotatedAt, String checksum,
+            String description, List<String> allowedAgents, List<String> allowedHosts) {
+        this(tenantId, keyName, createdAt, lastAccessedAt, lastRotatedAt, checksum, description, allowedAgents, allowedHosts, false);
+    }
 
     /**
      * A secret without a destination allow-list — the shape every row had before

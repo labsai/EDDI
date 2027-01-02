@@ -413,7 +413,8 @@ public class VaultSecretProvider implements ISecretProvider {
                 String upgradedChecksum = retireLegacySealing(secret, dek, plaintext);
                 if (upgradedChecksum != null) {
                     metadata = new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
-                            metadata.lastRotatedAt(), upgradedChecksum, metadata.description(), metadata.allowedAgents(), metadata.allowedHosts());
+                            metadata.lastRotatedAt(), upgradedChecksum, metadata.description(), metadata.allowedAgents(), metadata.allowedHosts(),
+                            metadata.sendAsData());
                 }
             }
 
@@ -529,7 +530,8 @@ public class VaultSecretProvider implements ISecretProvider {
             SecretMetadata before = metadataOf(replaced);
             return new GrantWrite(before, new SecretMetadata(stored.tenantId(), stored.keyName(), before.createdAt(), stored.lastAccessedAt(),
                     stored.lastRotatedAt(), stored.checksum(), description != null ? description : before.description(),
-                    allowedAgents != null ? allowedAgents : before.allowedAgents(), allowedHosts != null ? allowedHosts : before.allowedHosts()));
+                    allowedAgents != null ? allowedAgents : before.allowedAgents(), allowedHosts != null ? allowedHosts : before.allowedHosts(),
+                    before.sendAsData()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while storing " + describe(reference), e);
@@ -680,10 +682,27 @@ public class VaultSecretProvider implements ISecretProvider {
             LOGGER.infof("Secret allowed hosts updated: %s (%s -> %s)", describe(reference), sanitize(String.valueOf(before.allowedHosts())),
                     sanitize(String.valueOf(hosts)));
             return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
-                    before.lastRotatedAt(), before.checksum(), before.description(), before.allowedAgents(), hosts));
+                    before.lastRotatedAt(), before.checksum(), before.description(), before.allowedAgents(), hosts, before.sendAsData()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the allowed hosts of " + describe(reference), e);
+        }
+    }
+
+    @Override
+    public GrantWrite updateSendAsData(SecretReference reference, boolean allowed) throws SecretNotFoundException, SecretProviderException {
+        ensureAvailable();
+        try {
+            String tag = allowed ? grantGuard.sendAsDataTag(reference.tenantId(), reference.keyName()) : null;
+            SecretMetadata before = metadataOf(
+                    written(reference, true, () -> persistence.updateSecretSendAsData(reference.tenantId(), reference.keyName(), tag))
+                            .orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
+            LOGGER.infof("Secret permission to be sent as data updated: %s (%s -> %s)", describe(reference), before.sendAsData(), allowed);
+            return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
+                    before.lastRotatedAt(), before.checksum(), before.description(), before.allowedAgents(), before.allowedHosts(), allowed));
+        } catch (PersistenceException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Persistence failure while updating the send-as-data permission of " + describe(reference), e);
         }
     }
 
@@ -763,7 +782,7 @@ public class VaultSecretProvider implements ISecretProvider {
             return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
                     before.lastRotatedAt(), before.checksum(),
                     description != null || expectedAllowedAgents == null ? effectiveDescription : before.description(), grant,
-                    before.allowedHosts()));
+                    before.allowedHosts(), before.sendAsData()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the grant of " + describe(reference), e);
@@ -876,8 +895,8 @@ public class VaultSecretProvider implements ISecretProvider {
      * The rows as the guard holds them, nothing read again: for a confirmed row
      * these are the lists its tags were written for.
      */
-    private static List<SecretMetadata> grantsOf(List<EncryptedSecret> rows) {
-        return rows.stream().map(VaultSecretProvider::metadataOf).toList();
+    private List<SecretMetadata> grantsOf(List<EncryptedSecret> rows) {
+        return rows.stream().map(this::metadataOf).toList();
     }
 
     @Override
@@ -1206,18 +1225,16 @@ public class VaultSecretProvider implements ISecretProvider {
         return counts;
     }
 
-    private static SecretMetadata metadataOf(EncryptedSecret s) {
+    private SecretMetadata metadataOf(EncryptedSecret s) {
         return new SecretMetadata(s.getTenantId(), s.getKeyName(), s.getCreatedAt(), s.getLastAccessedAt(), s.getLastRotatedAt(), s.getChecksum(),
-                s.getDescription(), s.getAllowedAgents(), s.getAllowedHosts());
+                s.getDescription(), s.getAllowedAgents(), s.getAllowedHosts(), grantGuard.sendAsData(s));
     }
 
     @Override
     public List<SecretMetadata> listKeys(String tenantId) throws SecretProviderException {
         ensureAvailable();
         try {
-            return persistence.listSecretsByTenant(tenantId).stream().map(s -> new SecretMetadata(s.getTenantId(), s.getKeyName(), s.getCreatedAt(),
-                    s.getLastAccessedAt(), s.getLastRotatedAt(), s.getChecksum(), s.getDescription(), s.getAllowedAgents(), s.getAllowedHosts()))
-                    .toList();
+            return persistence.listSecretsByTenant(tenantId).stream().map(this::metadataOf).toList();
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while listing secrets for tenant " + sanitize(tenantId), e);

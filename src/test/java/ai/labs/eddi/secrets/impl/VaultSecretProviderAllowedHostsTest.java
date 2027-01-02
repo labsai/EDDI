@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -97,6 +98,65 @@ class VaultSecretProviderAllowedHostsTest {
     void noListByDefault() throws Exception {
         provider.store(REF, "value", "d", List.of("*"));
         assertNull(provider.getMetadata(REF).allowedHosts());
+    }
+
+    @Test
+    @DisplayName("no write path gives a secret the permission to be sent as data, only updateSendAsData does")
+    void sendAsDataIsOffUntilGiven() throws Exception {
+        provider.store(REF, "value", "d", List.of("*"), List.of("api.openai.com"));
+        assertFalse(provider.getMetadata(REF).sendAsData());
+        var viaInsert = new SecretReference("test-tenant", "setup.agent.1.apiKey");
+        provider.storeIfAbsent(viaInsert, "value", "d", List.of("*"), List.of("api.openai.com"));
+        assertFalse(provider.getMetadata(viaInsert).sendAsData());
+
+        var write = provider.updateSendAsData(REF, true);
+
+        assertFalse(write.before().sendAsData());
+        assertTrue(write.after().sendAsData());
+        assertEquals(List.of("api.openai.com"), write.after().allowedHosts());
+        assertTrue(provider.getMetadata(REF).sendAsData());
+        assertFalse(provider.getMetadata(viaInsert).sendAsData());
+        assertThrows(SecretNotFoundException.class, () -> provider.updateSendAsData(new SecretReference("test-tenant", "typo"), true));
+    }
+
+    @Test
+    @DisplayName("every other write keeps the permission and reports it; withdrawing or re-creating removes it")
+    void sendAsDataSurvivesOtherWrites() throws Exception {
+        provider.store(REF, "value", "d", List.of("*"), List.of("api.openai.com"));
+        provider.updateSendAsData(REF, true);
+
+        assertTrue(provider.store(REF, "value-2", null, null).after().sendAsData());
+        assertTrue(provider.updateGrant(REF, List.of("agent-a"), null).after().sendAsData());
+        assertTrue(provider.updateAllowedHosts(REF, List.of("h.example.com")).after().sendAsData());
+        assertTrue(provider.getMetadata(REF).sendAsData());
+        assertTrue(provider.getStoredMetadata(REF).sendAsData());
+        assertTrue(provider.listKeys("test-tenant").getFirst().sendAsData());
+        assertTrue(provider.resolveWithMetadata(REF, null).metadata().sendAsData());
+        assertEquals("value-2", provider.resolve(REF));
+
+        provider.updateSendAsData(REF, false);
+        assertFalse(provider.getMetadata(REF).sendAsData());
+
+        provider.updateSendAsData(REF, true);
+        provider.delete(REF);
+        provider.store(REF, "value", "d", List.of("*"));
+        assertFalse(provider.getMetadata(REF).sendAsData());
+    }
+
+    @Test
+    @DisplayName("the permission cannot be written into the database, nor copied from another secret's row")
+    void sendAsDataCannotBeForged() throws Exception {
+        var other = new SecretReference("test-tenant", "webhook-secret");
+        provider.store(REF, "value", "d", List.of("*"));
+        provider.store(other, "value", "d", List.of("*"));
+        provider.updateSendAsData(other, true);
+
+        persistence.stored("test-tenant", "llm-api-key").setSendAsDataTag("true");
+        assertFalse(provider.getMetadata(REF).sendAsData());
+        persistence.stored("test-tenant", "llm-api-key")
+                .setSendAsDataTag(persistence.stored("test-tenant", "webhook-secret").getSendAsDataTag());
+        assertFalse(provider.getMetadata(REF).sendAsData());
+        assertEquals("value", provider.resolve(REF), "the secret itself stays usable");
     }
 
     @Test

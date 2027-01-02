@@ -9,12 +9,14 @@ import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Makes sure an apicall resolves only the credential references its
@@ -118,6 +120,27 @@ public final class ConfigReferenceGuard {
         for (String reference : references(rendered)) {
             if (!allowed.contains(reference)) {
                 throw new ConfigReferenceRefusedException(refusal(location, reference));
+            }
+        }
+    }
+
+    /**
+     * Refuses a {@code ${vars:…}} the template engine did not hand back as the
+     * configuration wrote it. It drops empty segments of a dotted name, so
+     * {@code ${vars:a..b}} arrives as {@code ${vars:a.b}}, which is another
+     * variable. The credential references need no such check: a changed one is not
+     * in the configuration and is refused for that.
+     */
+    static void requireVariablesAsWritten(String template, String rendered, String location) {
+        Set<String> written = variableReferences(template);
+        for (String reference : written) {
+            String name = reference.substring(VARS_OPENERS[0].length(), reference.length() - 1);
+            String kept = Arrays.stream(name.split("\\.")).filter(segment -> !segment.isEmpty()).collect(Collectors.joining("."));
+            String changed = VARS_OPENERS[0] + kept + "}";
+            if (!kept.equals(name) && !written.contains(changed) && rendered != null && rendered.contains(changed)) {
+                throw new ConfigReferenceRefusedException(location + " contains the variable reference " + reference
+                        + ", whose name has an empty part (two dots in a row, or a dot at an end). Templating does not keep such a name, so the "
+                        + "call is not sent. Rename the variable.");
             }
         }
     }

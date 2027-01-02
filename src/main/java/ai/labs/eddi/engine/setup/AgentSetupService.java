@@ -60,6 +60,8 @@ import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultGrantService;
+import ai.labs.eddi.secrets.CredentialPlacement;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -720,6 +722,7 @@ public class AgentSetupService {
         // Same up-front reasoning as hitlConfig: an out-of-range value must fail
         // before the first resource exists, not after six of them do.
         validateMaxToolIterations(request.maxToolIterations());
+        requireCredentialHeader(request.apiAuth(), request.apiAuthHeader(), request.allowedHosts());
 
         var params = resolveParamsValidated(request.provider(), request.model(), request.deploy(), request.environment());
         var createdResources = new LinkedHashMap<String, Object>();
@@ -1166,6 +1169,27 @@ public class AgentSetupService {
                 : isNullOrBlank(apiAuthHeader) ? DEFAULT_API_AUTH_HEADER : apiAuthHeader.trim();
         buildResult.configsByGroup().forEach((group, config) -> config.setOpenApiOrigin(new ApiCallsConfiguration.OpenApiOrigin(group, authHeader)));
     }
+
+    /**
+     * Refuses to vault an {@code apiAuth} for a header that a secret restricted to
+     * hosts is not sent in ({@link CredentialPlacement#isCredentialHeaderName}).
+     * Said before anything is written: the save of the generated httpcalls would
+     * refuse it too, naming a secret the rollback has removed by then.
+     */
+    void requireCredentialHeader(String apiAuth, String apiAuthHeader, List<String> allowedHosts) throws AgentSetupException {
+        if (isNullOrBlank(apiAuthHeader) || CredentialPlacement.isCredentialHeaderName(apiAuthHeader) || vaultDataPlacement == null
+                || vaultDataPlacement.mode() != VaultGrantGate.Mode.ENFORCE || SetupSecretHosts.isExplicitlyUnrestricted(allowedHosts)
+                || !secretProvider.isAvailable() || !apiAuthNeedsVaulting(apiAuth)) {
+            return;
+        }
+        throw new AgentSetupException("apiAuthHeader '" + apiAuthHeader.trim() + "' does not read as a credential header, and setup stores apiAuth "
+                + "as a secret restricted to the API's hosts, which is sent in no other header without permission. Have an administrator store the "
+                + "credential with PUT /secretstore/secrets/default/{keyName} and \"sendAsData\": true, and pass ${vault:<keyName>} as apiAuth.");
+    }
+
+    /** Field-injected; null in tests built with {@code new}. */
+    @Inject
+    VaultDataPlacement vaultDataPlacement;
 
     /** The header {@code apiAuth} goes in when the request names none. */
     static final String DEFAULT_API_AUTH_HEADER = "Authorization";
@@ -2247,6 +2271,9 @@ public class AgentSetupService {
                             metadata.tenantId() == null ? SecretReference.DEFAULT_TENANT : metadata.tenantId(), metadata.checksum(), plaintext))
                     .filter(AgentSetupService::isUnrestricted)
                     .filter(metadata -> coversHosts(metadata, allowedHosts))
+                    // A key setup stores is never sent as data (VaultDataPlacement), so an entry
+                    // an administrator opened for that is not one either.
+                    .filter(metadata -> !metadata.sendAsData())
                     // Oldest first, key name as tie-break: repeated setups with the same key
                     // must converge on ONE entry, so the choice cannot depend on listing order.
                     .min(Comparator

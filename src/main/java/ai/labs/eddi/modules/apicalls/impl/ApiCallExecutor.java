@@ -40,9 +40,13 @@ import ai.labs.eddi.engine.runtime.BoundedFanOut;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.VaultGrantGate;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -78,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -205,6 +210,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Refuses a vault secret outside the request's credential headers and query
+     * parameters that may not be sent as data. Field-injected like the allow-list
+     * above, and null in the same tests.
+     */
+    @Inject
+    VaultDataPlacement vaultDataPlacement;
 
     /**
      * Which variables an agent with a personal knowledge base names. Field-injected
@@ -430,7 +443,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         try {
                             built = buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationPropertiesOf(memory),
                                     secretContextOf(memory), guard);
-                        } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
+                        } catch (ToolArgumentBodyEscaper.ArgumentRefusedException | VaultDataPlacement.DataPlacementException refused) {
                             if (sentResult == null) {
                                 // The first attempt: nothing was sent, and the refusal is the answer.
                                 throw refused;
@@ -438,12 +451,18 @@ public class ApiCallExecutor implements IApiCallExecutor {
                             // A retry, after an attempt that was sent and may have taken effect
                             // (its response is in the template data the retry renders). That
                             // attempt's outcome stands; the retry is reported as not sent.
-                            ToolArgumentBodyEscaper.countRefusal(refused);
-                            LOGGER.warnf("ApiCall (%s): retry %d not sent, its arguments were refused: %s", LogSanitizer.sanitize(call.getName()),
+                            String reason;
+                            if (refused instanceof ToolArgumentBodyEscaper.ArgumentRefusedException argument) {
+                                ToolArgumentBodyEscaper.countRefusal(argument);
+                                reason = argument.getMessage();
+                            } else {
+                                reason = "A secret may not be sent where the retry would have put it. The server log has the details.";
+                            }
+                            LOGGER.warnf("ApiCall (%s): retry %d not sent, it was refused: %s", LogSanitizer.sanitize(call.getName()),
                                     amountOfExecutions, LogSanitizer.sanitize(refused.getMessage()));
                             result.putAll(sentResult);
                             result.put("retryNotSent", "Attempt " + (amountOfExecutions + 1) + " (a retry) was NOT sent; this result is "
-                                    + "from attempt " + amountOfExecutions + ", which was sent. " + refused.getMessage());
+                                    + "from attempt " + amountOfExecutions + ", which was sent. " + reason);
                             if (sentFailureInTemplateData) {
                                 if (sentError != null) {
                                     templateDataObjects.put(errorObjectName, sentError);
@@ -1142,6 +1161,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // would refuse it again — and its message names the secret and the agent,
             // never a value. Refused at the gate, before a human approves a call that
             // cannot run; a call that can diverge falls back as above.
+            if (canExecuteDivergeFromResolve(call)) {
+                throw new LifecycleException(
+                        "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
+            }
+            throw new ConfigReferenceRefusedException(refused.getMessage());
+        } catch (VaultDataPlacement.DataPlacementRefusedException refused) {
+            // As deterministic and as free of values as the grant refusal above: nobody
+            // is asked to approve a call that cannot run.
             if (canExecuteDivergeFromResolve(call)) {
                 throw new LifecycleException(
                         "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
@@ -1980,7 +2007,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in URL
         targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
                 memory);
-        targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
+        targetUriStr = resolveSendable(targetUriStr, CredentialPlacement.inUrl(targetUriStr), call, targetServerUrl, resolvedSecrets,
+                "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
         // names the symptom and not the cause.
@@ -1998,7 +2026,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
-        requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
+        requestBody = resolveSendable(requestBody, CredentialPlacement.inBody(requestBody), call, targetServerUrl, resolvedSecrets,
+                "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
         // redirect-following so a 3xx cannot bounce the request to an internal host.
@@ -2110,7 +2139,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // URL or body already resolved is in the set before this header is
             // reached, so a header reusing it added nothing and went unflagged.
             boolean headerReferencesVault = SecretReference.scanner().containsReference(headerValue);
-            headerValue = resolveSecrets(headerValue, resolvedSecrets, "header '" + headerName + "'");
+            headerValue = resolveSendable(headerValue,
+                    CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()), call,
+                    targetServerUrl, resolvedSecrets, "header '" + headerName + "'");
             if (headerReferencesVault) {
                 // A vault ${secret} was substituted into this header.
                 headerCarriesCredential = true;
@@ -2243,7 +2274,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in query params
             qpValue = resolveGuardedVariables(queryParams.get(queryParam), qpValue, "query parameter '" + queryParam + "'",
                     templateDataObjects, conversationProperties, memory);
-            qpValue = resolveSecrets(qpValue, resolvedSecrets, "query parameter '" + queryParam + "'");
+            qpValue = resolveSendable(qpValue, CredentialPlacement.inQueryParam(queryParam, qpValue), call, targetServerUrl, resolvedSecrets,
+                    "query parameter '" + queryParam + "'");
             // A token in a query string leaks via access logs and proxies.
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
             SecretContextReferences.rejectOutsideHeader(qpValue, "a query parameter");
@@ -2270,6 +2302,24 @@ public class ApiCallExecutor implements IApiCallExecutor {
         }
         return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
                 Map.copyOf(callerResolvedQueryParams));
+    }
+
+    /**
+     * {@link #resolveSecrets} for one field, {@code sentAsData} being the
+     * references in it that are no credential there. They are judged twice: before
+     * any value is asked for, so that a call that is refused anyway reads none, and
+     * on the very record each value is read from, so that a secret replaced in
+     * between is not sent on the permission another value had.
+     */
+    private String resolveSendable(String value, List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl,
+                                   ResolvedSecrets resolvedSecrets, String location) {
+        if (vaultDataPlacement == null || sentAsData.isEmpty() || vaultDataPlacement.mode() == VaultGrantGate.Mode.OFF) {
+            return resolveSecrets(value, resolvedSecrets, location, reference -> null);
+        }
+        String usedFor = "API call '" + call.getName() + "'";
+        vaultDataPlacement.requirePermission(sentAsData, usedFor, targetServerUrl);
+        return resolveSecrets(value, resolvedSecrets, location, reference -> sentAsData.stream().filter(use -> use.secret().equals(reference))
+                .findFirst().map(use -> vaultDataPlacement.permissionCheck(use, usedFor, targetServerUrl)).orElse(null));
     }
 
     /**
@@ -2304,6 +2354,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
     private String resolveGuardedVariables(String template, String rendered, String location, Map<String, Object> templateData,
                                            Map<String, Property> conversationProperties, IConversationMemory memory) {
         ConfigReferenceGuard.requireConfiguredReferences(template, rendered, location, templateData, conversationProperties);
+        ConfigReferenceGuard.requireVariablesAsWritten(template, rendered, location);
         // A full-form ${vars:tenant/key} names its own workspace; one that only
         // conversation data supplied would read another workspace's variable.
         Set<String> configuredTenantReferences = GlobalVariableResolver.explicitTenantReferences(template);
@@ -2426,8 +2477,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
      *
      * @param location
      *            human-readable field name for the error, e.g. "a request body"
+     * @param revisionChecks
+     *            for a reference, what the record its value is read from has to
+     *            pass; null for one that needs no check
      */
-    private String resolveSecrets(String value, ResolvedSecrets resolvedSecrets, String location) {
+    private String resolveSecrets(String value, ResolvedSecrets resolvedSecrets, String location,
+                                  Function<SecretReference, Consumer<SecretMetadata>> revisionChecks) {
         if (value == null) {
             return null;
         }
@@ -2439,7 +2494,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
         for (ReferenceScanner.Match match : SecretReference.scanner().findAll(value)) {
             String reference = match.text();
             resolvedSecrets.vaultReferences().add(reference);
-            String plaintext = secretResolver.resolveValue(reference, resolvedSecrets.access());
+            Consumer<SecretMetadata> check = revisionChecks.apply(SecretReference.of(match));
+            String plaintext = check == null
+                    ? secretResolver.resolveValue(reference, resolvedSecrets.access())
+                    : resolveChecked(reference, resolvedSecrets.access(), check);
             if (plaintext == null || plaintext.equals(reference)) {
                 unresolved = reference;
             } else if (!plaintext.isEmpty()) {
@@ -2459,6 +2517,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     secretResolver.diagnoseUnresolved(SecretReference.parse(unresolved)));
         }
         return resolved.toString();
+    }
+
+    /** The value of a record that passed {@code check}, never a cached one. */
+    private String resolveChecked(String reference, SecretAccess access, Consumer<SecretMetadata> check) {
+        try {
+            return secretResolver.resolveWithBinding(reference, access, check).value();
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            return reference; // Unresolved, like a value that could not be read: the caller says why.
+        }
     }
 
     /**

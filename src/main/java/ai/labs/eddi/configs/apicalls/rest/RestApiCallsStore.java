@@ -25,6 +25,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.mcp.McpApiToolBuilder;
 import ai.labs.eddi.engine.mcp.OpenApiSpecFetcher;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
@@ -84,6 +85,14 @@ public class RestApiCallsStore implements IRestApiCallsStore {
      */
     @Inject
     PersonalAccountAgents personalAccountAgents;
+
+    /**
+     * Refuses a {@code ${vault:…}} that is sent as data and whose secret does not
+     * allow it. Field-injected like the policies above; null in tests built by
+     * hand, where the check is skipped (the one at run time still applies).
+     */
+    @Inject
+    ApiCallVaultPlacementGuard vaultPlacementGuard;
 
     private Response withSaveNotice(Response response, ApiCallsConfiguration saved) {
         return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
@@ -202,7 +211,9 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     /**
      * Refuses a {@code batchRequests.maxBatchSize} or a {@code forEach.maxItems}
      * above the deployment ceiling, and any problem
-     * {@link ApiCallsConfigurationValidator#firstProblem} reports.
+     * {@link ApiCallsConfigurationValidator#firstProblem} reports, and a vault
+     * reference where its secret may not be sent
+     * ({@link ApiCallVaultPlacementGuard#requireNone}, which throws its 400).
      * <p>
      * The executor would clamp it at run time, so the value the designer saved is
      * not the value that applies — and a batch between the two fails a turn with a
@@ -219,6 +230,9 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         String problem = ApiCallsConfigurationValidator.firstProblem(configuration);
         if (problem != null) {
             return badRequest(problem);
+        }
+        if (vaultPlacementGuard != null) {
+            vaultPlacementGuard.requireNone(configuration);
         }
         for (ApiCall call : configuration.getHttpCalls()) {
             HttpPreRequest preRequest = call != null ? call.getPreRequest() : null;
