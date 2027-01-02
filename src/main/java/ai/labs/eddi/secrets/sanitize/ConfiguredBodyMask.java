@@ -88,7 +88,7 @@ public final class ConfiguredBodyMask {
     /** For a configured body; {@code null} is a body without anything to mark. */
     public static ConfiguredBodyMask of(String body) {
         List<Value> values = body == null ? List.of() : configuredValues(body);
-        if (values == null || isAnyInALoop(values, body)) {
+        if (values == null || body != null && isAnyInALoop(values, body)) {
             return new ConfiguredBodyMask(body, List.of(), false, 0, 0);
         }
         StringBuilder marked = new StringBuilder(body == null ? 0 : body.length() + 64);

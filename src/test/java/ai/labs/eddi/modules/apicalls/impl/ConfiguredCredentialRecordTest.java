@@ -62,6 +62,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -441,6 +442,20 @@ class ConfiguredCredentialRecordTest {
         }
         assertTrue(record.contains("\"pwd\" : \"<REDACTED>\" ,") && record.contains("\"n\" : 7"), record);
         assertTrue(views.get("preview").contains("\"token\":\"ACME-17\""), "an argument stays visible to an approver: " + views.get("preview"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"body\":null", ",\"body\":\"\""})
+    @DisplayName("a call without a body is sent without one, and its record still hides a credential in the query")
+    void callWithoutABody(String body) throws Exception {
+        Map<?, ?> record = recordOf(configuration("""
+                {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"wx","saveResponse":true,"responseObjectName":"wx",
+                  "request":{"method":"GET","path":"/v1?q=Vienna","queryParams":{"key":"%s"}%s}}]}""".formatted(QUERY_KEY, body)));
+
+        verify(request).send();
+        assertNull(sent.get(IRequest.KEY_BODY));
+        assertEquals(List.of(QUERY_KEY), sentQuery.get("key"));
+        assertShowsNone(record);
     }
 
     @Test
