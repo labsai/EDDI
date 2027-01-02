@@ -920,6 +920,11 @@ public class UserMemoryTool {
         if (inserted == null || inserted.id() == null) {
             return null; // already gone — nothing of ours is over the cap
         }
+        if (!ON_CAP_EVICT_OLDEST.equals(config.getOnCapReached())) {
+            // Match HealthReportLinks: ranking by created_at lets an earlier
+            // timestamp committed later overshoot the cap.
+            return withdrawOverCap(inserted, count, cap);
+        }
         List<UserMemoryEntry> newestFirst = new ArrayList<>(store.getAllEntries(userId).stream().filter(e -> e.id() != null).toList());
         newestFirst.sort(Comparator.comparing(UserMemoryEntry::createdAt, Comparator.nullsLast(Comparator.<Instant>reverseOrder()))
                 .thenComparing(UserMemoryEntry::id, Comparator.reverseOrder()));
@@ -940,6 +945,10 @@ public class UserMemoryTool {
                 return null;
             }
         }
+        return withdrawOverCap(inserted, count, cap);
+    }
+
+    private String withdrawOverCap(UserMemoryEntry inserted, long count, int cap) throws IResourceStore.ResourceStoreException {
         store.deleteEntry(inserted.id());
         return ("⚠️ Memory capacity reached (%d/%d): another conversation of this user stored a memory at the same moment, and this "
                 + "fact was NOT saved. Tell the user; it can be saved once a memory is removed.").formatted(count, cap);
