@@ -10,7 +10,7 @@ import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IDescribedTask;
 import ai.labs.eddi.engine.runtime.IDiscardableTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -297,7 +297,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * stream.
      */
     protected static String deadLetterError(Throwable failure, String fallback) {
-        return failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : fallback;
+        return failure.getMessage() != null ? ResolvedCredentials.redactOutput(failure, failure.getMessage()) : fallback;
     }
 
     /**

@@ -4,18 +4,24 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.runtime.LogCaptureFilter;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.List;
 import java.util.Map;
+import java.util.logging.LogRecord;
 
 import dev.langchain4j.model.output.TokenUsage;
 import static org.junit.jupiter.api.Assertions.*;
@@ -136,6 +142,31 @@ class SummarizationServiceTest {
         // Then — blank/whitespace-only responses should be treated as empty
         assertTrue(result.isBlank());
     }
+
+    @Test
+    void summarizeWithUsage_logLineDoesNotCarryAKeyTheProviderQuotes() throws Exception {
+        String opaque = "opaque" + "7Qz".repeat(6);
+        var chatModel = mock(ChatModel.class);
+        when(chatModelRegistry.getOrCreate(any(), any(), any())).thenReturn(chatModel);
+        when(chatModel.chat(any(ChatRequest.class))).thenThrow(new RuntimeException("Incorrect key provided: " + opaque));
+        var credentials = new ResolvedCredentials();
+        credentials.record(List.of(opaque));
+        credentials.activate();
+        try {
+            List<LogRecord> records = LogCaptureSupport.captureLogRecordsOf(SummarizationService.class, () -> assertThrows(RuntimeException.class,
+                    () -> service.summarizeWithUsage("text", "instructions", "anthropic", "model", SecretAccess.outsideAgentGrants("test"))));
+
+            assertTrue(records.stream().anyMatch(r -> String.valueOf(r.getThrown()).contains(opaque)), "the line that leaked");
+            for (LogRecord record : records) {
+                new LogCaptureFilter().isLoggable(record);
+                String shown = ExtLogRecord.wrap(record).getFormattedMessage() + record.getThrown();
+                assertFalse(shown.contains(opaque), shown);
+            }
+        } finally {
+            ResolvedCredentials.deactivate();
+        }
+    }
+
     @Test
     void summarizeWithUsage_llmError_propagatesException() throws Exception {
         // Given

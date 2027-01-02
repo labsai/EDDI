@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.ModelProvider;
@@ -125,11 +126,26 @@ class LlmTelemetryBoundsTest {
     void spanErrorTextIsSafe() {
         String leaked = "401 Unauthorized for https://api.example.com/v1?api_key=sk-abcdefghijklmnopqrstuvwxyz0123456789 " + "x".repeat(2000);
 
-        String safe = LlmTelemetryListener.safeErrorText(leaked);
+        String safe = LlmTelemetryListener.safeErrorText(null, leaked);
 
         assertFalse(safe.contains("sk-abcdefghijklmnopqrstuvwxyz0123456789"), safe);
         assertTrue(safe.length() <= LlmTelemetryListener.MAX_ERROR_TEXT_LENGTH + 1, "capped: " + safe.length());
-        assertEquals("unknown", LlmTelemetryListener.safeErrorText(null));
+        assertEquals("unknown", LlmTelemetryListener.safeErrorText(null, null));
+    }
+
+    @Test
+    @DisplayName("span error text is scrubbed by value of the failing client's own credentials")
+    void spanErrorTextIsScrubbedByValue() {
+        String opaque = "opaque" + "7Qz".repeat(6);
+        var credentials = new ResolvedCredentials();
+        var error = new IllegalStateException("rejected " + opaque);
+        credentials.pin(error, List.of(opaque));
+        credentials.activate();
+        try {
+            assertEquals("rejected <REDACTED>", LlmTelemetryListener.safeErrorText(error, error.getMessage()));
+        } finally {
+            ResolvedCredentials.deactivate();
+        }
     }
 
     @Test

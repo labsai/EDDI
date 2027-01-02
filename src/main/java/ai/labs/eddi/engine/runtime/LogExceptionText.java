@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime;
 import ai.labs.eddi.utils.LogSanitizer;
 
 import java.util.IdentityHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * Renders a log record's throwable as the text kept in
@@ -22,7 +23,7 @@ import java.util.IdentityHashMap;
  *
  * <p>
  * It gets the same treatment as the message: every throwable message goes
- * through {@link LogRecordRedactor#rewrite(String)} (secret redaction, then
+ * through {@link LogRecordRedactor#rewriterFor} (secret redaction, then
  * record-boundary escaping), and the type and frame lines are boundary-escaped.
  * The lines are joined with real newlines, because that is the structure of a
  * stack trace; nothing taken from the throwable can add one. A raw throwable
@@ -60,12 +61,13 @@ final class LogExceptionText {
         }
         try {
             return renderUnchecked(thrown, Math.max(0, maxFrames));
-        } catch (Exception _) {
+        } catch (Exception | StackOverflowError _) {
             return RENDER_FAILED;
         }
     }
 
     private static String renderUnchecked(Throwable thrown, int maxFrames) {
+        UnaryOperator<String> rewriter = LogRecordRedactor.rewriterFor(thrown);
         StringBuilder out = new StringBuilder();
         var seen = new IdentityHashMap<Throwable, Boolean>();
         Throwable current = thrown;
@@ -73,7 +75,7 @@ final class LogExceptionText {
             if (depth > 0) {
                 out.append('\n').append("Caused by: ");
             }
-            appendHeader(out, current);
+            appendHeader(out, current, rewriter);
             StackTraceElement[] frames = current.getStackTrace();
             int shown = Math.min(frames.length, maxFrames);
             for (int i = 0; i < shown; i++) {
@@ -90,12 +92,12 @@ final class LogExceptionText {
         return cap(out);
     }
 
-    private static void appendHeader(StringBuilder out, Throwable t) {
+    private static void appendHeader(StringBuilder out, Throwable t, UnaryOperator<String> rewriter) {
         String type = t instanceof RedactedThrowable redacted ? redacted.originalTypeName() : t.getClass().getName();
         out.append(LogSanitizer.escapeRecordBoundaries(type));
         String message = t.getMessage();
         if (message != null) {
-            out.append(": ").append(LogRecordRedactor.rewrite(message));
+            out.append(": ").append(rewriter.apply(message));
         }
     }
 

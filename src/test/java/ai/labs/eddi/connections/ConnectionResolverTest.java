@@ -6,6 +6,7 @@ package ai.labs.eddi.connections;
 
 import jakarta.enterprise.inject.Instance;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -487,6 +488,23 @@ class ConnectionResolverTest {
 
             assertEquals("Basic " + Base64.getEncoder().encodeToString("svc-eddi:hunter2".getBytes(StandardCharsets.UTF_8)),
                     credential.headerValue());
+        }
+
+        @Test
+        @DisplayName("the Basic blob is scrubbed from log text: no vault secret spells it out")
+        void basicBlobIsRemembered() {
+            var connection = staticConnection();
+            connection.setAuthType(AuthType.BASIC);
+            connection.getStaticAuth().setUsername("svc-eddi");
+            connection.getStaticAuth().setPasswordRef("${vault:jira-password}");
+            register(connection);
+            var resolver = resolver(false);
+            resolver.resolvedCredentials = new ResolvedCredentials();
+
+            String blob = resolver.resolve("${connection:jira}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue()
+                    .substring("Basic ".length());
+
+            assertEquals("echo <REDACTED>", resolver.resolvedCredentials.scrubberForOutput(null).apply("echo " + blob));
         }
 
         @Test

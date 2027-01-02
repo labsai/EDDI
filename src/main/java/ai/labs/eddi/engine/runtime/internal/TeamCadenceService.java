@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -442,7 +443,8 @@ public class TeamCadenceService {
         } catch (Exception e) {
             LOGGER.errorf(e, "Cadence fire failed for group %s / cadence %s",
                     LogSanitizer.sanitize(groupId), LogSanitizer.sanitize(cadenceId));
-            return CadenceResult.failed(groupId, cadenceId, e.getClass().getSimpleName() + ": " + e.getMessage());
+            return CadenceResult.failed(groupId, cadenceId,
+                    e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage()));
         }
     }
 

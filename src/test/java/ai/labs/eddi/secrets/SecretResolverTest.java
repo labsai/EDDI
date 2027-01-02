@@ -36,6 +36,27 @@ class SecretResolverTest {
     }
 
     @Test
+    @DisplayName("every plaintext handed out is scrubbed from log text, from the cache or the vault, alone or inside a value")
+    void resolvedPlaintextsAreRemembered() throws Exception {
+        String opaque = "opaque" + "7Qz".repeat(6);
+        when(secretProvider.resolve(new SecretReference("default", "opaque-key"))).thenReturn(opaque);
+        for (boolean bound : new boolean[]{false, true}) {
+            resolver.resolvedCredentials = null;
+            resolver.resolveValue("${vault:opaque-key}", SecretAccess.outsideAgentGrants("test")); // fills the cache
+            var credentials = new ResolvedCredentials();
+            resolver.resolvedCredentials = credentials;
+            if (bound) {
+                resolver.resolveWithBinding("${vault:opaque-key}", SecretAccess.outsideAgentGrants("test"));
+            } else {
+                resolver.resolveValue("key ${vault:opaque-key}", SecretAccess.outsideAgentGrants("test"));
+            }
+
+            assertEquals("echo <REDACTED>", credentials.scrubberForOutput(null).apply("echo " + opaque));
+            assertEquals("echo " + opaque, credentials.scrub("echo " + opaque), "the error digests keep to the credentials of model clients");
+        }
+    }
+
+    @Test
     @DisplayName("a value read while an invalidation ran is not cached: the next read goes back to the vault")
     void resolutionInFlightAcrossAnInvalidationIsNotCached() throws Exception {
         var ref = new SecretReference("default", "rotating-key");

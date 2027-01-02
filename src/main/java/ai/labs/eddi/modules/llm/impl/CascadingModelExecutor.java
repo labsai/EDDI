@@ -36,6 +36,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.JudgeModelConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.apicalls.impl.ConfigReferenceGuard;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.exception.AuthenticationException;
@@ -1121,7 +1122,9 @@ class CascadingModelExecutor {
                     ticket.release();
                 }
                 String errorType = failure.isRetryable() ? "retryable_error" : "error";
-                String failureDescription = describeFailure(e);
+                // Kept in the step trace and, without this exception as its cause, in the
+                // error of a cascade that ran out of steps: scrubbed while e is at hand.
+                String failureDescription = ResolvedCredentials.redactOutput(e, describeFailure(e));
                 stepTrace.put("status", errorType);
                 stepTrace.put("error", failureDescription);
                 stepTrace.put("durationMs", durationMs);

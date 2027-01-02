@@ -5,16 +5,20 @@
 package ai.labs.eddi.secrets;
 
 import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.lang.ref.Reference;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * The plaintexts of the vault secrets handed to model clients, so that an error
@@ -58,6 +62,16 @@ import java.util.Set;
  * exactly as long as it is needed, and nothing depends on when the client is
  * collected. A pinned value is specific to the failing client, so one shorter
  * than {@link #MIN_LENGTH} withholds the text whatever its length.
+ * <p>
+ * <b>Log records and other operator-facing text.</b> The log filter scrubs
+ * every record with {@link #outputScrubber}, and so do the sinks that keep a
+ * failure's text ({@link #redactOutput}). That scrub covers more values than
+ * the error digests: also every secret the vault resolver handed out, whoever
+ * asked (an HTTP call, an MCP server, a channel), and the tokens a connection
+ * produced ({@link #rememberResolved}). It is process-wide, so it does not
+ * matter which thread logs. Short values are treated differently there: one
+ * withholds a text only when it is pinned to the failure being logged, never
+ * process-wide, or a four-letter credential would empty unrelated log lines.
  */
 @ApplicationScoped
 public class ResolvedCredentials {
@@ -76,7 +90,28 @@ public class ResolvedCredentials {
 
     private static final int MAX_VALUES = 10_000;
 
-    private final Cache<String, Boolean> plaintexts;
+    /**
+     * How long after its last resolution a value the vault or a connection handed
+     * out is still scrubbed from logs. Longer than any call that could quote it,
+     * and short enough that users' own secrets do not stay in memory for good.
+     */
+    static final Duration RESOLVED_VALUE_IDLE = Duration.ofHours(24);
+
+    /**
+     * From this length a resolved value is scrubbed from logs even when it reads
+     * like a name.
+     */
+    static final int MIN_NAME_LIKE_LENGTH = 20;
+
+    /**
+     * The instance the log filter scrubs with. Static because that filter is
+     * created before the CDI container; null until the bean exists, when nothing
+     * was resolved yet.
+     */
+    private static volatile ResolvedCredentials active;
+
+    private final CredentialValueIndex plaintexts;
+    private final CredentialValueIndex resolvedValues;
     private final Cache<String, Boolean> shortPlaintexts;
 
     public ResolvedCredentials() {
@@ -89,9 +124,25 @@ public class ResolvedCredentials {
      * through what is pinned to it, not through that set.
      */
     public ResolvedCredentials(int maxValues) {
-        this.plaintexts = Caffeine.newBuilder().maximumSize(maxValues).executor(Runnable::run).build();
+        this.plaintexts = new CredentialValueIndex(maxValues, null);
+        this.resolvedValues = new CredentialValueIndex(maxValues, RESOLVED_VALUE_IDLE);
         this.shortPlaintexts = Caffeine.newBuilder().maximumSize(maxValues).executor(Runnable::run).build();
     }
+
+    /**
+     * Makes this the instance log records are scrubbed with. Not done by the
+     * constructor: a client proxy and a unit test run that too.
+     */
+    @PostConstruct
+    public void activate() {
+        active = this;
+    }
+
+    /** Undoes {@link #activate}, for tests. */
+    public static void deactivate() {
+        active = null;
+    }
+
     /**
      * The values each client was built with, for {@link #heldBy}: read by a caller
      * that holds the client, right after acquiring it. Weak keys, compared by
@@ -142,11 +193,40 @@ public class ResolvedCredentials {
                 continue;
             }
             if (value.length() >= MIN_LENGTH) {
-                plaintexts.put(value, Boolean.TRUE);
+                plaintexts.add(value);
             } else if (value.length() >= MIN_SHORT_LENGTH) {
                 shortPlaintexts.put(value, Boolean.TRUE);
             }
         }
+    }
+
+    /**
+     * Remembers {@code value} — a secret the vault resolver or a connection just
+     * handed out — for the log scrub only, until {@link #RESOLVED_VALUE_IDLE} after
+     * the last call.
+     * <p>
+     * Unlike {@link #record}, this does not know what the value is for, and a vault
+     * also holds user names and hosts. So a value that reads like a name or a
+     * number — only letters, {@code _}, {@code -} and {@code .}, or only digits —
+     * is left out below {@link #MIN_NAME_LIKE_LENGTH} characters: replacing
+     * {@code postgres} in every log line would cost more than it protects.
+     */
+    public void rememberResolved(String value) {
+        if (value != null && value.length() >= MIN_LENGTH && (value.length() >= MIN_NAME_LIKE_LENGTH || !readsLikeAName(value))) {
+            resolvedValues.add(value);
+        }
+    }
+
+    /** {@link #rememberResolved} for a caller built without this bean. */
+    public static void rememberResolved(ResolvedCredentials credentials, String value) {
+        if (credentials != null) {
+            credentials.rememberResolved(value);
+        }
+    }
+
+    private static boolean readsLikeAName(String value) {
+        return value.chars().allMatch(c -> Character.isLetter(c) || c == '_' || c == '-' || c == '.')
+                || value.chars().allMatch(Character::isDigit);
     }
 
     /**
@@ -239,18 +319,59 @@ public class ResolvedCredentials {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        Set<String> known = new HashSet<>(plaintexts.asMap().keySet());
+        Set<String> pinned = failure == null ? Set.of() : pinnedOn(failure);
         Set<String> knownShort = new HashSet<>(shortPlaintexts.asMap().keySet());
-        for (String value : failure == null ? Set.<String>of() : pinnedOn(failure)) {
-            (value.length() >= MIN_LENGTH ? known : knownShort).add(value);
+        knownShort.addAll(shorterThanMinimum(pinned));
+        return withheldIfCarrying(knownShort, CredentialValueIndex.scrub(text, plaintexts, CredentialValueIndex.of(pinned)));
+    }
+
+    /**
+     * The by-value scrub for everything logged about {@code failure} (which may be
+     * null): the recorded credentials, the secrets lately resolved and what is
+     * pinned to the failure. Its pins are read once, here, so the scrubber still
+     * knows them after the failure was replaced by a redacted copy.
+     */
+    public UnaryOperator<String> scrubberForOutput(Throwable failure) {
+        Set<String> pinned = failure == null ? Set.of() : pinnedOn(failure);
+        if (pinned.isEmpty()) {
+            return text -> CredentialValueIndex.scrub(text, plaintexts, resolvedValues);
         }
-        String scrubbed = known.isEmpty() ? text : RequestRedactor.redactResolvedSecrets(text, Set.copyOf(known));
-        for (String value : knownShort) {
-            if (scrubbed.contains(value)) {
+        CredentialValueIndex held = CredentialValueIndex.of(pinned);
+        Set<String> heldShort = shorterThanMinimum(pinned);
+        return text -> withheldIfCarrying(heldShort, CredentialValueIndex.scrub(text, plaintexts, resolvedValues, held));
+    }
+
+    /**
+     * {@link #scrubberForOutput} of the running application's instance; a scrubber
+     * that changes nothing before there is one.
+     */
+    public static UnaryOperator<String> outputScrubber(Throwable failure) {
+        ResolvedCredentials current = active;
+        return current == null ? UnaryOperator.identity() : current.scrubberForOutput(failure);
+    }
+
+    /**
+     * {@code text}, which describes {@code failure}, for a place that keeps or
+     * shows it — a fire log, a dead letter, a trace span: scrubbed by value as a
+     * log record is, then of credential shapes. Null stays null.
+     */
+    public static String redactOutput(Throwable failure, String text) {
+        return text == null ? null : SecretRedactionFilter.redact(outputScrubber(failure).apply(text));
+    }
+
+    private static Set<String> shorterThanMinimum(Set<String> values) {
+        Set<String> shorter = new HashSet<>(values);
+        shorter.removeIf(value -> value.length() >= MIN_LENGTH);
+        return shorter;
+    }
+
+    private static String withheldIfCarrying(Set<String> shortValues, String text) {
+        for (String value : shortValues) {
+            if (text.contains(value)) {
                 return WITHHELD;
             }
         }
-        return scrubbed;
+        return text;
     }
 
     /** {@link #scrub} for a caller built without this bean (unit tests). */

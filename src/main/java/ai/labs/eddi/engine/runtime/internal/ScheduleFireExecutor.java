@@ -59,6 +59,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -309,7 +310,7 @@ public class ScheduleFireExecutor {
                 hitlTimeoutHandler.handleTimeout(md);
             } catch (Exception e) {
                 hitlStatus = ScheduleConfiguration.FireStatus.FAILED.name();
-                hitlError = e.getClass().getSimpleName() + ": " + e.getMessage();
+                hitlError = e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage());
                 LOGGER.warnf(e, "[SCHEDULE] HITL timeout handling failed for schedule %s", schedule.getId());
             }
             return recordFire(null, schedule, hitlStartedAt, hitlStatus, instanceId,
@@ -1048,7 +1049,7 @@ public class ScheduleFireExecutor {
             return "Interrupted: the fire exceeded eddi.schedule.fire-timeout (" + (fireTimeout != null ? fireTimeout : DEFAULT_FIRE_TIMEOUT)
                     + ") and was cancelled";
         }
-        return e.getClass().getSimpleName() + ": " + e.getMessage();
+        return e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage());
     }
 
     /**

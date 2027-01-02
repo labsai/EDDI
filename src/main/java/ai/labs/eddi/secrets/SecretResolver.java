@@ -287,6 +287,13 @@ public class SecretResolver {
     @Inject
     IClusterEventBus clusterEvents;
 
+    /**
+     * Told every plaintext handed out, so log records can be scrubbed of it by
+     * value. Field-injected for the same reason as {@link #clusterEvents}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
     // ─── Metrics ───
     private Counter cacheHitCounter;
     private Counter cacheMissCounter;
@@ -572,7 +579,13 @@ public class SecretResolver {
         }
 
         SecretAccess asking = access != null ? access : SecretAccess.agent(null);
-        return VAULT_REFERENCES.replaceAll(value, match -> resolveReference(match, asking));
+        return VAULT_REFERENCES.replaceAll(value, match -> {
+            String resolved = resolveReference(match, asking);
+            if (!resolved.equals(match.text())) {
+                ResolvedCredentials.rememberResolved(resolvedCredentials, resolved);
+            }
+            return resolved;
+        });
     }
 
     /**
@@ -1352,6 +1365,7 @@ public class SecretResolver {
         // The grant of the record read is this node's newest view of it, as a fresh
         // metadata read's is.
         publishGrant(ref, metadata, publishesBefore, generationBefore);
+        ResolvedCredentials.rememberResolved(resolvedCredentials, read.plaintext());
         return new BoundValue(read.plaintext(), fingerprint(ref, metadata.checksum(), SecretMetadata.canonicalGrant(metadata.allowedAgents())));
     }
 

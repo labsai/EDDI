@@ -191,7 +191,7 @@ public final class LogCaptureFilter implements Filter {
      */
     private static String preStartMessage(LogRecord record) {
         try {
-            return LogRecordRedactor.rewrite(BoundedLogStore.formatRecord(record));
+            return LogRecordRedactor.rewriterFor(record.getThrown()).apply(BoundedLogStore.formatRecord(record));
         } catch (Exception _) {
             return null;
         }
@@ -213,7 +213,7 @@ public final class LogCaptureFilter implements Filter {
             // could not change anything the first pass had already done.
             redactedMessage = LogRecordRedactor.redact(record).message();
             redacted = true;
-        } catch (Exception _) {
+        } catch (Exception | StackOverflowError _) {
             // A redaction failure must never suppress or break a log line, and
             // must never publish one either. The null message below sends
             // BoundedLogStore back through its own format and redact, so the ring
@@ -236,10 +236,12 @@ public final class LogCaptureFilter implements Filter {
                 store = holdUntilStoreExists(record, held);
             }
         }
+        boolean captured = false;
         if (store != null) {
             try {
                 store.capture(record, redactedMessage);
-            } catch (Exception _) {
+                captured = true;
+            } catch (Exception | StackOverflowError _) {
                 // Ignore errors during hot-reload or shutdown
             }
         }
@@ -251,6 +253,15 @@ public final class LogCaptureFilter implements Filter {
             // been taken, and stripping is what the console handler — which
             // formats this same record next — needs to have happened.
             LogRecordRedactor.failClosed(record);
+            if (store != null && !captured) {
+                // The store could not redact its own copy either. Keep what is left of
+                // the line, the marker at least, so the log shows something was withheld.
+                try {
+                    store.capture(record, record.getMessage() == null ? LogRecordRedactor.REDACTION_FAILED : record.getMessage());
+                } catch (Exception | StackOverflowError _) {
+                    // As above
+                }
+            }
         }
 
         // Always return true — we never suppress log records

@@ -265,7 +265,7 @@ public class BoundedLogStore {
             // could end a record, exactly as LogRecordRedactor would have. The ring
             // buffer is read back through the admin log API and the SSE live tail,
             // so a forged boundary kept here forges an entry there too.
-            message = LogRecordRedactor.rewrite(message);
+            message = LogRecordRedactor.rewriterFor(record.getThrown()).apply(message);
         }
         if (message.isEmpty() && !hasException)
             return;
