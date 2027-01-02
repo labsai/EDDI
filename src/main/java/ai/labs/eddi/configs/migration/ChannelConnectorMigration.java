@@ -137,8 +137,11 @@ public class ChannelConnectorMigration {
      * {@code AgentDeploymentManagement.autoDeployAgents()}.
      */
     public void runIfNeeded() {
-        retryAt = NO_RETRY;
+        // Due again however this run ends, a log that cannot be read included, unless
+        // it is done.
+        retryAt = System.currentTimeMillis() + RETRY_AFTER_MS;
         if (migrationLogStore.readMigrationLog(MIGRATION_KEY) != null) {
+            retryAt = NO_RETRY;
             LOGGER.debug("Channel connector migration already applied — skipping");
             return;
         }
@@ -158,21 +161,20 @@ public class ChannelConnectorMigration {
             if (failed > 0) {
                 LOGGER.errorf("Channel connector migration had %d failure(s) — "
                         + "will retry in a few minutes. Check the log lines above for details.", failed);
-                retryAt = System.currentTimeMillis() + RETRY_AFTER_MS;
                 return; // Don't set flag so it retries
             }
         } catch (Exception e) {
             LOGGER.error("Channel connector migration failed — will retry in a few minutes", e);
-            retryAt = System.currentTimeMillis() + RETRY_AFTER_MS;
             return; // Don't set flag so it retries
         }
 
         migrationLogStore.createMigrationLog(new MigrationLog(MIGRATION_KEY));
+        retryAt = NO_RETRY;
     }
 
     private static final long NO_RETRY = Long.MAX_VALUE;
     static final long RETRY_AFTER_MS = 10 * 60_000L;
-    /** When a run of this node that could not decide everything is due again. */
+    /** When a run of this node that did not complete is due again. */
     volatile long retryAt = NO_RETRY;
 
     /**

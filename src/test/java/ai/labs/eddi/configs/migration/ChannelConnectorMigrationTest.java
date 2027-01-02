@@ -259,6 +259,18 @@ class ChannelConnectorMigrationTest {
     }
 
     @Test
+    @DisplayName("a migration log that cannot be read is tried again too, until the migration is done")
+    void unreadableLogRetries() {
+        when(migrationLogStore.readMigrationLog(MIGRATION_KEY)).thenThrow(new IllegalStateException("down"))
+                .thenReturn(new MigrationLog(MIGRATION_KEY));
+        assertThrows(IllegalStateException.class, () -> migration.runIfNeeded());
+        assertTrue(migration.retryAt <= System.currentTimeMillis() + ChannelConnectorMigration.RETRY_AFTER_MS);
+
+        migration.runIfNeeded();
+        assertEquals(Long.MAX_VALUE, migration.retryAt);
+    }
+
+    @Test
     @DisplayName("when Slack does not answer, only a self-held connector waits, unserved, and the migration is due again")
     void undecidedConnectorRetries() throws Exception {
         enforced();

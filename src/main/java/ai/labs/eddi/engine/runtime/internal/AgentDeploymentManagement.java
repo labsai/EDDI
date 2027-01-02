@@ -1191,7 +1191,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         try {
             channelConnectorMigration.runIfNeeded();
         } catch (Exception e) {
-            LOGGER.error("Channel connector migration failed — will retry on next startup", e);
+            LOGGER.error("Channel connector migration failed — will retry in a few minutes", e);
         }
         try {
             // Last of the migrations: it re-derives the access index from whatever the
