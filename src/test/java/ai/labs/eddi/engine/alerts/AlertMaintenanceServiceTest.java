@@ -171,6 +171,25 @@ class AlertMaintenanceServiceTest {
     }
 
     @Test
+    @DisplayName("an alert of an event the rule no longer reports is left out of the digest")
+    void digestLeavesOutDroppedEvents() {
+        AlertRule rule = withThrottle(
+                new AlertRule(RULE_ID, "Watches", true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                        AlertCondition.watch(List.of("w1"), List.of(WatchAlertEvent.SOURCE_STOPPED)),
+                        List.of(DeliveryTarget.slack("C0123ABC")), null, null, "a", NOW, "a", NOW),
+                null, AlertRule.DigestMode.HOURLY);
+        when(rules.findEnabled()).thenReturn(List.of(rule));
+        AlertEvent stale = heldWatchEvent("h0", "w1");
+        when(events.findDigestPending(RULE_ID, AlertMaintenanceService.DIGEST_BATCH)).thenReturn(List.of(stale));
+
+        assertEquals(0, service.run().digests());
+
+        ArgumentCaptor<AlertEvent> released = ArgumentCaptor.forClass(AlertEvent.class);
+        verify(events).updateDelivery(released.capture(), eq(stale.version()));
+        assertEquals(AlertEvent.State.INBOX_ONLY, released.getValue().state());
+    }
+
+    @Test
     @DisplayName("an alert held while the rule had another source is released, whichever way the source changed")
     void digestLeavesOutAnotherSource() {
         AlertRule watches = withThrottle(

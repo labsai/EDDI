@@ -85,7 +85,10 @@ class WatchPollSchedulerTest {
         assertEquals(ScheduleConfiguration.TriggerType.CRON, schedule.getTriggerType());
         assertEquals("0 7 * * *", schedule.getCronExpression());
         assertEquals("Europe/Vienna", schedule.getTimeZone());
-        assertEquals(CronParser.computeNextFire("0 7 * * *", before, ZoneId.of("Europe/Vienna")), schedule.getNextFire());
+        // Either side of the call, in case seven o'clock passed during it.
+        ZoneId vienna = ZoneId.of("Europe/Vienna");
+        Instant after = CronParser.computeNextFire("0 7 * * *", Instant.now(), vienna);
+        assertTrue(List.of(CronParser.computeNextFire("0 7 * * *", before, vienna), after).contains(schedule.getNextFire()));
     }
 
     @Test

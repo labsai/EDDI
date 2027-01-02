@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -459,6 +460,26 @@ class WatchBacklogDeliveryTest {
         assertEquals("task-b", row("b").taskId());
         assertEquals("task-c", row("c").taskId());
         assertEquals(3, deliveriesUsed());
+    }
+
+    @Test
+    @DisplayName("a group claimed before the backlog target goes where single items go, not to the default target")
+    void groupIsRoutedLikeItsItems() {
+        var fallback = new ChannelTarget();
+        fallback.setName("fallback");
+        fallback.setType(ChannelTarget.TargetType.AGENT);
+        fallback.setTargetId("agent-1");
+        when(router.resolveEventTarget(any(), anyString())).thenAnswer(a -> new ChannelTargetRouter.ResolvedTarget(
+                a.<String>getArgument(1).startsWith("ai.labs.eddi.watch.item.") ? target : fallback, null, a.getArgument(0), null, null));
+        var handoffs = mock(TeamHandoffService.class);
+        when(handoffs.file(any())).thenReturn(filed("task-a"), filed("task-b"));
+        claimedAsOneGroup("a", "b");
+
+        deliver(handoffs, null);
+
+        assertEquals("task-a", row("a").taskId());
+        assertEquals("task-b", row("b").taskId());
+        verify(dispatcher, never()).startAgentTurn(any());
     }
 
     @Test

@@ -205,10 +205,13 @@ public class WatchDelivery {
         String id = integration.id();
         WatchSettings settings = integration.settings();
         List<WatchItem> items = delivery.items();
-        String type = !perItem(integration) || items.size() > 1
-                ? TYPE_ITEMS
-                : items.get(0).change() == Change.CHANGED ? TYPE_ITEM_CHANGED : TYPE_ITEM_NEW;
-        var resolved = router.resolveEventTarget(integration.configuration(), type);
+        boolean perItem = perItem(integration);
+        String itemType = items.get(0).change() == Change.CHANGED ? TYPE_ITEM_CHANGED : TYPE_ITEM_NEW;
+        String type = !perItem || items.size() > 1 ? TYPE_ITEMS : itemType;
+        // A delivery claimed before the watch went item by item can hold several. It
+        // goes
+        // where its items go now, not past a target that takes single items.
+        var resolved = router.resolveEventTarget(integration.configuration(), perItem ? itemType : type);
         ChannelTarget target = resolved == null ? null : resolved.target();
         if (target == null || target.getTargetId() == null) {
             stateStore.releaseDelivery(id, day);

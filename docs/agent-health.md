@@ -177,6 +177,7 @@ the step's `context:*` entries; the first match wins:
 | `email` | an `email:` / `email-anon:` user, or the `emailIntegration` context |
 | `slack` | a `slack:` user, or the `slack` context |
 | `webhook` | a `webhook:` user, or the `webhookIntegration` context |
+| `watch` | a turn a [source watch](source-watch.md) started: a `watch:` user, or the `watchIntegrationId` context |
 | `v1` | the [OpenAI-compatible API](open-webui-integration.md) (`channel=openai`, or its `channelIntent`) |
 | `mcp` | the `mcp` context |
 | `api` | anything else — the Chat UI, the Manager, plain REST |
@@ -502,7 +503,7 @@ counted and still get an outcome row, but they never enter the outcome measures:
 [`resolutionRate`](#measures) and the rates beside it count engaged sessions only.
 
 Only **interactive** origins are judged: `api`, `v1`, `mcp`, `email`, `slack`.
-Sessions of `schedule`, `webhook`, `a2a`, `group-member`, `delegated` and
+Sessions of `schedule`, `webhook`, `watch`, `a2a`, `group-member`, `delegated` and
 `agent-test` are counted (adoption) with no outcome.
 
 ### Outcomes and their evidence
@@ -931,7 +932,7 @@ ending today, or `from`/`to` (both, at most 90 days, not after today, and
 default applies: an agent with interactive traffic in the period or its
 baseline (or none) is `support` and
 counts the interactive origins (`api`, `v1`, `mcp`, `email`, `slack`); an agent
-driven only by schedules, webhooks, A2A, groups or delegation is `task` and
+driven only by schedules, webhooks, source watches, A2A, groups or delegation is `task` and
 counts every origin but `agent-test`. `agent-test` is counted only when named.
 A bad value is a `400` whose message names the parameter. A day without data is a
 series point with `value: null, n: 0`. The baseline is the previous period of
@@ -1178,7 +1179,7 @@ Every field is optional and falls back to the preset:
 
 | Field | Meaning |
 | --- | --- |
-| `preset` | `support`, `sales`, `assistant` or `task`. Without one, the traffic decides: `task` for an agent driven only by schedules, webhooks, A2A, groups or delegation, else `support` |
+| `preset` | `support`, `sales`, `assistant` or `task`. Without one, the traffic decides: `task` for an agent driven only by schedules, webhooks, source watches, A2A, groups or delegation, else `support` |
 | `critical` | The measures whose `RED` band makes the status `NEEDS_ATTENTION`; the preset's when absent, none when `[]`. Scored measures only (a cost measure once it has a budget), never quality |
 | `thresholds` | `{measure: {green, red}}` over the preset's; the measure decides whether higher is better. Rates and scores between 0 and 1. Cost measures take a budget instead |
 | `budgets` | `costPerResolvedUsd`, `costPerSessionUsd`, `tokensPerTurn`: each makes its measure scored, green up to the budget, red from 1.5× it |
@@ -1210,7 +1211,7 @@ per node).
 | `support` | A chat agent that solves people's problems (the default for interactive traffic) | `agentFailureRate`, `resolutionRate` | resolution green ≥ 70 % / red ≤ 40 %; escalation ≤ 15 % / ≥ 30 %; abandonment ≤ 20 % / ≥ 35 % |
 | `sales` | An agent that converts | `agentFailureRate`, `abandonmentRate` | resolution ≥ 40 % / ≤ 15 %; escalation ≤ 25 % / ≥ 45 %; abandonment ≤ 30 % / ≥ 50 % |
 | `assistant` | Open-ended help without one goal | `agentFailureRate` | Apdex ≥ 0.8 / ≤ 0.6; resolution ≥ 60 % / ≤ 30 %; abandonment ≤ 30 % / ≥ 50 %; coverage ≥ 60 % / ≤ 30 %; escalation not banded |
-| `task` | Driven by schedules, webhooks, A2A or groups (the default when all of the agent's traffic is of those kinds; an agent with no traffic at all gets `support`) | `agentFailureRate` (the run failure rate) | failures ≤ 2 % / ≥ 10 %; Apdex ≥ 0.7 / ≤ 0.5; fallbacks ≤ 5 % / ≥ 20 %; no effectiveness bands — set a cost budget per run |
+| `task` | Driven by schedules, webhooks, source watches, A2A or groups (the default when all of the agent's traffic is of those kinds; an agent with no traffic at all gets `support`) | `agentFailureRate` (the run failure rate) | failures ≤ 2 % / ≥ 10 %; Apdex ≥ 0.7 / ≤ 0.5; fallbacks ≤ 5 % / ≥ 20 %; no effectiveness bands — set a cost budget per run |
 
 Shared by `support`, `sales` and `assistant`: agent-caused failures green ≤ 1 %,
 red ≥ 5 %; fallbacks ≤ 2 % / ≥ 10 %; rating score ≥ 0.7 / ≤ 0.5; thumbs up

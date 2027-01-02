@@ -13,6 +13,7 @@ The first engine feature of [`planning/source-watch-and-newsroom-plan.md`](../..
   Alert rules have a new source, `WATCH`, for reached limits, failing and stopped sources, given-up items and dropped items, once per watch (and source) and day, with no feed text.
   **Poll now** does not push the next poll out: an interval watch is polled again one interval later, a cron watch at its next time. Other heartbeats keep the documented rule that a manual fire consumes the next one.
 - **Shared parts.** `EventDispatcher` now starts turns and discussions for webhooks and watches. `HandoffResult` has a `reference`, and handoffs accept the source `watch:<integrationId>`.
+- **A watch counts as a channel.** A self-continuing job a watch started is not re-checked against `watch:<id>`, as for webhooks; under enforced workspaces it stopped at its first step. Agent Health has a new origin `watch`, which is not an interactive one.
 - **Manager and Platform Operator.** The Manager configures watches and team backlog targets, and shows watch status, item history, watch alert rules and feed-origin badges. The operator reads a watch's status and explains the settings.
 
 ### Design decisions

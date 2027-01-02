@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, renderHook, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { renderPage, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
+import { createTestQueryClient, renderPage, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ChannelDetailPage } from "@/pages/channel-detail";
 import { CreateChannelDialog } from "@/components/channels/create-channel-dialog";
 import { WatchSettingsFields } from "@/components/channels/watch-settings";
@@ -12,6 +13,7 @@ import { WatchItemsPanel } from "@/components/channels/watch-items";
 import { WatchScheduleFields } from "@/components/channels/watch-schedule";
 import type { WatchSettings } from "@/lib/watch-channel";
 import { formatWatchTime } from "@/lib/watch-format";
+import { useWatchItems } from "@/hooks/use-watch";
 import i18n from "@/i18n/config";
 
 function Editor({ initial, onChange }: { initial: WatchSettings; onChange: (next: WatchSettings) => void }) {
@@ -306,6 +308,35 @@ describe("watch answers with omitted null fields", () => {
 });
 
 describe("watch item history", () => {
+  it("reads the list again every 30 seconds, until older pages are loaded", async () => {
+    const client = createTestQueryClient();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let reads = 0;
+      server.use(
+        http.get("*/channelstore/channels/:id/watch/items", ({ request }) => {
+          reads += 1;
+          return HttpResponse.json({ items: [], ...(new URL(request.url).searchParams.get("after") ? {} : { nextCursor: "page-2" }) });
+        }),
+      );
+      const { result } = renderHook(() => useWatchItems("w1", "", ""), {
+        wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      });
+      await vi.waitFor(() => expect(result.current.data?.pages).toHaveLength(1));
+      const first = reads;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(reads).toBe(first + 1));
+
+      await act(async () => { await result.current.fetchNextPage(); });
+      await vi.waitFor(() => expect(result.current.data?.pages).toHaveLength(2));
+      const both = reads;
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(reads).toBe(both);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps naming a selected source that was removed meanwhile", async () => {
     server.use(http.get("*/channelstore/channels/:id/watch/items", () => HttpResponse.json({ items: [] })));
     function Removable() {

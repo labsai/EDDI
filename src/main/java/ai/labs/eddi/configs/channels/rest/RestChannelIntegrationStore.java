@@ -244,8 +244,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
     String scheduleTimeZone = "UTC";
 
-    /** A poll on demand is refused this soon after the last one. */
-
     private static boolean isWatch(ChannelIntegrationConfiguration configuration) {
         return configuration != null && WatchSettings.CHANNEL_TYPE.equalsIgnoreCase(configuration.getChannelType());
     }

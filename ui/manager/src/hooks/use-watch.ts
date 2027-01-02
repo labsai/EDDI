@@ -19,6 +19,9 @@ export function useWatchItems(id: string, sourceId: string, state: string) {
     initialPageParam: "",
     getNextPageParam: (last) => last.nextCursor || undefined,
     enabled: !!id,
+    // Follows the scheduled polls like the status does. Someone reading older pages keeps them as they are:
+    // a refetch reads every loaded page again.
+    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) > 1 ? false : 30_000),
   });
 }
 

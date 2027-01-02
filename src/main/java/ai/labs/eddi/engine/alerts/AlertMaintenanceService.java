@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.alerts.model.AlertEvent.Delivery;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -188,7 +189,7 @@ public class AlertMaintenanceService {
     /**
      * What of {@code held} a digest of {@code rule} may carry. The rest goes to the
      * inbox on its own: saving a rule releases what it holds, but another replica's
-     * cached copy can hold an alert of a dropped watch after that.
+     * cached copy can hold an alert of a dropped watch or event after that.
      */
     private List<AlertEvent> stillReported(AlertRule rule, List<AlertEvent> held) {
         List<AlertEvent> reported = new ArrayList<>();
@@ -212,9 +213,16 @@ public class AlertMaintenanceService {
         if (rule.source() != AlertSource.WATCH) {
             return true;
         }
-        List<String> ids = rule.condition() == null ? null : rule.condition().watchIds();
+        if (rule.condition() == null || event.match() == null) {
+            return true;
+        }
+        List<WatchAlertEvent> kinds = rule.condition().watchEvents();
+        if (kinds != null && !kinds.contains(event.match().watchEvent())) {
+            return false;
+        }
+        List<String> ids = rule.condition().watchIds();
         // No ids means every watch.
-        return ids == null || ids.isEmpty() || event.match() == null || ids.contains(event.match().watchId());
+        return ids == null || ids.isEmpty() || ids.contains(event.match().watchId());
     }
 
     /** The held events grouped by their own agent id, each group oldest first. */

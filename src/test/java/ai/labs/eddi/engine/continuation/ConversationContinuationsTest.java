@@ -511,7 +511,7 @@ class ConversationContinuationsTest {
         @Test
         @DisplayName("every inbound channel's minted user is a channel user; people, the scheduler and other reserved ids are not")
         void channelUsers() {
-            for (String channel : List.of("slack:T1:U2", "email:int-1:a@b.c", "email-anon:abc", "webhook:int-1", "Slack:T1:U2")) {
+            for (String channel : List.of("slack:T1:U2", "email:int-1:a@b.c", "email-anon:abc", "webhook:int-1", "watch:int-1", "Slack:T1:U2")) {
                 assertTrue(ConversationContinuations.isChannelUser(channel), channel);
             }
             for (String other : new String[]{null, "user-1", "system:scheduler", "openwebui:alice", "a2a:peer", "anonymous-1", "U123"}) {
