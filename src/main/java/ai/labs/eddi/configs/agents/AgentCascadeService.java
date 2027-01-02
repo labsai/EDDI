@@ -26,6 +26,7 @@ import jakarta.ws.rs.core.Response;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -460,6 +461,7 @@ public class AgentCascadeService {
             Object status = null;
             Object error = null;
             DeploymentFailure failure = null;
+            List<String> warnings = null;
             if (deployResponse.getEntity() instanceof Map<?, ?> body) {
                 status = body.get("status");
                 error = body.get("error");
@@ -468,14 +470,17 @@ public class AgentCascadeService {
                 if (body.get("failure") instanceof DeploymentFailure reported) {
                     failure = reported;
                 }
+                if (body.get("warnings") instanceof Collection<?> said && !said.isEmpty()) {
+                    warnings = said.stream().map(String::valueOf).toList();
+                }
             }
             boolean redeployed = deployResponse.getStatus() == 200 && Deployment.Status.READY.name().equals(String.valueOf(status));
             // The previous version stays deployed: deploy never retires a version, and
             // undeploying would also disable the agent's schedules.
             return new AgentCascadeResult.Deployment(environment.name(), redeployed, status == null ? null : String.valueOf(status),
-                    error == null ? null : String.valueOf(error), true, failure);
+                    error == null ? null : String.valueOf(error), true, failure, warnings);
         } catch (Exception deployErr) {
-            return new AgentCascadeResult.Deployment(null, false, null, "Redeployment failed: " + deployErr.getMessage(), true, null);
+            return new AgentCascadeResult.Deployment(null, false, null, "Redeployment failed: " + deployErr.getMessage(), true, null, null);
         }
     }
 

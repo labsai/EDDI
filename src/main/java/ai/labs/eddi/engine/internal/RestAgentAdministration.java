@@ -193,7 +193,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
     @Override
     public Response deployAgent(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
-                                final Boolean waitForCompletion) {
+                                final Boolean waitForCompletion, final Boolean approveChannels) {
         RuntimeUtilities.checkNotNull(environment, "environment");
         RuntimeUtilities.checkNotNull(agentId, "agentId");
         RuntimeUtilities.checkNotNull(version, "version");
@@ -216,7 +216,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // would turn this 404 into a 500.
         requireAgentExists(agentId, version);
         // Same placement, for the 403 and the 503.
-        List<DeploymentPreflight.Notice> channelNotices = requireMayServeLegacyChannels(environment, agentId, version);
+        LegacyChannels legacyChannels = requireMayServeLegacyChannels(environment, agentId, version, Boolean.TRUE.equals(approveChannels));
 
         // MUST sit before the try below: the catch(Exception) there rethrows as
         // InternalServerErrorException, which would turn the mapper's 429 into a 500.
@@ -234,15 +234,15 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             log.warnf("[%s] Agent %s v%s is being deployed without an approval it needs: %s", needed.code(), sanitize(agentId), version,
                     sanitize(needed.message()));
         }
-        for (DeploymentPreflight.Notice notice : channelNotices) {
+        for (DeploymentPreflight.Notice notice : legacyChannels.notices()) {
             log.warnf("[%s] Agent %s v%s: %s", notice.code(), sanitize(agentId), version, sanitize(notice.message()));
         }
-        approvalsNeeded.addAll(channelNotices);
+        approvalsNeeded.addAll(legacyChannels.notices());
         List<String> warnings = approvalsNeeded.stream().map(DeploymentPreflight.Notice::message).toList();
         String warningCodes = approvalsNeeded.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
 
         try {
-            Future<String> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot);
+            Future<String> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot, legacyChannels.toApprove());
 
             boolean shouldWait = waitForCompletion != null && waitForCompletion;
             if (shouldWait) {
@@ -376,14 +376,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * <p>
      * In production the connector's Slack identity is served too, but only once an
      * administrator has put exactly this connector into service
-     * ({@link LegacyConnectorApprovals}): their deployment records that here.
-     * Anybody else's deployment goes through and is told when a connector stays
-     * silent.
-     *
-     * @return what the person deploying should know about the connectors
+     * ({@link LegacyConnectorApprovals}), by asking for it in a deployment. Any
+     * other deployment goes through and says when a connector stays silent, an
+     * administrator's too: they also deploy by saving a prompt.
      */
     @SuppressWarnings("removal")
-    private List<DeploymentPreflight.Notice> requireMayServeLegacyChannels(Deployment.Environment environment, String agentId, Integer version) {
+    private LegacyChannels requireMayServeLegacyChannels(Deployment.Environment environment, String agentId, Integer version,
+                                                         boolean approveChannels) {
         AgentConfiguration config;
         try {
             config = agentStore.read(agentId, version);
@@ -393,7 +392,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             throw new ServiceUnavailableException("The agent's configuration could not be read to check its channel groups. Try again.");
         }
         if (config == null || config.getChannels() == null) {
-            return List.of();
+            return LegacyChannels.NONE;
         }
         for (AgentConfiguration.ChannelConnector connector : config.getChannels()) {
             String groupId = connector == null || connector.getConfig() == null ? null : connector.getConfig().get("groupId");
@@ -403,8 +402,18 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             }
         }
         return environment == Deployment.Environment.production && legacyChannelAuthorPolicy != null && legacyConnectorApprovals != null
-                ? approveLegacyChannels(agentId, version, LegacyChannelAuthorPolicy.slackConnectors(config))
-                : List.of();
+                ? judgeLegacyChannels(agentId, version, LegacyChannelAuthorPolicy.slackConnectors(config), approveChannels)
+                : LegacyChannels.NONE;
+    }
+
+    /**
+     * @param notices
+     *            what the person deploying should know about the connectors
+     * @param toApprove
+     *            the connectors to approve once the deployment has succeeded
+     */
+    private record LegacyChannels(List<DeploymentPreflight.Notice> notices, List<Map<String, String>> toApprove) {
+        static final LegacyChannels NONE = new LegacyChannels(List.of(), List.of());
     }
 
     /**
@@ -415,32 +424,56 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     /** Notice code: a legacy channel connector of this version is not served. */
     public static final String LEGACY_CHANNEL_NOT_APPROVED = "LEGACY_CHANNEL_NOT_APPROVED";
 
-    private List<DeploymentPreflight.Notice> approveLegacyChannels(String agentId, Integer version, List<Map<String, String>> connectors) {
+    private LegacyChannels judgeLegacyChannels(String agentId, Integer version, List<Map<String, String>> connectors, boolean approveChannels) {
         List<DeploymentPreflight.Notice> notices = new ArrayList<>();
-        boolean approver = legacyChannelAuthorPolicy.mayAuthor();
+        List<Map<String, String>> toApprove = new ArrayList<>();
+        boolean approves = legacyChannelAuthorPolicy.isOpen() || approveChannels && legacyChannelAuthorPolicy.mayAuthor();
         for (Map<String, String> connector : connectors) {
-            String channelId = connector.get("channelId");
+            String subject = "The agent's legacy Slack connector for channel " + connector.get("channelId") + " is ";
             try {
-                if (approver) {
-                    if (legacyConnectorApprovals.approve(agentId, connector)) {
-                        notices.add(new DeploymentPreflight.Notice(LEGACY_CHANNEL_APPROVED, false, "This deployment puts the agent's legacy "
-                                + "Slack connector for channel " + channelId + " into service. Whoever knows its signing secret can write as any "
-                                + "user of its Slack workspace. Remove it from 'channels' if you did not mean to."));
+                boolean barred = legacyConnectorApprovals.isBarred(connector);
+                if (approves && !barred) {
+                    if (!legacyConnectorApprovals.isApproved(agentId, connector)) {
+                        toApprove.add(connector);
+                        notices.add(new DeploymentPreflight.Notice(LEGACY_CHANNEL_APPROVED, false, subject + "in service once this deployment "
+                                + "has succeeded. Whoever knows its signing secret can write as any user of its Slack workspace."));
                     }
                 } else if (!legacyConnectorApprovals.mayServe(agentId, connector)
-                        && !channelIntegrations.get().hasSlackIntegrationFor(channelId)) {
-                    notices.add(new DeploymentPreflight.Notice(LEGACY_CHANNEL_NOT_APPROVED, false, "The agent's legacy Slack connector for "
-                            + "channel " + channelId + " is not served: only eddi-admin may put it into service. Ask an administrator to deploy "
-                            + "this version, or to create a channel integration for the channel."));
+                        && !channelIntegrations.get().hasSlackIntegrationFor(connector.get("channelId"))) {
+                    notices.add(new DeploymentPreflight.Notice(LEGACY_CHANNEL_NOT_APPROVED, false, subject + (barred
+                            ? "not served, and nobody can approve it: its author may know its signing secret and can change the value of its bot "
+                                    + "token, and with it the Slack workspace. Move the bot token to a secret an administrator stores in the "
+                                    + "shared vault, or create a channel integration with platformConfig.teamId for the channel."
+                            : "not served. To put it into service, an eddi-admin deploys this version with approveChannels=true (a parameter of "
+                                    + "POST /administration/production/deploy/{agentId} and of the MCP tool deploy_agent), or creates a channel "
+                                    + "integration for the channel.")));
                 }
             } catch (RuntimeException e) {
-                log.warnf("Could not read or record the approval of the legacy channel connectors of Agent %s v%s - deployment refused: %s",
+                log.warnf("Could not read the approval of the legacy channel connectors of Agent %s v%s - deployment refused: %s",
                         sanitize(agentId), version, sanitize(e.getMessage()));
-                throw new ServiceUnavailableException("Whether the agent's legacy channel connectors may be served could not be read or recorded. "
-                        + "Try again.");
+                throw new ServiceUnavailableException("Whether the agent's legacy channel connectors may be served could not be read. Try again.");
             }
         }
-        return notices;
+        return new LegacyChannels(notices, toApprove);
+    }
+
+    /**
+     * Records the approvals asked for, now that the agent is in service.
+     *
+     * @return what the person deploying has to know when that failed, or null
+     */
+    private String approveLegacyChannels(String agentId, Integer version, List<Map<String, String>> connectors) {
+        try {
+            for (Map<String, String> connector : connectors) {
+                legacyConnectorApprovals.approve(agentId, connector);
+            }
+            return null;
+        } catch (RuntimeException e) {
+            log.errorf(e, "Agent %s v%s is deployed, but the approval of its legacy channel connectors could not be recorded", sanitize(agentId),
+                    version);
+            return String.format("Agent %s v%d is deployed, but it could not be recorded that its legacy Slack connectors are approved, so they "
+                    + "are not served. Deploy it again with approveChannels=true.", sanitize(agentId), version);
+        }
     }
 
     /** Field-injected; null in the unit tests that build this class by hand. */
@@ -739,8 +772,9 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      *         server, or null
      */
     private Future<String> deploy(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
-                                  final AgentSlot agentSlot) {
+                                  final AgentSlot agentSlot, final List<Map<String, String>> channelsToApprove) {
         Callable<String> deployAgentCallable = () -> {
+            String notApproved = null;
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
                 boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
@@ -788,6 +822,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 }
 
                 if (outcome == READY) {
+                    // Only now: a deployment that was refused or failed approves nothing.
+                    notApproved = approveLegacyChannels(agentId, version, channelsToApprove);
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
                     if (markerWorthy && healthMarkers != null && healthMarkers.isResolvable()) {
                         // A change marker for Agent Health charts, for production only: an
@@ -819,7 +855,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 agentSlot.release();
             }
 
-            return null;
+            return notApproved;
         };
 
         boolean submitted = false;

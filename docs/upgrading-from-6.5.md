@@ -777,10 +777,14 @@ startup continues: the migration is tried again every ten minutes and at the nex
 
 **Read this before upgrading if several teams use one Slack app and their agents carry its signing secret as plain text.**
 With workspaces enforced those connectors are not migrated and **stop working** at the first 6.8 start, until an
-administrator deploys each of these agents once. To avoid the gap, prepare it on 6.7, channel by channel: deploy the agent
+administrator deploys each of these agents once with `approveChannels=true`. To avoid the gap, prepare it on 6.7, channel by channel: deploy the agent
 without the connector, then create a channel integration for the channel (6.7 refuses it while a connector serves the
 channel). Or replace the plain text by one secret in the shared vault (`${vault:<key>}`, stored by an administrator through
 the secrets API or the Manager) and deploy the agent again: those are migrated.
+
+**The same happens, whoever shares the app, to a connector whose signing secret is not such a secret and whose bot token is a
+space's secret, a `${vars:…}` variable or a key that agent setup vaulted.** Its author could move it to another workspace, so
+an administrator cannot release it as it is either. Move the bot token to the shared vault first.
 
 For agents that still carry a `channels` entry after the migration above
 ([details](slack-integration.md#rules-for-legacy-connectors)):
@@ -791,13 +795,15 @@ For agents that still carry a `channels` entry after the migration above
   when its deployment had failed. Its `botToken` and `signingSecret` now need the agent's vault grant.
 - Two agents whose connectors name the same channel no longer replace one another: the one served first
   keeps the channel, or neither is served. An `ERROR` names both. Remove one of the connectors.
-- **A connector is served only once an administrator has deployed it.** Anybody else may deploy the agent, but its
-  connector stays silent, and the response says so. This also holds for a connector saved before the upgrade, in an older
+- **A connector is served only once an administrator has approved it**, by deploying the agent with `approveChannels=true`
+  (REST, or the MCP tool `deploy_agent`; the Manager cannot send it). Any other deployment works, but the connector stays
+  silent, and the response says so. Saving a prompt as an administrator, which redeploys the agent, approves nothing. This also holds for a connector saved before the upgrade, in an older
   version or in an agent that an open conversation brings back into service.
 - **The migration above converts only what production served and what its author cannot forge events with**
   ([the rule](slack-integration.md#rules-for-legacy-connectors)). Search the log of the first 6.8 start for
   `is NOT migrated`: each line names the agent, its owner, the channel and the conflict. If the connector is legitimate, an
-  administrator **deploys that version of the agent** once, and it is served within a minute. If another agent kept the
+  administrator **deploys that version of the agent once with `approveChannels=true`**
+  (`POST /administration/production/deploy/{agentId}?version=N&approveChannels=true`), and it is served within a minute. If another agent kept the
   channel, add this agent as a target of the channel's integration instead. Agents deployed only to `test`, and versions
   below the newest one in production, are not converted and their connectors are not served.
 - **Check what it did convert.** Each created integration is one `WARN` line, `Migrated channel …`, with its owner. An
@@ -807,7 +813,8 @@ For agents that still carry a `channels` entry after the migration above
 - **Deployments that ran a pre-release build of 6.8** (a `main` build) may have completed the migration before these checks
   existed, and it does not run again. Every connector was converted there, deployed to `test` or not. Go through the list
   above: delete each integration whose owner may not serve that Slack workspace. Connectors put into service on such a build
-  have no approval yet: an administrator deploys those agents once.
+  have no approval yet: an administrator deploys those agents once with `approveChannels=true`.
+- To end an approved connector for good, rotate its signing secret in Slack: an older version of the agent still has it.
 
 ### Channel integrations: restricted secrets
 
@@ -828,7 +835,8 @@ Manager, over REST or MCP. Without workspace enforcement nothing changes.
 Only the integration's owner or an administrator may now change its approver list, or its app credentials while it has one
 (`eddi.slack.hitl.notify.default-integration`: administrators only). Lists written before are not judged: check
 `hitlApproverUserIds` of integrations that several people may edit. An integration without an owner has nobody but an
-administrator to change its list; give it an owner. Nobody can take the name of the default integration, or
+administrator to change its list; give it an owner. Of two simultaneous saves with `?version=0` one now gets a `409` instead
+of silently overwriting the other. Nobody can take the name of the default integration, or
 one that somebody else's agent or group names for its approvals, without an administrator.
 
 Slack decisions are now recorded as `decidedBy: slack:<teamId>:<userId>`; adjust reports that match `slack:<userId>`.

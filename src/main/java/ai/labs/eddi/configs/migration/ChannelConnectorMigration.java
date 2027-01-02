@@ -247,12 +247,11 @@ public class ChannelConnectorMigration {
             boolean undecided = false;
             for (ConnectorEntry candidate : entry.getValue()) {
                 try {
-                    Optional<String> refusal = refusalOf(candidate, connectors);
+                    Optional<Refusal> refusal = refusalOf(candidate, connectors);
                     if (refusal.isEmpty()) {
                         entries.add(candidate);
                     } else {
-                        logNotMigrated(candidate, entry.getKey(), refusal.get(), "deploy version " + candidate.agentVersion()
-                                + " of the agent as an administrator to put the connector into service");
+                        logNotMigrated(candidate, entry.getKey(), refusal.get().why(), refusal.get().remedy());
                     }
                 } catch (RuntimeException e) {
                     undecided = true;
@@ -392,7 +391,8 @@ public class ChannelConnectorMigration {
     private static void logNotMigrated(ConnectorEntry entry, String channel, String why, String what) {
         String owner = ownerOf(entry);
         LOGGER.errorf("  The legacy channel connector of agent %s (owned by %s) for %s is NOT migrated and not served: it %s. To settle it, %s, or "
-                + "create a channel integration for the channel", sanitize(entry.agentId()), owner, sanitize(channel), sanitize(why), sanitize(what));
+                + "create a channel integration with platformConfig.teamId for the channel", sanitize(entry.agentId()), owner, sanitize(channel),
+                sanitize(why), sanitize(what));
     }
 
     private static String ownerOf(ConnectorEntry entry) {
@@ -431,26 +431,40 @@ public class ChannelConnectorMigration {
      * What decides is who knows the signing secret, since whoever does can name any
      * user of the workspace. A connector whose signing secret only administrators
      * know is converted: its author cannot forge anything with it, and sharing one
-     * Slack app through the vault is no conflict. Any other one is refused when it
+     * Slack app through the vault is no conflict. Any other one is refused when its
+     * author could still move it to another workspace, approved or not, or when it
      * shares a Slack identity with something its owner may not edit.
      *
      * @throws RuntimeException
      *             when that cannot be told right now
      */
-    private Optional<String> refusalOf(ConnectorEntry entry, List<LegacyConnector> connectors) {
+    private Optional<Refusal> refusalOf(ConnectorEntry entry, List<LegacyConnector> connectors) {
         Map<String, String> settings = entry.connector().getConfig();
+        boolean judged = enforcing() && "slack".equals(entry.channelType());
+        if (judged && approvals.canChangeWorkspace(settings)) {
+            return Optional.of(new Refusal("has a signing secret its author may know and a bot token whose value its author can change, and with "
+                    + "it the Slack workspace",
+                    "move the bot token to a secret an administrator stores in the shared vault and have an "
+                            + "administrator deploy the agent with approveChannels=true"));
+        }
         if (approvals != null && approvals.isApproved(entry.agentId(), settings)) {
             return Optional.empty();
         }
         Optional<String> ungranted = ungrantedSecretOf(entry.agentId(), settings);
-        if (ungranted.isPresent() || !enforcing() || !"slack".equals(entry.channelType()) || approvals.signedByAdministratorsSecret(settings)) {
-            return ungranted;
+        String deploy = "deploy version " + entry.agentVersion() + " of the agent as an administrator with approveChannels=true to put the "
+                + "connector into service";
+        if (ungranted.isPresent() || !judged || approvals.signedByAdministratorsSecret(settings)) {
+            return ungranted.map(why -> new Refusal(why, deploy));
         }
         return channelRules.get()
                 .legacyConnectorConflict(new LegacyConnector(entry.agentId(), settings), connectors,
                         otherId -> ownerRights.ownerMayEdit(entry.agentId(), otherId))
-                .map(other -> "has a signing secret its author may know and shares its Slack identity with " + other
-                        + ", which the owner of the agent may not edit");
+                .map(other -> new Refusal("has a signing secret its author may know and shares its Slack identity with " + other
+                        + ", which the owner of the agent may not edit", deploy));
+    }
+
+    /** Why a connector is not migrated, and what settles it. */
+    private record Refusal(String why, String remedy) {
     }
 
     /**

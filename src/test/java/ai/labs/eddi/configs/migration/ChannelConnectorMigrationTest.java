@@ -223,7 +223,10 @@ class ChannelConnectorMigrationTest {
             "signing secret in a space's vault                        | ${vault:corp-bot} | ${vault:space-x/mine}      | ${vault:corp-sign} | CALICE001",
             "signing secret in a variable                             | ${vault:corp-bot} | ${vars:mine}               | ${vault:corp-sign} | CALICE001",
             "two teams share one app through the vault                | ${vault:corp-bot} | ${vault:corp-sign}         | ${vault:corp-sign} | CALICE001 CMALLORY1",
-            "two teams share one app with literal signing secrets     | xoxb-corp         | corp-secret                | corp-secret        | ''"})
+            "two teams share one app with literal signing secrets     | xoxb-corp         | corp-secret                | corp-secret        | ''",
+            "a token of a space secret, own workspace or dead         | ${vault:space-x/b} | mallorys-secret           | ${vault:corp-sign} | CALICE001",
+            "a token of a variable, own signing secret                | ${vars:bot}       | mallorys-secret            | ${vault:corp-sign} | CALICE001",
+            "a token of a space secret, administrator's signing one   | ${vault:space-x/b} | ${vault:other-sign}       | ${vault:corp-sign} | CALICE001 CMALLORY1"})
     @DisplayName("who can know the signing secret decides what is converted")
     void whoKnowsTheSigningSecret(String shape, String botToken, String signingSecret, String alicesSecret, String converted) throws Exception {
         enforced();
@@ -243,6 +246,25 @@ class ChannelConnectorMigrationTest {
         when(slack.workspaceOf("xoxb-mallory"))
                 .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T0MALLORY"));
         assertEquals(List.of("CALICE001", "CMALLORY1"), migratedChannels());
+    }
+
+    @Test
+    @DisplayName("a literal token Slack refuses is converted: it stays what it is, and the webhook answers 403 for it")
+    void deadLiteralToken() throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "${vault:corp-bot}", "${vault:corp-sign}", 1);
+        connector(MALLORY, "CMALLORY1", "xoxb-dead", "mallorys-secret", 2);
+        when(slack.workspaceOf("xoxb-dead")).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+        assertEquals(List.of("CALICE001", "CMALLORY1"), migratedChannels());
+    }
+
+    @Test
+    @DisplayName("a connector its author could move to another workspace is not converted alone either, nor when it is approved")
+    void movableConnector() throws Exception {
+        enforced();
+        connector(MALLORY, "CMALLORY1", "${vault:space-x/b}", "mallorys-secret", 1);
+        when(migrationLogStore.readMigrationLog(startsWith("legacy-channel-connector-approved:"))).thenReturn(new MigrationLog("approved"));
+        assertEquals(List.of(), migratedChannels());
     }
 
     @Test

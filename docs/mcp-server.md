@@ -80,7 +80,7 @@ The files then go through the code the REST endpoints use, so an MCP client can 
 
 | Tool                    | Description                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------- |
-| `deploy_agent`          | Deploy an agent version to an environment. `warnings` in the answer names what will not work yet, also when the agent is deployed |
+| `deploy_agent`          | Deploy an agent version to an environment. `warnings` in the answer names what will not work yet, also when the agent is deployed. `approveChannels=true` (an `eddi-admin`) puts its [legacy Slack connectors](slack-integration.md#rules-for-legacy-connectors) into service |
 | `undeploy_agent`        | Undeploy an agent from an environment                                            |
 | `upgrade_conversations` | Move an agent's running conversations on older compatibility generations onto the current one — dry run by default, see [Moving running conversations onto the current version](deployment-management-of-agents.md#moving-running-conversations-onto-the-current-version) |
 | `get_deployment_status` | Get deployment status of a specific agent version                               |

@@ -108,7 +108,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{}");
 
-            String result = tools.deployAgent("agent1", null, null);
+            String result = tools.deployAgent("agent1", null, null, null);
             assertNotNull(result);
             verify(agentAdmin).deployAgent(any(), eq("agent1"), eq(1), eq(true), eq(true));
         }
@@ -125,7 +125,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{\"deployed\":true}");
 
-            String result = tools.deployAgent("agent1", 2, "production");
+            String result = tools.deployAgent("agent1", 2, "production", null);
             assertNotNull(result);
         }
 
@@ -138,12 +138,12 @@ class McpAdminToolsBranchCoverageTest {
                     Response.ok(Map.of("status", "ERROR", "warnings", warnings)).build(),
                     Response.accepted(Map.of("warnings", warnings)).build())) {
                 when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean())).thenReturn(response);
-                assertTrue(tools.deployAgent("agent1", 2, "production").contains("warnings=" + warnings));
+                assertTrue(tools.deployAgent("agent1", 2, "production", null).contains("warnings=" + warnings));
                 assertTrue(tools.updateAgent("agent1", 2, null, null, true, "production").contains("warnings=" + warnings));
             }
             when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean()))
                     .thenReturn(Response.ok(Map.of("status", "READY")).build());
-            assertFalse(tools.deployAgent("agent1", 2, "production").contains("warnings"));
+            assertFalse(tools.deployAgent("agent1", 2, "production", null).contains("warnings"));
         }
 
         @Test
@@ -158,7 +158,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deploy_failed\"}");
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
             assertNotNull(result);
         }
 
@@ -174,7 +174,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{}");
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
             assertNotNull(result);
         }
 
@@ -188,7 +188,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{}");
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
             assertNotNull(result);
         }
 
@@ -201,7 +201,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenReturn(response);
             when(jsonSerialization.serialize(any())).thenReturn("{}");
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
             assertNotNull(result);
         }
 
@@ -211,7 +211,7 @@ class McpAdminToolsBranchCoverageTest {
             when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean()))
                     .thenThrow(new RuntimeException("fail"));
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
             assertTrue(result.contains("error"));
             assertTrue(result.contains("Check server logs"),
                     "an unrecognised failure must NOT leak its own message to an MCP client");
@@ -229,7 +229,7 @@ class McpAdminToolsBranchCoverageTest {
             when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean()))
                     .thenThrow(new QuotaExceededException("Agent limit reached (5)"));
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
 
             assertEquals("{\"error\":\"Agent limit reached (5)\"}", result);
         }
@@ -249,7 +249,7 @@ class McpAdminToolsBranchCoverageTest {
                     .thenThrow(new QuotaAccountingUnavailableException(
                             "Quota accounting unavailable — denying request for safety"));
 
-            String result = tools.deployAgent("agent1", 1, null);
+            String result = tools.deployAgent("agent1", 1, null, null);
 
             assertEquals("{\"error\":\"Quota accounting unavailable — denying request for safety\"}", result);
             assertFalse(result.contains("Check server logs"),

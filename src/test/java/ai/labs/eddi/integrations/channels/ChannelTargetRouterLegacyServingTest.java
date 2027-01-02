@@ -175,6 +175,7 @@ class ChannelTargetRouterLegacyServingTest {
         migrationLog.completeTheConnectorMigration();
         var settings = mock(WorkspaceSettings.class);
         when(settings.isEnforcing()).thenReturn(true);
+        when(settings.isStampingOwnership()).thenReturn(true);
         router.legacyConnectorApprovals = new LegacyConnectorApprovals(migrationLog, mock(ISecretProvider.class), settings);
     }
 
@@ -193,6 +194,14 @@ class ChannelTargetRouterLegacyServingTest {
 
         serving.clear();
         serving.add(agent("mallory", Deployment.Status.READY, "xoxb-other", "b-known-secret"));
+        afterARefresh();
+        assertEquals(403, forgedEvent("b-known-secret"));
+
+        // R1: approved, but its author can change what the token stands for.
+        serving.clear();
+        serving.add(agent("mallory", Deployment.Status.READY, "${vault:space-x/bot}", "b-known-secret"));
+        router.legacyConnectorApprovals.approve("mallory",
+                Map.of("channelId", CHANNEL, "botToken", "${vault:space-x/bot}", "signingSecret", "b-known-secret"));
         afterARefresh();
         assertEquals(403, forgedEvent("b-known-secret"));
     }

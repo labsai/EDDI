@@ -613,6 +613,21 @@ class AgentCascadeServiceTest {
         }
 
         @Test
+        @DisplayName("a cascade approves no legacy Slack connector and passes the deployment's warnings on")
+        void warningsOfTheDeploy() throws Exception {
+            cascadedAgent();
+            when(agentAdmin.deployAgent(any(), eq(AGENT_ID), eq(2), anyBoolean(), anyBoolean()))
+                    .thenReturn(Response.ok(Map.of("status", "READY", "warnings", List.of("the connector is not served"))).build());
+
+            var result = service.cascade(AGENT_ID, 1, List.of(map(LLM_V1, LLM_V2)), true, Deployment.Environment.production, false);
+
+            assertEquals(List.of("the connector is not served"), result.deployment().warnings());
+            assertEquals(List.of("the connector is not served"), result.toMap().get("warnings"));
+            // approveChannels is the sixth argument.
+            verify(agentAdmin, never()).deployAgent(any(), any(), any(), any(), any(), any());
+        }
+
+        @Test
         @DisplayName("an agent that runs but could not be recorded is redeployed, and the message is kept")
         void unrecordedDeploy() throws Exception {
             cascadedAgent();

@@ -162,7 +162,7 @@ class McpAdminToolsExtendedTest {
                 .thenReturn(Response.ok().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deployed\"}");
 
-        String result = tools.deployAgent(AGENT_ID, null, "production");
+        String result = tools.deployAgent(AGENT_ID, null, "production", null);
 
         assertNotNull(result);
         verify(agentAdmin).deployAgent(Environment.production, AGENT_ID, 1, true, true);
@@ -174,7 +174,7 @@ class McpAdminToolsExtendedTest {
                 .thenReturn(Response.accepted().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"deploymentStatus\":\"IN_PROGRESS\"}");
 
-        String result = tools.deployAgent(AGENT_ID, 1, "production");
+        String result = tools.deployAgent(AGENT_ID, 1, "production", null);
 
         assertNotNull(result);
         // The result should indicate IN_PROGRESS for 202
@@ -188,7 +188,7 @@ class McpAdminToolsExtendedTest {
                 .thenReturn(Response.ok(body).build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"deployed\":true,\"deploymentStatus\":\"READY\"}");
 
-        String result = tools.deployAgent(AGENT_ID, 1, "production");
+        String result = tools.deployAgent(AGENT_ID, 1, "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("READY"));
@@ -202,7 +202,7 @@ class McpAdminToolsExtendedTest {
                 .thenReturn(Response.ok(body).build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deploy_failed\"}");
 
-        String result = tools.deployAgent(AGENT_ID, 1, "production");
+        String result = tools.deployAgent(AGENT_ID, 1, "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("deploy_failed"));
@@ -214,7 +214,7 @@ class McpAdminToolsExtendedTest {
                 .thenReturn(Response.ok().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"environment\":\"test\"}");
 
-        tools.deployAgent(AGENT_ID, 1, "test");
+        tools.deployAgent(AGENT_ID, 1, "test", null);
 
         verify(agentAdmin).deployAgent(Environment.test, AGENT_ID, 1, true, true);
     }

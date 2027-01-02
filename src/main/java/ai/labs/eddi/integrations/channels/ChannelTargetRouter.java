@@ -955,12 +955,11 @@ public class ChannelTargetRouter {
         List<AgentDeploymentStatus> statuses;
         try {
             statuses = new ArrayList<>(servingAgents());
-            // The newest version too, whatever became of it: one being deployed is about to
-            // serve its channel, and one that failed (after a restart, say) must not lose
-            // it
-            // to whoever saves an integration meanwhile. Nor does a connector lose it that
-            // is not approved and so not served: whoever took its Slack identity would own
-            // it.
+            // The newest version too, whatever became of it: one being deployed is
+            // about to serve its channel, and one that failed (after a restart, say)
+            // must not lose it to whoever saves an integration meanwhile. Nor does an
+            // unapproved connector, which is not served: whoever took its Slack
+            // identity would own it.
             agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production).stream()
                     .filter(status -> status.getStatus() != Deployment.Status.READY).forEach(statuses::add);
         } catch (RuntimeException e) {
@@ -2334,9 +2333,13 @@ public class ChannelTargetRouter {
             }
             if (!mayServe(agentId, connector.getConfig())) {
                 if (unapprovedConnectorsLogged.add(agentId + ":" + chId)) {
-                    LOGGER.warnf("The legacy Slack connector of agent %s for channel %s is not served: no administrator has put it into service. "
-                            + "An administrator deploys that version of the agent, or creates a channel integration for the channel",
-                            sanitize(agentId), sanitize(chId));
+                    LOGGER.warnf("The legacy Slack connector of agent %s for channel %s is not served: %s. Or an administrator creates "
+                            + "a channel integration with platformConfig.teamId for the channel", sanitize(agentId), sanitize(chId),
+                            legacyConnectorApprovals.isBarred(connector.getConfig())
+                                    ? "its author may know its signing secret and can change the value of its bot token. Move the token to a secret "
+                                            + "an administrator stores in the shared vault"
+                                    : "no administrator has put it into service. An administrator deploys that version of the agent with "
+                                            + "approveChannels=true");
                 }
                 continue;
             }

@@ -66,6 +66,7 @@ public class LegacyConnectorApprovalsTest {
     @BeforeEach
     void setUp() throws Exception {
         when(settings.isEnforcing()).thenReturn(true);
+        when(settings.isStampingOwnership()).thenReturn(true);
         when(vault.isAvailable()).thenReturn(true);
         when(vault.getStoredMetadata(any())).thenReturn(mock(SecretMetadata.class));
     }
@@ -99,6 +100,23 @@ public class LegacyConnectorApprovalsTest {
         assertTrue(approvals.mayServe("agent-1", connector("my-own-secret")));
         log.completeTheConnectorMigration();
         assertFalse(approvals.mayServe("agent-1", connector("my-own-secret")));
+    }
+
+    @ParameterizedTest(name = "{0} signed with {1}")
+    @CsvSource({"${vault:space-x/bot},my-own,false", "${vars:bot},my-own,false", "xoxb-${vault:half},my-own,false",
+            "${vault:space-x/bot},${vault:space-x/signing},false", "xoxb-literal,my-own,true", "${vault:bot},my-own,true",
+            "${vault:space-x/bot},${vault:signing},true"})
+    @DisplayName("an approved connector its author could move to another workspace is not served")
+    void botTokenItsAuthorCanChange(String botToken, String signingSecret, boolean served) {
+        log.completeTheConnectorMigration();
+        var connector = connector(signingSecret);
+        connector.put("botToken", botToken);
+        approvals.approve("agent-1", connector);
+
+        assertEquals(!served, approvals.isBarred(connector));
+        assertEquals(served, approvals.mayServe("agent-1", connector));
+        when(settings.isStampingOwnership()).thenReturn(false);
+        assertTrue(approvals.mayServe("agent-1", connector), "without authorization nobody is less than an administrator");
     }
 
     @ParameterizedTest

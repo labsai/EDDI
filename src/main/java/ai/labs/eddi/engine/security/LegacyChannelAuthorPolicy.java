@@ -152,6 +152,11 @@ public class LegacyChannelAuthorPolicy {
         return connectors;
     }
 
+    /** Whether everybody may: without authorization nobody can be told apart. */
+    public boolean isOpen() {
+        return !authorizationEnabled;
+    }
+
     /**
      * Whether the caller may write a connector, and put one into service.
      */

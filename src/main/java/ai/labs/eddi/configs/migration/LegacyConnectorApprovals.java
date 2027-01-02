@@ -33,9 +33,13 @@ import java.util.TreeMap;
  * and every node reads. Its key holds the agent id and a digest of all settings
  * of the connector: a changed channel, secret, token or group is another
  * connector, and the same one on another agent too. Only
- * {@link #approve(String, Map)} writes it, called for an administrator's
- * deployment; no stored document and no endpoint does. It is never removed: an
- * administrator removes the connector from the agent instead.
+ * {@link #approve(String, Map)} writes it, called once a deployment succeeded
+ * in which an administrator asked for it; no stored document does. It is never
+ * removed.
+ * <p>
+ * <b>The digest covers references, not the values behind them</b>, so a mark
+ * does not help a connector whose author could point it at another workspace
+ * later ({@link #isBarred}).
  * <p>
  * <b>Until {@link ChannelConnectorMigration} is complete</b> no administrator
  * can have approved what 6.7 served. Then a connector is also served without a
@@ -96,7 +100,7 @@ public class LegacyConnectorApprovals {
      */
     public boolean mayServe(String agentId, Map<String, String> connector) {
         if (isApproved(agentId, connector)) {
-            return true;
+            return !isBarred(connector);
         }
         if (!migrationComplete) {
             migrationComplete = log.readMigrationLog(ChannelConnectorMigration.MIGRATION_KEY) != null;
@@ -105,21 +109,59 @@ public class LegacyConnectorApprovals {
     }
 
     /**
+     * Whether no approval puts this connector into service, because its author can
+     * {@linkplain #canChangeWorkspace move it to another workspace}. Never without
+     * authorization, where nobody is less than an administrator.
+     *
+     * @throws IllegalStateException
+     *             when the vault cannot say
+     */
+    public boolean isBarred(Map<String, String> connector) {
+        // Ownership is stamped exactly when authorization is on.
+        return workspaceSettings.isStampingOwnership() && canChangeWorkspace(connector);
+    }
+
+    /**
+     * Whether the connector's author can sign its events and also write the value
+     * behind its bot token. The workspace of an event is the one Slack names for
+     * the token, so after any check or approval they could store a token of a
+     * workspace that is not theirs and name its users. A literal token is part of
+     * what was checked, and only administrators write the other kind
+     * ({@link #isAdministratorsSecret}).
+     *
+     * @throws IllegalStateException
+     *             when the vault cannot say
+     */
+    boolean canChangeWorkspace(Map<String, String> connector) {
+        String botToken = connector.get("botToken");
+        return botToken != null && botToken.contains("${") && !signedByAdministratorsSecret(connector) && !isAdministratorsSecret(botToken);
+    }
+
+    /**
      * Whether only administrators can know and write the connector's signing
-     * secret: it is exactly one reference to an existing secret of the shared
-     * vault. Not a literal, a global variable or a secret of a space, which its
-     * members write, and not an entry EDDI stored for an editor: agent setup vaults
-     * the key it is given in the shared vault, under a name the caller may choose.
-     * A secret that does not exist counts as one an editor may still create that
-     * way.
+     * secret.
      *
      * @throws IllegalStateException
      *             when the vault cannot say
      */
     boolean signedByAdministratorsSecret(Map<String, String> connector) {
-        String signingSecret = connector.get("signingSecret");
-        var references = SecretReference.scanner().findAll(signingSecret == null ? "" : signingSecret);
-        if (references.size() != 1 || !references.get(0).text().equals(signingSecret.trim()) || !secretProvider.isAvailable()) {
+        return isAdministratorsSecret(connector.get("signingSecret"));
+    }
+
+    /**
+     * Whether only administrators can know and write what this setting stands for:
+     * it is exactly one reference to an existing secret of the shared vault. Not a
+     * literal, a global variable or a secret of a space, which its members write,
+     * and not an entry EDDI stored for an editor: agent setup vaults the key it is
+     * given in the shared vault, under a name the caller may choose. A secret that
+     * does not exist counts as one an editor may still create that way.
+     *
+     * @throws IllegalStateException
+     *             when the vault cannot say
+     */
+    private boolean isAdministratorsSecret(String setting) {
+        var references = SecretReference.scanner().findAll(setting == null ? "" : setting);
+        if (references.size() != 1 || !references.get(0).text().equals(setting.trim()) || !secretProvider.isAvailable()) {
             return false;
         }
         SecretReference reference = SecretReference.of(references.get(0));
@@ -132,7 +174,7 @@ public class LegacyConnectorApprovals {
         } catch (ISecretProvider.SecretNotFoundException e) {
             return false;
         } catch (ISecretProvider.SecretProviderException e) {
-            throw new IllegalStateException("The vault could not be asked who wrote the signing secret of a legacy channel connector", e);
+            throw new IllegalStateException("The vault could not be asked who wrote a secret of a legacy channel connector", e);
         }
     }
 

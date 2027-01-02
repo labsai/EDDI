@@ -48,8 +48,18 @@ public interface IRestAgentAdministration {
                     + "(up to 30s) and return the final status. "
                     + "If false (default), return 202 Accepted immediately.")
             @QueryParam("waitForCompletion") @DefaultValue("false")
-            Boolean waitForCompletion);
+            Boolean waitForCompletion,
+            @Parameter(description = "Puts the agent's legacy Slack connectors (the deprecated `channels`) into service, once the "
+                    + "deployment to production has succeeded. Only for an eddi-admin; without it the connectors nobody approved are not "
+                    + "served, and `warnings` says so. Whoever knows a connector's signing secret can write as any user of its workspace.")
+            @QueryParam("approveChannels") @DefaultValue("false")
+            Boolean approveChannels);
     // @formatter:on
+
+    /** A deployment that approves no legacy Slack connector. */
+    default Response deployAgent(Environment environment, String agentId, Integer version, Boolean autoDeploy, Boolean waitForCompletion) {
+        return deployAgent(environment, agentId, version, autoDeploy, waitForCompletion, false);
+    }
 
     @POST
     @Path("/{environment}/undeploy/{agentId}")
