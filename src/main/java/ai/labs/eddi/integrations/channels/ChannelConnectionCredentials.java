@@ -253,9 +253,9 @@ public class ChannelConnectionCredentials {
                 return reject(descriptor, "connection_invalid", "platformConfig." + key + " must name a connection: a name, "
                         + "tenant/name or ${connection:…}.");
             }
-            UseCheck extraUse = requireMayUse(extra.get());
+            UseCheck extraUse = requireMayUse(extra.get(), "platformConfig." + key);
             if (extraUse.refusal() != null) {
-                return reject(descriptor, "connection_not_usable", "platformConfig." + key + ": " + extraUse.refusal());
+                return reject(descriptor, "connection_not_usable", extraUse.refusal());
             }
             List<String> errors = descriptor.validateAdditionalConnection(key, platformConfig, extra.get().toReferenceString(), resolver);
             if (!errors.isEmpty()) {

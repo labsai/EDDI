@@ -695,6 +695,48 @@ class TeamsActivityHandlerTest {
     }
 
     @Test
+    @DisplayName("a file whose download fails unexpectedly is named, and the others still reach the agent; each slot is given back after storing")
+    void oneFailingDownload() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        List<String> order = new ArrayList<>();
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            order.add("stored");
+            return new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1");
+        });
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenThrow(new IllegalStateException("connection store down"))
+                .thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null, () -> order.add("released")));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "bad.pdf", "a.pdf"));
+        assertEquals(List.of("stored", "released"), order);
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("bad.pdf (network)"));
+        var input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(eq("conv-1"), any(), any(), any(), input.capture(), anyBoolean(), any());
+        var described = (List<Map<String, Object>>) input.getValue().getContext().get("teamsFiles").getValue();
+        assertEquals("network", described.get(0).get("skipped"));
+        assertEquals("ref-1", described.get(1).get("attachmentId"));
+    }
+
+    @Test
+    @DisplayName("when fetching the files used up the time, no turn starts and the files are removed again")
+    void deadlinePassedWhileFetching() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            now.addAndGet(60_000);
+            return new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1");
+        });
+        TeamsFileDownloader downloader = filesHandler(store);
+        handler.clock = now::get;
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(store).delete("ref-1", "conv-1");
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+    }
+
+    @Test
     @DisplayName("files are ignored in a channel and while files is off")
     void filesOnlyInPersonalChatsWhenOn() throws Exception {
         TeamsFileDownloader downloader = filesHandler(mock(IAttachmentStore.class));

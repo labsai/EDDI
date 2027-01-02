@@ -27,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -255,6 +256,26 @@ class TeamsFileDownloaderTest {
         now = DEADLINE - 5_000;
         assertTrue(download(integration(false), file("a.pdf", TEMPAUTH_URL)).ok());
         assertEquals(Duration.ofMillis(5_000), sentRequest().timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("a downloaded file keeps its slot until it is closed, once; a refused one holds none")
+    void slotsAreHeldUntilClosed() throws Exception {
+        answer(404, null);
+        for (int i = 0; i <= TeamsFileDownloader.MAX_CONCURRENT_DOWNLOADS; i++) {
+            assertEquals("http_404", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
+        }
+        answer(200, PDF);
+        now = DEADLINE - TeamsFileDownloader.MIN_TIME_LEFT_MS;
+        List<TeamsFileDownloader.Outcome> open = new ArrayList<>();
+        for (int i = 0; i < TeamsFileDownloader.MAX_CONCURRENT_DOWNLOADS; i++) {
+            open.add(download(integration(false), file("a.pdf", TEMPAUTH_URL)));
+        }
+        assertEquals("busy", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
+        open.get(0).close();
+        open.get(0).close();
+        assertTrue(download(integration(false), file("a.pdf", TEMPAUTH_URL)).ok());
+        assertEquals("busy", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused(), "closing twice frees one slot");
     }
 
     @Test

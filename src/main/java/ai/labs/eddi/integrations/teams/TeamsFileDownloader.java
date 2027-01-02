@@ -42,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -86,9 +87,12 @@ public class TeamsFileDownloader {
     static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     /**
-     * Downloads running at once on this node. Each holds up to
-     * {@code eddi.teams.max-file-bytes} in memory, so this bounds the heap files
-     * can take whatever {@code eddi.teams.max-in-flight} allows.
+     * Downloads held at once on this node, each until its {@link Outcome} is
+     * closed, that is once the file is stored. Each takes up to
+     * {@code eddi.teams.max-file-bytes} of memory, so this bounds the heap that
+     * downloads can take whatever {@code eddi.teams.max-in-flight} allows. Not
+     * counted: moving stored files to the replacement of an ended conversation,
+     * which loads one file at a time per message.
      */
     static final int MAX_CONCURRENT_DOWNLOADS = 8;
 
@@ -129,9 +133,20 @@ public class TeamsFileDownloader {
      * {@code executable}, {@code no_token}, {@code too_large},
      * {@code http_<status>}, {@code network}, {@code timeout} (the message's
      * deadline left too little time), {@code busy} (every download slot stayed
-     * taken until then)).
+     * taken until then)). Close it when the bytes are no longer needed: a
+     * downloaded file keeps its download slot until then.
      */
-    public record Outcome(String name, byte[] bytes, String refused) {
+    public record Outcome(String name, byte[] bytes, String refused, Runnable release) implements AutoCloseable {
+        Outcome(String name, byte[] bytes, String refused) {
+            this(name, bytes, refused, () -> {
+            });
+        }
+
+        @Override
+        public void close() {
+            release.run();
+        }
+
         public boolean ok() {
             return refused == null;
         }
@@ -163,7 +178,8 @@ public class TeamsFileDownloader {
 
     /**
      * Downloads one file for {@code integration}, finishing before
-     * {@code givesUpAt} (epoch milliseconds, the message's deadline). Never throws.
+     * {@code givesUpAt} (epoch milliseconds, the message's deadline). The caller
+     * closes the result.
      */
     public Outcome download(ChannelIntegrationConfiguration integration, FileRef file, long givesUpAt) {
         String name = file.name() == null || file.name().isBlank() ? "file" : file.name();
@@ -201,10 +217,23 @@ public class TeamsFileDownloader {
             Thread.currentThread().interrupt();
             return Outcome.refused(name, "network");
         }
+        boolean held = false;
         try {
-            return fetch(integration.getName(), name, uri, credential, givesUpAt);
+            Outcome outcome = fetch(integration.getName(), name, uri, credential, givesUpAt);
+            if (!outcome.ok()) {
+                return outcome;
+            }
+            held = true;
+            var open = new AtomicBoolean(true);
+            return new Outcome(name, outcome.bytes(), null, () -> {
+                if (open.getAndSet(false)) {
+                    slots.release();
+                }
+            });
         } finally {
-            slots.release();
+            if (!held) {
+                slots.release();
+            }
         }
     }
 

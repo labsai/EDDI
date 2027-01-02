@@ -96,3 +96,14 @@ so an Office file now carries its right type but still has no readable text; `te
 A review of that fix found that text attachments were always decoded as UTF-8: a German Excel export (Windows-1252) lost
 its umlauts and a UTF-16 file arrived as garbage. `AttachmentTextExtractor` now uses the decoder document ingestion
 already had (`PlainTextExtractor.decode`), so this is fixed for attachments of every channel and for uploads.
+
+### Review fixes (2027-01-02)
+
+- A message whose files used up its time no longer starts a turn that would be given up at once: its files are removed
+  and the user gets the timeout notice.
+- A download that fails unexpectedly (a connection store that is down, for one) skips that file only; the other files
+  and the skip notice go on.
+- A download slot is held until the file is stored (`Outcome` is closeable), so eight slots bound the memory downloads
+  take. It was given back before the bytes were stored.
+- A test shows that the use check covers `fileConnection` on its own. It also found that the refusal named
+  `platformConfig.connection` next to `platformConfig.fileConnection`; it names only the second now.

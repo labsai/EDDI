@@ -457,6 +457,10 @@ public class TeamsActivityHandler {
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId, givesUpAt);
+            if (clock.getAsLong() >= givesUpAt) {
+                stored.discard(attachmentStore(), thread.conversationId());
+                throw new TimeoutException("The budget ran out while the message's files were fetched");
+            }
             try {
                 deliver(integration, activity, runTurn(thread.conversationId(), message, givesUpAt, stored));
             } catch (IConversationService.ConversationEndedException e) {
@@ -658,17 +662,27 @@ public class TeamsActivityHandler {
             } else if (store == null) {
                 reason = "store_unavailable";
             } else {
-                TeamsFileDownloader.Outcome outcome = files.download(integration, file, givesUpAt);
-                reason = outcome.refused();
-                if (outcome.ok()) {
-                    try {
-                        entry.put("attachmentId", store
-                                .store(outcome.bytes(), TeamsFileDownloader.mimeTypeOf(name, outcome.bytes()), name, conversationId, null, userId)
-                                .storageRef());
-                    } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
-                        LOGGER.infof("[TEAMS] Integration '%s': a file was not stored: %s", sanitize(integration.getName()), e.getMessage());
-                        reason = "store_refused";
+                // Closed once stored: the bytes count against the download slots until then.
+                try (TeamsFileDownloader.Outcome outcome = files.download(integration, file, givesUpAt)) {
+                    reason = outcome.refused();
+                    if (outcome.ok()) {
+                        try {
+                            entry.put("attachmentId", store
+                                    .store(outcome.bytes(), TeamsFileDownloader.mimeTypeOf(name, outcome.bytes()), name, conversationId, null,
+                                            userId)
+                                    .storageRef());
+                        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                            LOGGER.infof("[TEAMS] Integration '%s': a file was not stored: %s", sanitize(integration.getName()),
+                                    sanitize(e.getMessage()));
+                            reason = "store_refused";
+                        }
                     }
+                } catch (RuntimeException e) {
+                    // One file's failure leaves the others, and the message, alone. Only the
+                    // type is logged: the message may quote the link, which is a credential.
+                    LOGGER.warnf("[TEAMS] Integration '%s': a file could not be downloaded: %s", sanitize(integration.getName()),
+                            e.getClass().getSimpleName());
+                    reason = "network";
                 }
             }
             if (reason != null) {
