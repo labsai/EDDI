@@ -1130,6 +1130,32 @@ public class DocumentLibraryService {
     public LibraryEntry saveToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
                                    String fileName, MandatoryApprovalAttribution approval, Surface surface)
             throws LibraryRefusal {
+        return addToTeam(caller, team, rootRef, withheldRootRefs, title, fileName, approval, surface, false).entry();
+    }
+
+    /**
+     * A document of a team's library.
+     *
+     * @param before
+     *            whether the user had added it earlier, so that this call did not
+     */
+    public record TeamAdd(LibraryEntry entry, boolean before) {
+    }
+
+    /**
+     * As {@link #saveToTeam}, but a document this user added to the library already
+     * is the result too ({@link #addedToTeamBy}), whoever was first: an add made at
+     * the same moment counts, a document removed again does not.
+     */
+    public TeamAdd saveToTeamOrFind(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                    String fileName, MandatoryApprovalAttribution approval, Surface surface)
+            throws LibraryRefusal {
+        return addToTeam(caller, team, rootRef, withheldRootRefs, title, fileName, approval, surface, true);
+    }
+
+    private TeamAdd addToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title, String fileName,
+                              MandatoryApprovalAttribution approval, Surface surface, boolean orFind)
+            throws LibraryRefusal {
         requireTeam(team);
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
@@ -1164,6 +1190,10 @@ public class DocumentLibraryService {
         } catch (AttachmentNotFoundException e) {
             throw notFound();
         } catch (AttachmentAccessDeniedException e) {
+            Optional<LibraryEntry> before = orFind ? addedToTeamBy(caller, team, rootRef) : Optional.empty();
+            if (before.isPresent()) {
+                return new TeamAdd(before.get(), true);
+            }
             throw refuse(Reason.NOT_OWNED, "Only a file uploaded to this conversation can be added, and only once: this one belongs to "
                     + "another conversation or is in a library already.");
         } catch (AttachmentQuotaExceededException e) {
@@ -1179,7 +1209,7 @@ public class DocumentLibraryService {
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", "team").increment();
         audit().added(caller.user().userId(), surface, team.spaceId(), saved.storageRef(), approval);
-        return saved;
+        return new TeamAdd(saved, false);
     }
 
     /**

@@ -415,10 +415,10 @@ class TeamHandoffAttachmentsTest {
         // only entries owned by the receiving team.
         DocumentLibraryService personal = new DocumentLibraryService(store, new SimpleMeterRegistry()) {
             @Override
-            public LibraryEntry saveToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
-                                           String fileName, MandatoryApprovalAttribution approval, Surface surface) {
-                return new LibraryEntry(rootRef, "handbook", "handbook", OwnerScope.USER, "user-key", null, "alice", "handbook.pdf",
-                        "application/pdf", 1200, null, null, null, null, null);
+            public TeamAdd saveToTeamOrFind(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                            String fileName, MandatoryApprovalAttribution approval, Surface surface) {
+                return new TeamAdd(new LibraryEntry(rootRef, "handbook", "handbook", OwnerScope.USER, "user-key", null, "alice", "handbook.pdf",
+                        "application/pdf", 1200, null, null, null, null, null), false);
             }
         };
         Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
@@ -580,6 +580,56 @@ class TeamHandoffAttachmentsTest {
         assertTrue(library.addedToTeamBy(alice, ENG, FILE).isPresent());
         assertTrue(store.softRemove(ENG.ownerKey(), FILE, Instant.EPOCH));
         assertTrue(library.addedToTeamBy(alice, ENG, FILE).isEmpty());
+    }
+
+    /** What happens to the file between the look at the library and the add. */
+    interface Meanwhile {
+        void run(Caller caller) throws Exception;
+    }
+
+    private String handOffWhile(SimpleMeterRegistry meters, Meanwhile meanwhile) {
+        Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        DocumentLibraryService racing = new DocumentLibraryService(store, meters) {
+            @Override
+            public TeamAdd saveToTeamOrFind(Caller by, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                            String fileName, MandatoryApprovalAttribution approval, Surface surface)
+                    throws LibraryRefusal {
+                try {
+                    meanwhile.run(by);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                return super.saveToTeamOrFind(by, team, rootRef, withheldRootRefs, title, fileName, approval, surface);
+            }
+        };
+        var files = new TeamHandoffFiles(memory, store, racing, caller, Map.of(TARGET, ENG), Map.of(), 5,
+                TurnCounter.onStep(memory, "documents:library:changes"), 10, authority());
+        return approvedRun(tool(files), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+    }
+
+    @Test
+    @DisplayName("of two calls at once both name the file: the one whose add came second finds the first one's, and counts no refusal")
+    void theSecondOfTwoCallsAtOnceNamesTheFileToo() throws Exception {
+        var meters = new SimpleMeterRegistry();
+        String filed = handOffWhile(meters,
+                caller -> library.saveToTeam(caller, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL));
+
+        assertTrue(filed.contains("since an earlier add, and named in the handoff: 'handbook.pdf' as team:engineering/handbook"), filed);
+        assertFalse(filed.contains("Not attached"), filed);
+        assertEquals(List.of("team:engineering/handbook"), documentsOfTheHandoff());
+        assertTrue(meters.find(DocumentLibraryService.METER_REFUSED).counters().isEmpty(), "nothing was refused");
+    }
+
+    @Test
+    @DisplayName("a file added before and removed while the handoff is made is not named as attached")
+    void aFileRemovedInBetweenIsNotNamed() throws Exception {
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        library.saveToTeam(alice, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+
+        String filed = handOffWhile(new SimpleMeterRegistry(), caller -> assertTrue(store.softRemove(ENG.ownerKey(), FILE, Instant.EPOCH)));
+
+        assertTrue(filed.contains("Not attached: 'handbook.pdf'"), filed);
+        assertEquals(List.of(), documentsOfTheHandoff());
     }
 
     @Test

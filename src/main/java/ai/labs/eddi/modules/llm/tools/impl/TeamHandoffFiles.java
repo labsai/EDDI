@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.TeamAdd;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
@@ -55,8 +56,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * approval), the same two checks when the approved call runs — the user's
  * current membership and the files the approval was pinned to
  * ({@link Authority}) —, the same store operation and audit record
- * ({@link DocumentLibraryService#saveToTeam}). The handoff then records the
- * document's owner-qualified name, nothing else. There is no handoff-owned
+ * ({@link DocumentLibraryService#saveToTeamOrFind}). The handoff then records
+ * the document's owner-qualified name, nothing else. There is no handoff-owned
  * storage, and no run "acting as the filer".
  * <p>
  * A target the turn may not add to is listed with the reason, which the tool
@@ -397,23 +398,19 @@ public final class TeamHandoffFiles {
                 if (before.isEmpty()) {
                     changes.increment();
                 }
-                LibraryEntry entry;
-                boolean added = true;
+                TeamAdd add;
                 try {
-                    // Also for a file added before: an add that failed half way is finished by it.
-                    entry = library.saveToTeam(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
+                    // Also for a file added before: an add that failed half way is finished by it,
+                    // and one removed since is not named.
+                    add = library.saveToTeamOrFind(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
                 } catch (LibraryRefusal e) {
                     if (isUnread(e)) {
                         refused.put(root.displayName(), e.getMessage());
                         aborted = true;
                         throw new IllegalStateException("a file of the handoff is not read yet");
                     }
-                    if (e.reason() != Reason.NOT_OWNED || before.isEmpty()) {
-                        refused.put(root.displayName(), e.reason() == Reason.UNAVAILABLE ? e.getMessage() + MAY_HAVE_MOVED : e.getMessage());
-                        continue;
-                    }
-                    entry = before.get();
-                    added = false;
+                    refused.put(root.displayName(), e.reason() == Reason.UNAVAILABLE ? e.getMessage() + MAY_HAVE_MOVED : e.getMessage());
+                    continue;
                 } catch (RuntimeException e) {
                     LOGGER.warnf("A handoff file of conversation '%s' could not be added to a team library: %s",
                             sanitize(caller.conversationId()), e.getClass().getSimpleName());
@@ -421,12 +418,13 @@ public final class TeamHandoffFiles {
                     continue;
                 }
                 // Only a document of this team's library is ever recorded on a handoff.
+                LibraryEntry entry = add.entry();
                 if (entry == null || entry.scope() != OwnerScope.TEAM || !team.ownerKey().equals(entry.ownerKey())) {
                     refused.put(root.displayName(), "it did not end up in the team library");
                     continue;
                 }
                 String name = DocumentLibraryService.nameOf(entry, team).format();
-                attached.add(new Attached(root.displayName(), name, entry.storageRef(), !added));
+                attached.add(new Attached(root.displayName(), name, entry.storageRef(), add.before()));
                 out.add(new HandoffDocument(name, entry.title()));
             }
             documents = List.copyOf(out);
