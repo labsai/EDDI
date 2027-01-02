@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.CreatedAgentRecruitGuard;
 import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -40,6 +41,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailConsults;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
+import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding.AnswerReaders;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
@@ -891,7 +893,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 memory.getConversationId(), dynamicConfig, groupDepth,
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
                 groupWaitMillis(dynamicConfig, toolTimeoutMs))
-                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId())).withPeople(this::peopleOf);
+                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId())).withPeople(this::peopleOf)
+                .withAnswerReaders(() -> answerReaders(memory));
         if (shareBinding != null && hasStoredFile(memory)) {
             tools.add(new DelegateToGroupAndFilesTool(tool));
         } else {
@@ -905,6 +908,25 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
     private DiscussionPeople peopleOf(String groupId) {
         var groups = DiscussionPeople.lookup(agentGroupStore);
         return DiscussionPeople.of(groups.read(groupId), groupId, groups);
+    }
+
+    /**
+     * Who reads this turn's answer besides the starter of the discussion it goes
+     * to: that discussion's people and those of every discussion it was started
+     * from. {@code null} for a turn with no such discussion.
+     */
+    private AnswerReaders answerReaders(IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return null;
+        }
+        GroupFacts facts = teamEnvironment != null ? teamEnvironment.audience(discussionId, memory).orElse(null) : null;
+        if (facts == null || facts.humanMemberIds() == null) {
+            return new AnswerReaders(discussionId, DiscussionPeople.unknown());
+        }
+        return new AnswerReaders(discussionId,
+                DiscussionPeople.of(facts.humanMemberIds().stream().filter(id -> id == null || !id.equals(facts.starterUserId())).toList(),
+                        !facts.rosterUnreadable()));
     }
 
     /**

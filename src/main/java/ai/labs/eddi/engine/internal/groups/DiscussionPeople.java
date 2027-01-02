@@ -127,6 +127,18 @@ public final class DiscussionPeople {
         return people;
     }
 
+    /**
+     * The people with these principal ids.
+     *
+     * @param complete
+     *            whether nobody can be missing
+     */
+    public static DiscussionPeople of(Collection<String> principalIds, boolean complete) {
+        var people = new DiscussionPeople(null, complete);
+        people.addUnnamed(principalIds);
+        return people;
+    }
+
     /** Whether every group could be read, so that nobody is missing. */
     public boolean complete() {
         return complete;

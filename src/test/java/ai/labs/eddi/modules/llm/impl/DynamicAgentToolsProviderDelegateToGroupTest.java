@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -29,6 +31,7 @@ import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.tools.DelegateToGroupAndFilesTool;
@@ -44,14 +47,18 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -324,5 +331,41 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
                 assertEquals(outsider, answer.contains("a person who is not this file's owner"), answer);
             }
         }
+    }
+
+    @Test
+    @DisplayName("who reads the group's answer where it goes back to counts as well, unless that discussion holds the file already")
+    void readersOfTheAnswerCount() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        storedGroup(GROUP, PeopleFixtures.groupOf());
+        var environment = mock(TeamLibraryEnvironment.class);
+        Map<GroupFacts, Integer> handedFor = new LinkedHashMap<>();
+        handedFor.put(new GroupFacts("user-1", null, List.of("user-1"), false), 1);
+        handedFor.put(new GroupFacts("user-1", null, List.of("user-1", "ben"), false), 0);
+        handedFor.put(GroupFacts.unreadable(), 0);
+        for (var expected : handedFor.entrySet()) {
+            when(environment.audience(eq("gc-calling"), any())).thenReturn(Optional.of(expected.getKey()));
+            handReport(environment);
+            assertEquals(expected.getValue(), launched.size(), expected.getKey().toString());
+        }
+        handReport(null);
+        assertEquals(0, launched.size(), "nobody to ask who reads it");
+
+        store.grantAccess(REPORT, "gc-calling");
+        handReport(environment);
+        assertEquals(1, launched.size(), "its people have the file already");
+    }
+
+    /** One turn of a discussion's member that hands the report to the group. */
+    private void handReport(TeamLibraryEnvironment environment) {
+        memory.startNextStep();
+        governedBy(policy(List.of(GROUP)), "0");
+        memory.getCurrentStep().storeData(
+                new Data<>("context:" + ClientContextGuard.KEY_GROUP_CONVERSATION_ID, new Context(Context.ContextType.string, "gc-calling")));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        launched = null;
+        var tool = (DelegateToGroupAndFilesTool) assemble(provider(true).withTeamEnvironment(environment), WHITELIST, delegation()).get(0);
+        tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
     }
 }

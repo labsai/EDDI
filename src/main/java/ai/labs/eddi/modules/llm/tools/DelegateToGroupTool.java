@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding.AnswerReaders;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -76,6 +78,7 @@ public class DelegateToGroupTool {
     private final GroupDiscussionLauncher launcher;
     private volatile BooleanSupplier peerOrigin = () -> false;
     private volatile Function<String, DiscussionPeople> people = groupId -> DiscussionPeople.unknown();
+    private volatile Supplier<AnswerReaders> answerReaders = () -> null;
     private final String userId;
     private final String sourceConversationId;
     private final DynamicAgentConfig config;
@@ -141,6 +144,15 @@ public class DelegateToGroupTool {
      */
     public DelegateToGroupTool withPeople(Function<String, DiscussionPeople> people) {
         this.people = people;
+        return this;
+    }
+
+    /**
+     * Who reads the group's answer in the discussion this turn answers into, asked
+     * before a file is handed on; {@code null} from it means no discussion.
+     */
+    public DelegateToGroupTool withAnswerReaders(Supplier<AnswerReaders> answerReaders) {
+        this.answerReaders = answerReaders;
         return this;
     }
 
@@ -282,7 +294,7 @@ public class DelegateToGroupTool {
             filesNote.append("⚠️ Files not handed on: ").append(Refusal.UNAVAILABLE.text()).append(".\n");
             return List.of();
         }
-        ShareResult vetted = shareBinding.vetForGroup(attachments, people.apply(groupId));
+        ShareResult vetted = shareBinding.vetForGroup(attachments, people.apply(groupId), answerReaders.get());
         if (!vetted.refused().isEmpty()) {
             boolean capped = false;
             List<String> reasons = new ArrayList<>();

@@ -480,7 +480,7 @@ class DelegateToGroupToolTest {
         doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(slice), any());
 
         for (String name : List.of("report.pdf", "notes.txt")) {
-            ShareResult vetted = binding.vetForGroup(List.of(name), DiscussionPeople.unknown());
+            ShareResult vetted = binding.vetForGroup(List.of(name), DiscussionPeople.unknown(), null);
             assertTrue(vetted.shared().isEmpty());
             assertEquals(AttachmentShareBinding.WITHHELD_UNKNOWN, vetted.refused().getFirst().reason());
         }
@@ -489,8 +489,8 @@ class DelegateToGroupToolTest {
         assertTrue(result.contains(AttachmentShareBinding.WITHHELD_UNKNOWN), result);
 
         doReturn(REPORT).when(store).rootOf(eq(slice), any());
-        assertEquals("not found", binding.vetForGroup(List.of("report.pdf"), DiscussionPeople.unknown()).refused().getFirst().reason());
-        assertEquals(1, binding.vetForGroup(List.of("notes.txt"), DiscussionPeople.unknown()).shared().size());
+        assertEquals("not found", binding.vetForGroup(List.of("report.pdf"), DiscussionPeople.unknown(), null).refused().getFirst().reason());
+        assertEquals(1, binding.vetForGroup(List.of("notes.txt"), DiscussionPeople.unknown(), null).shared().size());
     }
 
     @Test
