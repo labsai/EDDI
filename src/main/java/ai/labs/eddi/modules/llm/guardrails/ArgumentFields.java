@@ -44,10 +44,11 @@ import java.util.Set;
  * rewrote reaches its tool byte for byte as the model wrote it.
  * <p>
  * Bounded: at most {@link #MAX_LEAVES} fields and {@link #MAX_CHARS} characters
- * of text per call. Past either the call is too large to screen
- * ({@link TooLargeException}), which the caller treats as "could not decide" —
- * the guardrail's {@code failMode} applies, so a {@code block} entry refuses
- * the call rather than letting it through unscreened.
+ * of text per call, more for a pattern guardrail ({@link #MAX_PATTERN_LEAVES}).
+ * Past either the call is too large to screen ({@link TooLargeException}),
+ * which the caller treats as "could not decide" — the guardrail's
+ * {@code failMode} applies, so a {@code block} entry refuses the call rather
+ * than letting it through unscreened.
  * <p>
  * A string that holds a JSON document is sent as that document, so for a
  * guardrail that matches patterns ({@link ContentGuardrail#screensDecodedText})
@@ -64,6 +65,13 @@ public final class ArgumentFields {
     public static final int MAX_CHARS = 256 * 1024;
 
     /**
+     * The fields and characters for a guardrail that matches patterns, which costs
+     * little per text: as many strings as a document inside one string may hold.
+     */
+    public static final int MAX_PATTERN_LEAVES = 10_000;
+    public static final int MAX_PATTERN_CHARS = 4 * MAX_CHARS;
+
+    /**
      * How many levels of JSON inside a JSON string are decoded for one field. A
      * string below the last level that still holds JSON text could not be checked.
      */
@@ -76,9 +84,9 @@ public final class ArgumentFields {
     public static final int MAX_DECODED_TEXTS = 10_000;
 
     /** At most this many characters of decoded text, for the same. */
-    public static final int MAX_DECODED_CHARS = 8 * MAX_CHARS;
+    public static final int MAX_DECODED_CHARS = 16 * MAX_CHARS;
 
-    /** How long one entry may spend on the decoded texts of one call. */
+    /** How long one pattern entry may spend on one call. */
     static final long MAX_DECODED_MS = 5_000;
 
     private static final char BYTE_ORDER_MARK = (char) 0xFEFF;
@@ -244,38 +252,48 @@ public final class ArgumentFields {
          *             document
          */
         public List<Field> select(List<String> fields) throws TooLargeException, UnparseableException {
+            return select(fields, false);
+        }
+
+        /**
+         * The same, for a guardrail that matches patterns when {@code patterns} is
+         * true. It may screen more fields, and a pointer that cannot enter a string (it
+         * is not exactly one JSON document) selects that whole string: the field may be
+         * in there for a receiver that reads it. Any other guardrail would misjudge
+         * text that is not the field it was pointed at.
+         */
+        public List<Field> select(List<String> fields, boolean patterns) throws TooLargeException, UnparseableException {
             if (root == null) {
                 throw new TooLargeException();
             }
             flush(null);
-            List<Field> selected = new ArrayList<>();
-            int[] chars = {0};
+            Selection selected = new Selection(patterns);
             if (fields == null || fields.isEmpty()) {
-                collectStrings(root, null, null, "", selected, chars);
-                return selected;
+                collectStrings(root, null, null, "", selected);
+                return selected.fields;
             }
             for (String pointer : fields) {
                 if (pointer == null) {
                     continue;
                 }
                 if (pointer.isEmpty()) {
-                    add(selected, chars, new Field(this, "", null, null, true, null));
+                    selected.add(new Field(this, "", null, null, true, null));
                     continue;
                 }
                 List<String> segments = new ArrayList<>();
                 for (String segment : pointer.substring(1).split("/", -1)) {
                     segments.add(segment);
                 }
-                walk(root, null, null, segments, 0, pointer, selected, chars, null);
+                walk(root, null, null, segments, 0, pointer, selected, null);
             }
-            return selected;
+            return selected.fields;
         }
 
-        private void walk(JsonNode node, JsonNode parent, Object key, List<String> segments, int index, String pointer, List<Field> out, int[] chars,
+        private void walk(JsonNode node, JsonNode parent, Object key, List<String> segments, int index, String pointer, Selection out,
                           Embedded embedded)
                 throws TooLargeException, UnparseableException {
             if (index == segments.size()) {
-                add(out, chars, new Field(this, pointer, parent, key, false, embedded));
+                out.add(new Field(this, pointer, parent, key, false, embedded));
                 return;
             }
             if (node.isTextual()) {
@@ -287,31 +305,35 @@ public final class ArgumentFields {
                 // on /body/comment did not run at all for such a call.
                 Embedded shared = decodedStrings.get(node);
                 if (shared == null) {
-                    String inside = stripped(node.textValue());
-                    if (!inside.startsWith("{") && !inside.startsWith("[")) {
-                        return;
-                    }
                     JsonNode decoded = strictContainer(node.textValue());
                     if (decoded == null) {
-                        throw new UnparseableException();
+                        if (out.patterns) {
+                            out.add(new Field(this, pointer, parent, key, false, embedded));
+                            return;
+                        }
+                        String inside = stripped(node.textValue());
+                        if (inside.startsWith("{") || inside.startsWith("[")) {
+                            throw new UnparseableException();
+                        }
+                        return;
                     }
                     shared = new Embedded(parent, key, decoded, embedded, node);
                     decodedStrings.put(node, shared);
                 }
-                walk(shared.decoded, null, null, segments, index, pointer, out, chars, shared);
+                walk(shared.decoded, null, null, segments, index, pointer, out, shared);
                 return;
             }
             String segment = segments.get(index);
             if (WILDCARD.equals(segment)) {
                 if (node.isArray()) {
                     for (int i = 0; i < node.size(); i++) {
-                        walk(node.get(i), node, i, segments, index + 1, pointer, out, chars, embedded);
+                        walk(node.get(i), node, i, segments, index + 1, pointer, out, embedded);
                     }
                 } else if (node.isObject()) {
                     Iterator<Map.Entry<String, JsonNode>> members = node.fields();
                     while (members.hasNext()) {
                         Map.Entry<String, JsonNode> member = members.next();
-                        walk(member.getValue(), node, member.getKey(), segments, index + 1, pointer, out, chars, embedded);
+                        walk(member.getValue(), node, member.getKey(), segments, index + 1, pointer, out, embedded);
                     }
                 }
                 return;
@@ -320,12 +342,12 @@ public final class ArgumentFields {
             if (node.isObject()) {
                 JsonNode child = node.get(name);
                 if (child != null) {
-                    walk(child, node, name, segments, index + 1, pointer, out, chars, embedded);
+                    walk(child, node, name, segments, index + 1, pointer, out, embedded);
                 }
             } else if (node.isArray() && isIndex(name)) {
                 int i = Integer.parseInt(name);
                 if (i < node.size()) {
-                    walk(node.get(i), node, i, segments, index + 1, pointer, out, chars, embedded);
+                    walk(node.get(i), node, i, segments, index + 1, pointer, out, embedded);
                 }
             }
         }
@@ -342,33 +364,21 @@ public final class ArgumentFields {
             return true;
         }
 
-        private void collectStrings(JsonNode node, JsonNode parent, Object key, String pointer, List<Field> out, int[] chars)
-                throws TooLargeException {
+        private void collectStrings(JsonNode node, JsonNode parent, Object key, String pointer, Selection out) throws TooLargeException {
             if (node.isTextual()) {
-                add(out, chars, new Field(this, pointer, parent, key, false, null));
+                out.add(new Field(this, pointer, parent, key, false, null));
             } else if (node.isArray()) {
                 for (int i = 0; i < node.size(); i++) {
-                    collectStrings(node.get(i), node, i, pointer + "/" + i, out, chars);
+                    collectStrings(node.get(i), node, i, pointer + "/" + i, out);
                 }
             } else if (node.isObject()) {
                 Iterator<Map.Entry<String, JsonNode>> members = node.fields();
                 while (members.hasNext()) {
                     Map.Entry<String, JsonNode> member = members.next();
                     String escaped = member.getKey().replace("~", "~0").replace("/", "~1");
-                    collectStrings(member.getValue(), node, member.getKey(), pointer + "/" + escaped, out, chars);
+                    collectStrings(member.getValue(), node, member.getKey(), pointer + "/" + escaped, out);
                 }
             }
-        }
-
-        private static void add(List<Field> out, int[] chars, Field field) throws TooLargeException {
-            if (out.size() >= MAX_LEAVES) {
-                throw new TooLargeException();
-            }
-            chars[0] += field.text().length();
-            if (chars[0] > MAX_CHARS) {
-                throw new TooLargeException();
-            }
-            out.add(field);
         }
 
         /**
@@ -416,6 +426,25 @@ public final class ArgumentFields {
                 // A bare string as the whole arguments: the document is that string.
                 root = value;
             }
+        }
+    }
+
+    /** The fields selected for one entry, within its bounds. */
+    private static final class Selection {
+        private final List<Field> fields = new ArrayList<>();
+        private final boolean patterns;
+        private int chars;
+
+        Selection(boolean patterns) {
+            this.patterns = patterns;
+        }
+
+        void add(Field field) throws TooLargeException {
+            chars += field.text().length();
+            if (fields.size() >= (patterns ? MAX_PATTERN_LEAVES : MAX_LEAVES) || chars > (patterns ? MAX_PATTERN_CHARS : MAX_CHARS)) {
+                throw new TooLargeException();
+            }
+            fields.add(field);
         }
     }
 
@@ -475,6 +504,30 @@ public final class ArgumentFields {
             next = text.indexOf('\\', next + (value >= 0 ? length : 1));
         }
         return copied == 0 ? null : out.append(text, copied, text.length()).toString();
+    }
+
+    /**
+     * The JSON document {@code text} with the characters it writes as unicode
+     * escapes written out (and {@code \/} as a slash), {@code null} when there is
+     * nothing to change. Quotes, backslashes and control characters stay escaped
+     * and white space stays as it is, so this is the same document, as somebody
+     * would write it who hides nothing: a pattern for its text matches.
+     */
+    static String plainlyWritten(String text) {
+        StringBuilder out = null;
+        int copied = 0;
+        for (int i = text.indexOf('\\'); i >= 0 && i + 1 < text.length();) {
+            char kind = text.charAt(i + 1);
+            int value = kind == '/' ? '/' : kind == 'u' ? codeUnit(text, i + 2) : -1;
+            int end = i + (kind == 'u' && value >= 0 ? 6 : 2);
+            if (value >= 0x20 && value != '"' && value != '\\') {
+                out = out == null ? new StringBuilder(text.length()) : out;
+                out.append(text, copied, i).append((char) value);
+                copied = end;
+            }
+            i = text.indexOf('\\', end);
+        }
+        return out == null ? null : out.append(text, copied, text.length()).toString();
     }
 
     /** The value of the four hex digits at {@code start}, or -1. */
@@ -537,7 +590,9 @@ public final class ArgumentFields {
      * <li><b>A string that is one JSON document</b>: its string values and member
      * names first, then the string itself, as it then reads. In this order a
      * rewrite changes a value inside the document, not the document's text, and the
-     * string is only found again by a pattern that matches JSON syntax.</li>
+     * string is only found again by a pattern that matches JSON syntax. Such a
+     * pattern also gets the string with its unicode escapes written out,
+     * read-only.</li>
      * <li><b>Other text with JSON in it</b> (a repeated name, text after the
      * document, a JSON string literal): the string itself, then every string and
      * name a parser meets, then the text with the escapes in it decoded, both
@@ -571,6 +626,10 @@ public final class ArgumentFields {
 
         /** Screens a selected field. False when the visitor ended the screening. */
         public boolean screen(Field field) {
+            if (System.nanoTime() - deadline > 0) {
+                incomplete = true;
+                return !stopped;
+            }
             JsonNode node = field.node();
             if (node != null && node.isTextual()) {
                 Embedded inside = document.decodedStrings.get(node);
@@ -677,7 +736,12 @@ public final class ArgumentFields {
                 }
                 field.reread();
                 field.keepsNames = true;
-                show(field);
+                if (show(field)) {
+                    String plain = plainlyWritten(field.text());
+                    if (plain != null && admit(plain)) {
+                        show(new Field(document, field.pointer, plain, field.holderParent(), field.holderKey()));
+                    }
+                }
             }
         }
 

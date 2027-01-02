@@ -241,10 +241,23 @@ class ToolCallGuardrailScreenerTest {
         @Test
         @DisplayName("failing open, a partial rewrite is still applied")
         void partialRewriteApplied() {
-            var s = screener(throwing("t", new GuardrailUndecidedException("pattern_timeout", 0.0, GuardrailVerdict.rewrite("half [X]", "partial"))));
+            var s = screener(throwing("t", new GuardrailUndecidedException("detector_down", 0.0, GuardrailVerdict.rewrite("half [X]", "partial"))));
             var result = screen(s, config("t", "redact"), "half secret", 0, Mode.LIVE);
             assertEquals(Decision.REWRITE, result.decision());
             assertEquals("half [X]", result.text());
+        }
+
+        @Test
+        @DisplayName("patterns that ran out of time on the model's text never let the call through, failMode open included")
+        void patternTimeout() {
+            var s = screener(throwing("t", new GuardrailUndecidedException("pattern_timeout", 0.0, GuardrailVerdict.rewrite("half [X]", "partial"))));
+            for (String action : List.of("block", "redact", "reprompt")) {
+                for (Mode mode : Mode.values()) {
+                    assertEquals(Decision.BLOCK, screen(s, config("t", action, "open"), "half secret", 0, mode).decision());
+                }
+            }
+            assertEquals(Decision.REQUIRE_APPROVAL, screen(s, config("t", "require_approval", "open"), "x", 0, Mode.LIVE).decision());
+            assertEquals(Decision.ALLOW, screen(s, config("t", "warn"), "x", 0, Mode.LIVE).decision());
         }
 
         @Test

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.guardrails;
 
+import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
 
 import java.util.ArrayList;
@@ -221,10 +222,14 @@ public final class ToolCallGuardrailScreener {
         if (evaluation.failed()) {
             cost += evaluation.failureCostUsd();
             String reason = safe(evaluation.failureReason(), GuardrailService.REASON_ERROR);
-            if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+            // Patterns run out of time on text the model wrote: like arguments nobody can
+            // read (see undecided), that never lets a call through.
+            boolean causedByText = RegexFilterGuardrail.REASON_TIMEOUT.equals(evaluation.failureReason()) && action != GuardrailAction.WARN;
+            boolean closed = causedByText || GuardrailService.failsClosed(config, action);
+            if (action == GuardrailAction.REQUIRE_APPROVAL && closed) {
                 return requireApproval(config, reason, List.of(), mode, repromptsSoFar, cost, true, onOutcome);
             }
-            if (GuardrailService.failsClosed(config, action)) {
+            if (closed) {
                 service.emit(onOutcome,
                         new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, repromptsSoFar));
                 return new Result(Decision.BLOCK, null, reason, List.of(), blockMessage(config), cost, true);

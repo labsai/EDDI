@@ -18,20 +18,24 @@ in JSON. Of the top-level argument names, those the tool does not declare are sc
 ### Design decisions
 
 - Both forms are screened. The decoded values come first, so a redaction changes a value and the
-  document stays valid JSON; the string as written follows, for patterns that match JSON syntax.
+  document stays valid JSON; the string as written follows, for patterns that match JSON syntax, and once more with its unicode
+  escapes written out, so that `"amount":\s*9999` also finds an escaped `amount`.
 - A member name is not renamed: a `redact` finding on one blocks the call, and so does a rewrite that
   would leave broken JSON.
 - Text that is not one strict document (repeated name, trailing text, cut off) is read token by token,
   so both values of a repeated name are seen. Then it is screened with every JSON escape decoded
   wherever it stands, because a receiver's parser may accept what EDDI's refuses (`NaN`, comments, a
-  code fence). A pointer into such text cannot decide.
-- Undecidability the arguments themselves cause (malformed, past a bound, too deep) no longer follows
+  code fence). A pointer that cannot enter such text screens all of it.
+- Undecidability the arguments themselves cause (malformed, past a bound, too deep, text that makes the patterns time out) no longer follows
   `failMode`: `block`, `redact` and `reprompt` refuse, `require_approval` pauses. A model could switch
   a `redact` off with a trailing comma, which the built-in tools' executor repairs. `failMode` still
   decides when the check itself fails.
 - A document is encoded once after all its redactions, and redactions of one field for one reason are
   recorded once, with a count.
-- Bounds: three levels, 10,000 texts, 2 MiB of characters, five seconds per call and entry.
+- Bounds: three levels, 10,000 decoded texts, 4 MiB of them, five seconds per call and entry. The
+  pattern types now take 10,000 fields and 1 MiB of arguments (before: 256 and 256 KiB), since past
+  the bound a `redact` refuses.
+- The Platform Operator's prompt describes the new rule.
 - Only the three pattern types read the parts. A custom type opts in with
   `ContentGuardrail.screensDecodedText()`.
 

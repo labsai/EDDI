@@ -374,7 +374,7 @@ public class ToolCallGuardrails {
             }
             List<ArgumentFields.Field> fields;
             try {
-                fields = document.select(entry.getFields());
+                fields = document.select(entry.getFields(), screener.screensDecodedText(entry));
             } catch (ArgumentFields.TooLargeException e) {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode,
                         recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
@@ -460,8 +460,7 @@ public class ToolCallGuardrails {
         private final List<GuardrailOutcome> unannounced;
         private final Recorders recorders;
         /**
-         * The findings of the current field the call goes on with, by action and
-         * reason.
+         * The findings the call goes on with, by field, action and reason.
          */
         private final Map<String, Finding> findings = new LinkedHashMap<>();
         private MandatoryApproval approval;
@@ -489,19 +488,15 @@ public class ToolCallGuardrails {
         void screenAsSent(List<ArgumentFields.Field> fields, List<ToolSpecification> toolSpecs, String toolName) {
             ArgumentFields.Screening screening = document.screening(this);
             for (ArgumentFields.Field field : fields) {
-                boolean goesOn = screening.screen(field);
-                recordFindings();
-                if (!goesOn) {
+                if (!screening.screen(field)) {
                     return;
                 }
             }
-            if (entry.getFields() == null || entry.getFields().isEmpty()) {
-                boolean goesOn = screening.screenMemberNames(declaredParameters(toolSpecs, toolName));
-                recordFindings();
-                if (!goesOn) {
-                    return;
-                }
+            if ((entry.getFields() == null || entry.getFields().isEmpty())
+                    && !screening.screenMemberNames(declaredParameters(toolSpecs, toolName))) {
+                return;
             }
+            recordFindings();
             if (screening.incomplete()) {
                 String label = fieldLabel(entry, null);
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode, recorders.of(label, 1));
@@ -525,9 +520,9 @@ public class ToolCallGuardrails {
             Consumer<GuardrailOutcome> record = outcome -> {
                 if (outcome.action() == GuardrailAction.WARN || outcome.action() == GuardrailAction.REQUIRE_APPROVAL
                         || outcome.action() == GuardrailAction.REDACT) {
-                    // One field can hold thousands of texts: one record per field and
-                    // reason, written when the field is done.
-                    findings.merge(outcome.action() + ":" + outcome.reason(), new Finding(outcome, label, 1), Finding::plus);
+                    // A call can hold thousands of texts: one record per field (as it is
+                    // labelled) and reason, written when the entry is done.
+                    findings.merge(label + ":" + outcome.action() + ":" + outcome.reason(), new Finding(outcome, label, 1), Finding::plus);
                 } else {
                     recordFindings();
                     recorders.of(label, 1).accept(outcome);
