@@ -261,6 +261,22 @@ class RestA2AEndpointTest {
         assertEquals(404, endpoint.getAgentCardWellKnown(AGENT_ID).getStatus());
     }
 
+    /**
+     * The answer depends on the caller, so no proxy may hand one caller's to
+     * another.
+     */
+    @Test
+    void cardAnswersAreNotCacheable() {
+        endpoint = createEndpoint(true, false);
+        when(agentCardService.getAgentCard(AGENT_ID)).thenReturn(card("A", "d", "u", "1", null, null, null));
+        when(agentCardService.listA2AAgents(any())).thenReturn(List.of());
+
+        for (Response answer : List.of(endpoint.getAgentCard(AGENT_ID), endpoint.getAgentCard("unknown"), endpoint.getDefaultAgentCard(),
+                endpoint.listA2AAgents())) {
+            assertEquals("no-store", answer.getHeaderString("Cache-Control"));
+        }
+    }
+
     // ==================== searchCapabilities ====================
 
     @Test

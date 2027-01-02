@@ -53,8 +53,8 @@ public class AgentCardService {
     private static final int MAX_AGENT_DESCRIPTORS = 100;
 
     /**
-     * How long the roster scans behind {@link #getDefaultAgentCard()} and
-     * {@link #listA2AAgents()} are reused.
+     * How long the roster scans behind {@link #getDefaultAgentCard} and
+     * {@link #listA2AAgents} are reused.
      * <p>
      * {@code /.well-known/agent.json} is anonymous by design, and on a deployment
      * with no A2A-enabled agent — the default — the stop-at-first-match shortcut
@@ -294,7 +294,7 @@ public class AgentCardService {
      * The Agent Card served at {@code /.well-known/agent.json} — that of the first
      * A2A-enabled agent an anonymous caller may use.
      * <p>
-     * Stops at the first match rather than reusing {@link #listA2AAgents()} and
+     * Stops at the first match rather than reusing {@link #listA2AAgents} and
      * taking element zero. That shortcut built a card for every A2A-enabled agent —
      * {@code getCurrentResourceId} + {@code read} + {@code readDescriptor} apiece —
      * and threw all but one away. It was merely wasteful while the endpoint

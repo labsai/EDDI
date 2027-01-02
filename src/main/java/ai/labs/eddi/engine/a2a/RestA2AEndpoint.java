@@ -163,15 +163,15 @@ public class RestA2AEndpoint {
     @Path(".well-known/agent-card.json")
     public Response getDefaultAgentCard() {
         if (!a2aEnabled) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND));
         }
 
         AgentCard card = agentCardService.getDefaultAgentCard(resourceAccessGuard::anonymousMayUse);
         if (card == null) {
-            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "No A2A-enabled agents found")).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "No A2A-enabled agents found")));
         }
 
-        return Response.ok(card).build();
+        return perCaller(Response.ok(card));
     }
 
     /**
@@ -215,15 +215,15 @@ public class RestA2AEndpoint {
     @Path("a2a/agents/{agentId}/agent.json")
     public Response getAgentCard(@PathParam("agentId") String agentId) {
         if (!a2aEnabled) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND));
         }
 
         AgentCard card = resourceAccessGuard.hasAccess(agentId, AccessLevel.USE) ? agentCardService.getAgentCard(agentId) : null;
         if (card == null) {
-            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Agent not found or not A2A-enabled")).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Agent not found or not A2A-enabled")));
         }
 
-        return Response.ok(card).build();
+        return perCaller(Response.ok(card));
     }
 
     /**
@@ -250,10 +250,19 @@ public class RestA2AEndpoint {
     @Path("a2a/agents")
     public Response listA2AAgents() {
         if (!a2aEnabled) {
-            return Response.ok(List.of()).build();
+            return perCaller(Response.ok(List.of()));
         }
 
-        return Response.ok(agentCardService.listA2AAgents(agentId -> resourceAccessGuard.hasAccess(agentId, AccessLevel.USE))).build();
+        return perCaller(Response.ok(agentCardService.listA2AAgents(agentId -> resourceAccessGuard.hasAccess(agentId, AccessLevel.USE))));
+    }
+
+    /**
+     * A card answer: it can depend on the caller and on the agent's visibility, so
+     * no proxy may keep it — an anonymous {@code 404} would otherwise reach a peer
+     * that may see the card, or the reverse.
+     */
+    private static Response perCaller(Response.ResponseBuilder answer) {
+        return answer.header(HttpHeaders.CACHE_CONTROL, "no-store").build();
     }
 
     /**
