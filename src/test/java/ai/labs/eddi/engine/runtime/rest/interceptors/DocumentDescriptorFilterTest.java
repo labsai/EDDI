@@ -16,6 +16,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,6 +25,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.jboss.resteasy.reactive.server.ServerResponseFilter;
+import org.jboss.resteasy.reactive.server.core.LazyResponse;
+import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
+import org.jboss.resteasy.reactive.server.jaxrs.ContainerResponseContextImpl;
+import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -77,11 +82,52 @@ class DocumentDescriptorFilterTest {
     @Test
     @DisplayName("runs even when the client gave up waiting for the answer")
     void runsAfterTheClientDisconnected() throws Exception {
-        var declared = DocumentDescriptorFilter.class.getMethod("filter", ContainerRequestContext.class, ContainerResponseContext.class)
+        // The request type matters as well: for a plain ContainerRequestContext Quarkus
+        // passes a wrapper that hides whether there is a response.
+        var declared = DocumentDescriptorFilter.class
+                .getMethod("filterResponse", ResteasyReactiveContainerRequestContext.class, ContainerResponseContext.class)
                 .getAnnotation(ServerResponseFilter.class);
 
         assertNotNull(declared);
         assertFalse(declared.cancellable());
+    }
+
+    /**
+     * The client disconnected before the resource method ran: there is no response,
+     * and the framework's response context throws when asked for its status.
+     */
+    @Test
+    @DisplayName("does nothing for a request that never got a response")
+    void skipsARequestWithoutAResponse() {
+        var reactiveContext = mock(ResteasyReactiveRequestContext.class);
+        var request = mock(ResteasyReactiveContainerRequestContext.class);
+        when(request.getServerRequestContext()).thenReturn(reactiveContext);
+
+        for (String method : new String[]{"GET", "POST", "PUT", "DELETE"}) {
+            when(request.getMethod()).thenReturn(method);
+            assertDoesNotThrow(() -> filter.filterResponse(request, new ContainerResponseContextImpl(reactiveContext)));
+        }
+
+        verifyNoInteractions(documentDescriptorStore, conversationDescriptorStore);
+    }
+
+    /** The write this filter stays non-cancellable for. */
+    @Test
+    @DisplayName("still writes the descriptor when the client left after the resource was stored")
+    void writesTheDescriptorOnceThereIsAResponse() throws Exception {
+        String id = "aabbccdd11223344eeff5566";
+        var stored = Response.created(URI.create("eddi://ai.labs.rules/rulestore/rulesets/" + id + "?version=1")).build();
+        var reactiveContext = mock(ResteasyReactiveRequestContext.class);
+        when(reactiveContext.getResponse()).thenReturn(new LazyResponse.Existing(stored));
+        var request = mock(ResteasyReactiveContainerRequestContext.class);
+        when(request.getServerRequestContext()).thenReturn(reactiveContext);
+        when(request.getMethod()).thenReturn("POST");
+        when(uriInfo.getPath()).thenReturn("/rulestore/rulesets");
+        when(documentDescriptorStore.readDescriptor(id, 1)).thenThrow(new IResourceStore.ResourceNotFoundException("none yet"));
+
+        filter.filterResponse(request, new ContainerResponseContextImpl(reactiveContext));
+
+        verify(documentDescriptorStore).createDescriptor(eq(id), eq(1), any(), eq(ChangeKind.CREATE));
     }
 
     @Nested

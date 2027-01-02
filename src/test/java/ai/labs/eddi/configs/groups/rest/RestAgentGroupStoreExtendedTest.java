@@ -30,6 +30,7 @@ import jakarta.ws.rs.WebApplicationException;
 import java.net.URI;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -77,8 +78,12 @@ class RestAgentGroupStoreExtendedTest {
         when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 1));
         when(evidence.deleteByOwnerGroupId("group1")).thenThrow(new IResourceStore.ResourceStoreException("database down"));
 
-        assertThrows(InternalServerErrorException.class, () -> restStore.deleteGroup("group1", 1, true));
+        var failure = assertThrows(InternalServerErrorException.class, () -> restStore.deleteGroup("group1", 1, true));
         verify(groupStore).deleteAllPermanently("group1");
+        // What the caller is sent, not only the exception's own message.
+        var body = assertInstanceOf(Map.class, failure.getResponse().getEntity());
+        assertTrue(String.valueOf(body.get("error")).contains("Repeat the same permanent delete"), body.toString());
+        assertFalse(body.toString().contains("database down"), body.toString());
 
         // The group is gone now; the repeated request must still reach the sheets.
         reset(evidence);

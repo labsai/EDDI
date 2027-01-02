@@ -22,9 +22,12 @@ import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerResponseFilter;
+import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
+import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 
 import java.net.URI;
 import java.util.Date;
@@ -42,7 +45,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * skips a cancellable response filter, the default and the only choice for a
  * provider, once the client has closed the connection. The configuration is
  * stored by then, so a client that gave up on a slow save left its descriptor a
- * version behind.
+ * version behind. The price is that the filter also runs for a request that has
+ * no response at all — see {@link #hasNoResponse}.
  *
  * @author ginccc
  */
@@ -72,8 +76,19 @@ public class DocumentDescriptorFilter {
         this.orgRequest = orgRequest;
     }
 
+    /**
+     * The request parameter has to be Quarkus's own type: for a plain
+     * {@link ContainerRequestContext} it passes a wrapper that does not lead to the
+     * server request {@link #hasNoResponse} looks at.
+     */
     @ServerResponseFilter(cancellable = false)
-    public void filter(ContainerRequestContext contextRequest, ContainerResponseContext contextResponse) {
+    public void filterResponse(ResteasyReactiveContainerRequestContext contextRequest, ContainerResponseContext contextResponse) {
+        if (!hasNoResponse(contextRequest)) {
+            filter(contextRequest, contextResponse);
+        }
+    }
+
+    void filter(ContainerRequestContext contextRequest, ContainerResponseContext contextResponse) {
         int httpStatus = contextResponse.getStatus();
         var method = contextRequest.getMethod();
         if (httpStatus < 200 || httpStatus >= 300 || !(isPUT(method) || isPATCH(method) || isPOST(method) || isDELETE(method))) {
@@ -89,6 +104,21 @@ public class DocumentDescriptorFilter {
             // which writes no descriptors; the response it already committed stands.
             log.debugf("No org for %s %s; no descriptors to write", method, sanitize(uriInfo.getPath()));
         }
+    }
+
+    /**
+     * Whether the client disconnected before this request got a response. Quarkus
+     * then skips the resource method, or the step that turns a plain return value
+     * into a response, but still runs this filter; asking the response context for
+     * a status throws a {@link NullPointerException} in that state.
+     * <p>
+     * Nothing is missed by stopping here: a method that returns a {@link Response},
+     * as the configuration stores' writes do, has its response as soon as it
+     * returns, whether or not the client is still there.
+     */
+    private static boolean hasNoResponse(ResteasyReactiveContainerRequestContext contextRequest) {
+        return contextRequest.getServerRequestContext() instanceof ResteasyReactiveRequestContext context
+                && context.getResponse() == null;
     }
 
     @SuppressWarnings("unchecked")

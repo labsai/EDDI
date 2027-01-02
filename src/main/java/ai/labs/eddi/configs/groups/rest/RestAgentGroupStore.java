@@ -35,6 +35,7 @@ import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -446,9 +447,14 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         try {
             evidenceSheetStore.deleteByOwnerGroupId(id);
         } catch (IResourceStore.ResourceStoreException e) {
-            LOG.errorf(e, "The group %s was deleted, but its evidence sheets were not", sanitize(id));
-            throw new InternalServerErrorException("The group was deleted, but its evidence sheets could not be deleted. "
-                    + "Repeat the same permanent delete, with the same version number, to remove them.");
+            LOG.errorf(e, "The group %s was deleted, but its evidence sheets were not; repeating the same permanent delete removes them",
+                    sanitize(id));
+            String message = "The group was deleted, but its evidence sheets could not be deleted. "
+                    + "Repeat the same permanent delete, with the same version number, to remove them.";
+            // The message alone never reaches the caller: without an entity the answer
+            // is an empty 500.
+            throw new InternalServerErrorException(message, Response.serverError().type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("error", message)).build(), e);
         }
     }
 
