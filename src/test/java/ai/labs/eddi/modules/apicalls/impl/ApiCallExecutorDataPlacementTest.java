@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,6 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -78,6 +81,7 @@ class ApiCallExecutorDataPlacementTest {
     private IConversationMemory memory;
     private IRequest request;
     private IResponse response;
+    private SecretMetadata replaced;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -95,6 +99,12 @@ class ApiCallExecutorDataPlacementTest {
         when(secretProvider.isAvailable()).thenReturn(true);
         secretResolver = mock(SecretResolver.class);
         when(secretResolver.resolveValue(any(), any())).thenReturn(VALUE);
+        // As the vault provider reads it: one record, whose metadata is checked before
+        // its value is handed out.
+        when(secretResolver.resolveWithBinding(any(), any(), any())).thenAnswer(inv -> {
+            inv.<Consumer<SecretMetadata>>getArgument(2).accept(recordRead(SecretReference.parse(inv.getArgument(0))));
+            return new SecretResolver.BoundValue(VALUE, "binding");
+        });
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValue(any())).thenAnswer(inv -> {
             String value = inv.getArgument(0);
@@ -127,6 +137,14 @@ class ApiCallExecutorDataPlacementTest {
 
         given("provider-key", false, "api.example.com");
         given(DOTTED, false, "api.example.com");
+    }
+
+    /**
+     * The metadata of the record a value is read from, when it is not the one a
+     * check before saw.
+     */
+    private SecretMetadata recordRead(SecretReference reference) throws Exception {
+        return replaced == null ? secretProvider.getMetadata(reference) : replaced;
     }
 
     private void given(String keyName, boolean sendAsData, String allowedHost) throws Exception {
@@ -352,12 +370,36 @@ class ApiCallExecutorDataPlacementTest {
     @DisplayName("a secret restricted while its value is read is not sent on the permission it had before")
     void restrictedWhileItIsRead() throws Exception {
         given("provider-key", true, "api.example.com");
-        when(secretResolver.resolveValue(any(), any())).thenAnswer(inv -> {
+        doAnswer(inv -> {
             given("provider-key", false, "api.example.com");
-            return VALUE;
-        });
+            inv.<Consumer<SecretMetadata>>getArgument(2).accept(recordRead(SecretReference.parse(inv.getArgument(0))));
+            return new SecretResolver.BoundValue(VALUE, "binding");
+        }).when(secretResolver).resolveWithBinding(any(), any(), any());
 
         assertRefused(post("/token", "client_secret=${vault:provider-key}"), "the request body", "provider-key");
+    }
+
+    @Test
+    @DisplayName("a restricted value that was there only while it was read is not sent, although every look before and after allows it")
+    void replacedAndRestoredWhileItIsRead() throws Exception {
+        given("provider-key", true, "api.example.com");
+        given("other", true, "api.example.com");
+        replaced = new SecretMetadata("default", "provider-key", Instant.now(), null, null, null, "", List.of("*"), List.of("api.example.com"),
+                false);
+
+        assertRefused(post("/token", "client_secret=${vault:provider-key}"), "the request body", "provider-key");
+        assertRefused(post("/t", "a=${vault:other}&b=${vault:provider-key}"), "the request body", "other");
+    }
+
+    @Test
+    @DisplayName("a value that cannot be read together with its permission is not sent")
+    void unreadableRecord() throws Exception {
+        given("provider-key", true, "api.example.com");
+        doThrow(new SecretResolver.CredentialBindingUnavailableException("down", null)).when(secretResolver).resolveWithBinding(any(), any(),
+                any());
+
+        assertThrows(Exception.class, () -> execute(post("/token", "client_secret=${vault:provider-key}")));
+        verify(request, never()).send();
     }
 
     @Test

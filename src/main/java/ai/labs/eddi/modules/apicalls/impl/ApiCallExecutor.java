@@ -40,6 +40,8 @@ import ai.labs.eddi.engine.runtime.BoundedFanOut;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.VaultGrantGate;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.SecretAccess;
@@ -80,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -1995,7 +1998,6 @@ public class ApiCallExecutor implements IApiCallExecutor {
             throws ITemplatingEngine.TemplateEngineException {
 
         Request requestConfig = call.getRequest();
-        var sentAsData = new ArrayList<CredentialPlacement.DataUse>();
         var targetDestination = targetDestination(targetServerUrl, requestConfig.getPath().trim());
         rejectTemplatedAuthority(targetDestination);
         // The only host a ${context:…} header may go to: the configuration's own
@@ -2005,8 +2007,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in URL
         targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
                 memory);
-        requireSendable(CredentialPlacement.inUrl(targetUriStr), sentAsData, call, targetServerUrl);
-        targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
+        targetUriStr = resolveSendable(targetUriStr, CredentialPlacement.inUrl(targetUriStr), call, targetServerUrl, resolvedSecrets,
+                "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
         // names the symptom and not the cause.
@@ -2024,8 +2026,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
-        requireSendable(CredentialPlacement.inBody(requestBody), sentAsData, call, targetServerUrl);
-        requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
+        requestBody = resolveSendable(requestBody, CredentialPlacement.inBody(requestBody), call, targetServerUrl, resolvedSecrets,
+                "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
         // redirect-following so a 3xx cannot bounce the request to an internal host.
@@ -2137,9 +2139,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // URL or body already resolved is in the set before this header is
             // reached, so a header reusing it added nothing and went unflagged.
             boolean headerReferencesVault = SecretReference.scanner().containsReference(headerValue);
-            requireSendable(CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()),
-                    sentAsData, call, targetServerUrl);
-            headerValue = resolveSecrets(headerValue, resolvedSecrets, "header '" + headerName + "'");
+            headerValue = resolveSendable(headerValue,
+                    CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()), call,
+                    targetServerUrl, resolvedSecrets, "header '" + headerName + "'");
             if (headerReferencesVault) {
                 // A vault ${secret} was substituted into this header.
                 headerCarriesCredential = true;
@@ -2272,8 +2274,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in query params
             qpValue = resolveGuardedVariables(queryParams.get(queryParam), qpValue, "query parameter '" + queryParam + "'",
                     templateDataObjects, conversationProperties, memory);
-            requireSendable(CredentialPlacement.inQueryParam(queryParam, qpValue), sentAsData, call, targetServerUrl);
-            qpValue = resolveSecrets(qpValue, resolvedSecrets, "query parameter '" + queryParam + "'");
+            qpValue = resolveSendable(qpValue, CredentialPlacement.inQueryParam(queryParam, qpValue), call, targetServerUrl, resolvedSecrets,
+                    "query parameter '" + queryParam + "'");
             // A token in a query string leaks via access logs and proxies.
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
             SecretContextReferences.rejectOutsideHeader(qpValue, "a query parameter");
@@ -2298,28 +2300,26 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (vaultHostAllowlist != null) {
             vaultHostAllowlist.requireAllowed(resolvedSecrets.vaultReferences(), targetUri.toString(), "API call '" + call.getName() + "'");
         }
-        // Again for what is sent as data, like the host list after the values were
-        // read: a secret replaced and restricted between the first check and the read
-        // must not go out on the permission its old value had.
-        requirePermission(sentAsData, call, targetServerUrl);
         return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
                 Map.copyOf(callerResolvedQueryParams));
     }
 
     /**
-     * Asked before the references concerned are resolved; {@code sentAsData}
-     * collects them for the check after that.
+     * {@link #resolveSecrets} for one field, {@code sentAsData} being the
+     * references in it that are no credential there. They are judged twice: before
+     * any value is asked for, so that a call that is refused anyway reads none, and
+     * on the very record each value is read from, so that a secret replaced in
+     * between is not sent on the permission another value had.
      */
-    private void requireSendable(List<CredentialPlacement.DataUse> uses, List<CredentialPlacement.DataUse> sentAsData, ApiCall call,
-                                 String targetServerUrl) {
-        sentAsData.addAll(uses);
-        requirePermission(uses, call, targetServerUrl);
-    }
-
-    private void requirePermission(List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl) {
-        if (vaultDataPlacement != null) {
-            vaultDataPlacement.requirePermission(sentAsData, "API call '" + call.getName() + "'", targetServerUrl);
+    private String resolveSendable(String value, List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl,
+                                   ResolvedSecrets resolvedSecrets, String location) {
+        if (vaultDataPlacement == null || sentAsData.isEmpty() || vaultDataPlacement.mode() == VaultGrantGate.Mode.OFF) {
+            return resolveSecrets(value, resolvedSecrets, location, reference -> null);
         }
+        String usedFor = "API call '" + call.getName() + "'";
+        vaultDataPlacement.requirePermission(sentAsData, usedFor, targetServerUrl);
+        return resolveSecrets(value, resolvedSecrets, location, reference -> sentAsData.stream().filter(use -> use.secret().equals(reference))
+                .findFirst().map(use -> vaultDataPlacement.permissionCheck(use, usedFor, targetServerUrl)).orElse(null));
     }
 
     /**
@@ -2477,8 +2477,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
      *
      * @param location
      *            human-readable field name for the error, e.g. "a request body"
+     * @param revisionChecks
+     *            for a reference, what the record its value is read from has to
+     *            pass; null for one that needs no check
      */
-    private String resolveSecrets(String value, ResolvedSecrets resolvedSecrets, String location) {
+    private String resolveSecrets(String value, ResolvedSecrets resolvedSecrets, String location,
+                                  Function<SecretReference, Consumer<SecretMetadata>> revisionChecks) {
         if (value == null) {
             return null;
         }
@@ -2490,7 +2494,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
         for (ReferenceScanner.Match match : SecretReference.scanner().findAll(value)) {
             String reference = match.text();
             resolvedSecrets.vaultReferences().add(reference);
-            String plaintext = secretResolver.resolveValue(reference, resolvedSecrets.access());
+            Consumer<SecretMetadata> check = revisionChecks.apply(SecretReference.of(match));
+            String plaintext = check == null
+                    ? secretResolver.resolveValue(reference, resolvedSecrets.access())
+                    : resolveChecked(reference, resolvedSecrets.access(), check);
             if (plaintext == null || plaintext.equals(reference)) {
                 unresolved = reference;
             } else if (!plaintext.isEmpty()) {
@@ -2510,6 +2517,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     secretResolver.diagnoseUnresolved(SecretReference.parse(unresolved)));
         }
         return resolved.toString();
+    }
+
+    /** The value of a record that passed {@code check}, never a cached one. */
+    private String resolveChecked(String reference, SecretAccess access, Consumer<SecretMetadata> check) {
+        try {
+            return secretResolver.resolveWithBinding(reference, access, check).value();
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            return reference; // Unresolved, like a value that could not be read: the caller says why.
+        }
     }
 
     /**

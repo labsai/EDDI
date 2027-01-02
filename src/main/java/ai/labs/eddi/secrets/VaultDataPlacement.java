@@ -17,6 +17,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -130,6 +131,24 @@ public class VaultDataPlacement {
             }
             warnOnce(definition + "\n" + usedFor + "\n" + use, refusal);
         }
+    }
+
+    /**
+     * {@link #requirePermission} for one reference, as a check on the metadata of
+     * the record its value is read from
+     * ({@link SecretResolver#resolveWithBinding}).
+     */
+    public Consumer<SecretMetadata> permissionCheck(DataUse use, String usedFor, String definition) {
+        return metadata -> {
+            if (mode == Mode.OFF || isSendable(metadata)) {
+                return;
+            }
+            var refusal = new DataPlacementRefusedException(describe(use, usedFor));
+            if (mode == Mode.ENFORCE) {
+                throw refusal;
+            }
+            warnOnce(definition + "\n" + usedFor + "\n" + use, refusal);
+        };
     }
 
     private void warnOnce(String key, DataPlacementException refusal) {
