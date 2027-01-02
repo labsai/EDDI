@@ -216,6 +216,26 @@ class RecordedRequestRedactorParityTest {
     }
 
     @Test
+    @DisplayName("an old record that repeats a field is ambiguous: withheld when it names a credential field, shown otherwise")
+    void repeatedFieldInAnOldRecord() {
+        for (String name : List.of("password", "pwd")) {
+            for (String typed : List.of("x\",\"" + name + "\":\"", "x\",\"" + name + "\":null,\"y\":\"",
+                    "x\",\"text\":\"1\",\"token\":12345678,\"y\":\"")) {
+                for (String view : views(
+                        record("https://api.example.com/v1", Map.of(), "{\"" + name + "\":\"letmein\",\"text\":\"" + typed + "\"}"))) {
+                    assertFalse(view.contains("letmein") || view.contains("12345678"), view);
+                    assertTrue(view.contains("body withheld"), view);
+                }
+            }
+        }
+        for (String body : List.of("{\"a\":1,\"a\":2}", "{\"text\":\"{\\\"a\\\":1}\"\"}")) {
+            for (String view : views(record("https://api.example.com/v1", Map.of(), body))) {
+                assertTrue(view.contains(body), view);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("a body that no longer parses is withheld when it names a credential field, in every view; any other broken body stays")
     void brokenBody() {
         for (String body : List.of("{\"text\":\"say \"hi\"\",\"password\":\"letmein\",\"pwd\":471193}",
@@ -256,7 +276,8 @@ class RecordedRequestRedactorParityTest {
             ConfigSecretRedactor.namesCredentialField("{\"text\":\"" + text + "\"\"}");
             ConfigSecretRedactor.redactRecordedRequest(body);
             ConfigSecretRedactor.redactRecordedRequest(elsewhere);
-            ConfigSecretRedactor.hideBodyFields((String) elsewhere.get("body"), Set.of("pwd"));
+            ConfiguredBodyMask.of(text);
+            ConfiguredBodyMask.of("{\"text\":\"" + text + "\"}");
         });
     }
 
@@ -284,6 +305,5 @@ class RecordedRequestRedactorParityTest {
                 literals.values());
         assertEquals(Set.of("key", "sig"), literals.queryNames());
         assertEquals(Set.of("(text)", "Cookie", "key", "sig", "password", "pwd"), literals.credentials());
-        assertEquals(Set.of("password", "pwd"), literals.bodyFields());
     }
 }

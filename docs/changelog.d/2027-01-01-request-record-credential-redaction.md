@@ -36,11 +36,14 @@ but an administrator on `GET`, came back another way.
   for, and a configured literal never renames a response's field. `?key=customer:{properties.id}` must
   not rewrite the data a call fetched. [Security](../security.md#editors-never-read-a-plaintext-credential-back)
   has the exact minimum.
-- A JSON body that no longer parses as sent (a user typed a quote) is withheld whole when it names a
-  credential field, in new and stored records alike. The scan for such a name is linear: it runs on
-  text any chat user can shape.
-- Credential fields are masked before any other redaction touches the body, and a redacted JSON number
-  becomes a quoted marker, so a valid body stays valid and is not withheld by a later read.
+- The literals of a JSON body are marked in the configured text, before the template is rendered
+  (`ConfiguredBodyMask`). Looking for them in the rendered body was defeated by what a user typed into
+  it: a quote, a repeated field. The body is rendered once; the request is sent without the marks, and
+  the record, preview and log line have the marked values replaced. Two renders could differ
+  (`{uuidUtils:generateUUID()}`).
+- Where the places are not known (a stored record, a body whose configured form is not JSON), a body
+  that does not parse or repeats a field is withheld whole when it names a credential field. New
+  records carry `configuredLiteralsHidden` to tell them apart.
 - The variable rule is checked when the request is built, not when the variable is written: there are
   several writers, the variable can be written first, and every version of every configuration would
   have to be searched. It applies only with `authorization.enabled=true`.

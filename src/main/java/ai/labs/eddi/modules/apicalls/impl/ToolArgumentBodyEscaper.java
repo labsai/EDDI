@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.apicalls.impl;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.sanitize.ConfiguredBodyMask;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.SerializableString;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -468,7 +469,8 @@ public final class ToolArgumentBodyEscaper {
             return null;
         }
         String delimiter = kind == BodyKind.MULTIPART ? partDelimiter(request) : null;
-        return new Guard(bodyGuarded ? body : null, kind, delimiter, Set.copyOf(names), Map.copyOf(typedValues), null);
+        return new Guard(bodyGuarded ? ConfiguredBodyMask.of(body).template() : null, kind, delimiter, Set.copyOf(names), Map.copyOf(typedValues),
+                null);
     }
 
     /** Whether a body template is one {@code {variable}} and nothing else. */
@@ -523,6 +525,7 @@ public final class ToolArgumentBodyEscaper {
      * of the same call.
      */
     public static final class Guard {
+        /** The body template, its configured credentials marked. */
         private final String body;
         private final BodyKind kind;
         /** The {@link #partDelimiter} of a multipart body, else null. */
@@ -798,7 +801,10 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
-         * The body to send.
+         * The rendered body, its configured credentials marked
+         * ({@link ConfiguredBodyMask}): the caller takes what is sent and what is shown
+         * from it. The marks are content of author-written strings and numbers, equal
+         * in both renders, so they change nothing the structural check compares.
          *
          * @throws ArgumentRefusedException
          *             a bare argument that is not valid JSON, or a body whose structure

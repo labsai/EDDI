@@ -363,6 +363,14 @@ public class RequestRedactor {
      * @return a single-line, redacted description of the request
      */
     public static String safeRequestLog(IRequest request, Set<String> resolvedSecrets) {
+        return safeRequestLog(request, resolvedSecrets, null);
+    }
+
+    /**
+     * As {@link #safeRequestLog(IRequest, Set)}, with the body the executor shows
+     * for the request; {@code null} when there is none, and the one sent is judged.
+     */
+    static String safeRequestLog(IRequest request, Set<String> resolvedSecrets, ApiCallExecutor.ShownBody shownBody) {
         if (request == null) {
             return "null";
         }
@@ -380,7 +388,7 @@ public class RequestRedactor {
         }
         // As the request record: by name, which also covers a configured literal too
         // short to be searched for, then by value.
-        Map<String, Object> described = ConfigSecretRedactor.redactRecordedRequest(raw);
+        Map<String, Object> described = ConfigSecretRedactor.redactRecordedRequest(shownBody == null ? raw : shownBody.in(raw));
         redactResolvedSecrets(described, resolvedSecrets);
         String uri = asString(described.get(IRequest.KEY_URI));
         String method = asString(described.get(IRequest.KEY_METHOD));

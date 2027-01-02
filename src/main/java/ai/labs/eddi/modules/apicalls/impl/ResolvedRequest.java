@@ -266,19 +266,29 @@ public record ResolvedRequest(
     }
 
     /**
-     * This request with the configured literals that are hidden by position — the
-     * query parameters and body fields whose literal the configuration read hides —
-     * replaced in what is displayed; the fingerprint is kept. Only the configured
-     * names: an approver still sees a {@code key} or {@code token} that the call
-     * took from its arguments.
+     * This request with the query parameters whose configured literal the
+     * configuration read hides replaced in what is displayed; the fingerprint is
+     * kept. Only the configured names: an approver still sees a {@code key} that
+     * the call took from its arguments.
      */
     public ResolvedRequest withoutConfiguredLiterals(ConfigSecretRedactor.RequestLiterals literals) {
         var shownQuery = queryParams == null ? null : new LinkedHashMap<>(queryParams);
         if (shownQuery != null) {
             shownQuery.replaceAll((name, value) -> literals.queryNames().contains(name) ? RequestRedactor.REDACTED : value);
         }
-        return new ResolvedRequest(method, ConfigSecretRedactor.hideQueryValues(uri, literals.queryNames()), shownQuery, headers,
-                ConfigSecretRedactor.hideBodyFields(body, literals.bodyFields()), fingerprint, defaultUserAgent);
+        return new ResolvedRequest(method, ConfigSecretRedactor.hideQueryValues(uri, literals.queryNames()), shownQuery, headers, body,
+                fingerprint, defaultUserAgent);
+    }
+
+    /**
+     * This request showing {@code body}, the body without its configured literals
+     * ({@code ConfiguredBodyMask}), redacted like any other; the fingerprint stays
+     * the one of what is sent. {@code null} when the body holds none.
+     */
+    ResolvedRequest showingBody(String body) {
+        return body == null
+                ? this
+                : new ResolvedRequest(method, uri, queryParams, headers, JsonArgumentRedactor.redactBody(body), fingerprint, defaultUserAgent);
     }
 
     /** Whether this request was pinned to a fingerprint at gate time. */

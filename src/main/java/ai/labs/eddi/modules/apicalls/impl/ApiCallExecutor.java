@@ -48,6 +48,7 @@ import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.ConfiguredBodyMask;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -478,7 +479,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                             request.setTimeout(deadlineBoundedTimeout(resolveTimeout(call), turnDeadline), TimeUnit.MILLISECONDS);
                         }
                         var objectName = call.getName() + "Request";
-                        var requestMap = request.toMap();
+                        var requestMap = built.shownBody().in(request.toMap());
                         // Scrub resolved secrets — headers, query parameters and body — from
                         // the request map before it is persisted to conversation memory. The
                         // actual request was already built and still carries them; each entry
@@ -492,7 +493,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         // executor knows exactly which plaintexts it substituted.
                         RequestRedactor.redactResolvedSecrets(requestMap, resolvedSecrets);
                         prePostUtils.createMemoryEntry(currentStep, requestMap, objectName, KEY_HTTP_CALLS);
-                        response = executeAndMeasureRequest(call, request, resolvedSecrets, retryCall, amountOfExecutions);
+                        response = executeAndMeasureRequest(call, built, retryCall, amountOfExecutions);
                     }
 
                     var isResponseSuccessful = response.getHttpCode() >= 200 && response.getHttpCode() < 300;
@@ -984,7 +985,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 Thread.sleep(delay);
             }
             LOGGER.debug(call.getName() + " forEach item " + index + " Request: " + (attempts > 0 ? attempts + ". retry - " : "")
-                    + RequestRedactor.safeRequestLog(request, secrets));
+                    + RequestRedactor.safeRequestLog(request, secrets, built.shownBody()));
             attempts++;
             IResponse response;
             try {
@@ -1122,6 +1123,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     body == null ? null : body.toString(),
                     !canExecuteDivergeFromResolve(call),
                     built.request().getDefaultUserAgent())
+                    .showingBody(built.shownBody().text())
                     .withoutConfiguredLiterals(configuredLiterals(targetServerUrl, call.getRequest()))
                     .withoutResolvedSecrets(built.resolvedSecrets());
         } catch (ConfigReferenceRefusedException refused) {
@@ -1313,12 +1315,13 @@ public class ApiCallExecutor implements IApiCallExecutor {
         return false;
     }
 
-    private IResponse executeAndMeasureRequest(ApiCall call, IRequest request, Set<String> resolvedSecrets, boolean retryCall,
-                                               int amountOfExecutions)
+    private IResponse executeAndMeasureRequest(ApiCall call, BuiltRequest built, boolean retryCall, int amountOfExecutions)
             throws IRequest.HttpRequestException, ExecutionException, InterruptedException {
 
+        IRequest request = built.request();
+        Set<String> resolvedSecrets = built.resolvedSecrets();
         LOGGER.debug(call.getName() + " Request: " + (amountOfExecutions > 0 ? amountOfExecutions + ". retry - " : "")
-                + RequestRedactor.safeRequestLog(request, resolvedSecrets));
+                + RequestRedactor.safeRequestLog(request, resolvedSecrets, built.shownBody()));
         int delayInMillis = getDelayInMillis(call, retryCall, amountOfExecutions);
 
         long executionStart = currentTimeMillis();
@@ -1424,7 +1427,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 if (sequentially) {
                     IRequest request = built.request();
                     long executionStart = currentTimeMillis();
-                    LOGGER.debug(callName + " Batch Request: " + RequestRedactor.safeRequestLog(request, built.resolvedSecrets()));
+                    LOGGER.debug(callName + " Batch Request: " + RequestRedactor.safeRequestLog(request, built.resolvedSecrets(), built.shownBody()));
                     IResponse response = request.send();
                     logExecutionResponse(response, built.resolvedSecrets(), callName, executionStart, currentTimeMillis(), false);
                 } else {
@@ -1454,7 +1457,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
     private static void executeFireAndForgetCall(BuiltRequest built, String httpCallsName) throws IRequest.HttpRequestException {
 
         IRequest request = built.request();
-        LOGGER.debug(httpCallsName + " Request (f'n'f): " + RequestRedactor.safeRequestLog(request, built.resolvedSecrets()));
+        LOGGER.debug(httpCallsName + " Request (f'n'f): " + RequestRedactor.safeRequestLog(request, built.resolvedSecrets(), built.shownBody()));
         long executionStart = currentTimeMillis();
         request.send(res -> logExecutionResponse(res, built.resolvedSecrets(), httpCallsName, executionStart, currentTimeMillis(), true));
     }
@@ -1781,12 +1784,33 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * @param resolvedSecrets
      *            the secret plaintexts substituted into this request, which every
      *            redaction of its debug record, errors and response masks
+     * @param shownBody
+     *            the body for whatever is recorded, logged or shown
      */
     record BuiltRequest(IRequest request, Set<String> connectionOwnedHeaders, Set<String> resolvedSecrets,
-            Map<String, String> callerResolvedHeaders, Map<String, String> callerResolvedQueryParams) {
+            Map<String, String> callerResolvedHeaders, Map<String, String> callerResolvedQueryParams, ShownBody shownBody) {
+    }
 
-        BuiltRequest(IRequest request, Set<String> connectionOwnedHeaders, Set<String> resolvedSecrets) {
-            this(request, connectionOwnedHeaders, resolvedSecrets, Map.of(), Map.of());
+    /**
+     * The rendered body without the credentials the configuration holds in it.
+     *
+     * @param text
+     *            {@code null} when it holds none: the body is shown as it is sent
+     * @param literalsHidden
+     *            see {@link ConfiguredBodyMask#located()}
+     */
+    record ShownBody(String text, boolean literalsHidden) {
+
+        /** Puts this body in place of the sent one in {@link IRequest#toMap()}. */
+        Map<String, Object> in(Map<String, Object> requestMap) {
+            Map<String, Object> shown = new HashMap<>(requestMap);
+            if (text != null && shown.get(IRequest.KEY_BODY) != null) {
+                shown.put(IRequest.KEY_BODY, text);
+            }
+            if (literalsHidden) {
+                shown.put(ConfigSecretRedactor.LITERALS_HIDDEN, true);
+            }
+            return shown;
         }
     }
 
@@ -1856,23 +1880,21 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * copy deliberately has no cause: the original chain quotes the same text.
      */
     static RuntimeException withoutSecrets(Throwable failure, Set<String> secrets) {
-        if (secrets == null || secrets.isEmpty()) {
-            return null;
-        }
         // The encoded forms too: a timeout message quotes the request URI, where a
         // secret in the query is percent-encoded.
         Set<String> needles = SecretEncodings.withEncodedForms(secrets, MIN_SUCCESS_BODY_REDACTION_LENGTH);
         boolean mentioned = false;
         for (Throwable t = failure; t != null && !mentioned; t = t.getCause() == t ? null : t.getCause()) {
             String message = t.getMessage();
-            if (message != null && !RequestRedactor.redactResolvedSecrets(message, needles).equals(message)) {
+            // A failed render quotes the template, in which configured literals are marked.
+            if (message != null && !RequestRedactor.redactResolvedSecrets(ConfiguredBodyMask.clean(message), needles).equals(message)) {
                 mentioned = true;
             }
         }
         if (!mentioned) {
             return null;
         }
-        String redacted = RequestRedactor.redactResolvedSecrets(String.valueOf(failure.getMessage()), needles);
+        String redacted = RequestRedactor.redactResolvedSecrets(ConfiguredBodyMask.clean(String.valueOf(failure.getMessage())), needles);
         String message = failure.getClass().getSimpleName() + ": " + redacted
                 + " (a resolved secret was removed from this message; the original exception is not kept because it quotes it)";
         // The cause chain is dropped, so a configuration refusal in it must be
@@ -2053,13 +2075,18 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // On the LLM tool path the model's arguments are rendered through the call's
         // guard (ToolArgumentBodyEscaper), so an argument cannot change the JSON around
         // it. Null on every other path: the configured body, rendered as always.
+        // Either way with the configured credentials marked before anything a user
+        // wrote is substituted, so the record need not look for them afterwards.
+        var bodyMask = ConfiguredBodyMask.of(requestConfig.getBody());
         var requestBody = guard != null && guard.guardsBody()
                 ? guard.renderBody(templateDataObjects, prePostUtils::templateValues)
-                : prePostUtils.templateValues(requestConfig.getBody(), templateDataObjects);
+                : prePostUtils.templateValues(bodyMask.template(), templateDataObjects);
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
+        var shownBody = new ShownBody(bodyMask.holdsCredential() ? bodyMask.shown(requestBody) : null, bodyMask.located());
+        requestBody = bodyMask.sent(requestBody);
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
         // redirect-following so a 3xx cannot bounce the request to an internal host.
@@ -2330,7 +2357,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             vaultHostAllowlist.requireAllowed(resolvedSecrets.vaultReferences(), targetUri.toString(), "API call '" + call.getName() + "'");
         }
         return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), resolvedSecrets, Map.copyOf(callerResolvedHeaders),
-                Map.copyOf(callerResolvedQueryParams));
+                Map.copyOf(callerResolvedQueryParams), shownBody);
     }
 
     /**

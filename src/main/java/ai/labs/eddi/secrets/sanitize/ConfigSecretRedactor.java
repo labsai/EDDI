@@ -4,12 +4,11 @@
  */
 package ai.labs.eddi.secrets.sanitize;
 
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -25,7 +24,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -381,40 +379,41 @@ public final class ConfigSecretRedactor {
      */
     private static String maskCredentialFieldsOfJsonBody(String body) {
         JsonNode tree = jsonBody(body);
-        return tree != null && maskFields(tree, null, ConfigSecretRedactor::isMaskableCredential) ? written(tree) : null;
-    }
-
-    /** The body as one JSON object or array, or {@code null} when it is not. */
-    private static JsonNode jsonBody(String body) {
-        String trimmed = body.strip();
-        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+        if (tree == null || !maskCredentialFields(tree, null)) {
             return null;
         }
         try {
-            // One document only: a re-serialized prefix would drop whatever follows it.
-            // Decimals as written: an approver must see the 1250.00 that is sent.
-            return MAPPER.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
-                    .readTree(trimmed);
-        } catch (JsonProcessingException notOneDocument) {
-            return null;
-        }
-    }
-
-    private static String written(JsonNode tree) {
-        try {
-            return MAPPER.writer().with(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN).writeValueAsString(tree);
+            return MAPPER.writeValueAsString(tree);
         } catch (JsonProcessingException e) {
             // Cannot happen for a tree just parsed; never hand the original back.
             return REDACTED;
         }
     }
 
+    /** The body as one JSON object or array, or {@code null} when it is not. */
+    private static JsonNode jsonBody(String body) {
+        return jsonBody(body, MAPPER.readerFor(JsonNode.class));
+    }
+
+    private static JsonNode jsonBody(String body, ObjectReader reader) {
+        String trimmed = body.strip();
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            return null;
+        }
+        try {
+            // One document only: a re-serialized prefix would drop whatever follows it.
+            return reader.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(trimmed);
+        } catch (JsonProcessingException notOneDocument) {
+            return null;
+        }
+    }
+
     /**
-     * Masks, in place, every scalar that {@code hidden} names by its field name (an
-     * array's, for an element) and text, at any depth.
+     * Masks, in place, every literal string under a credential-named field (or in a
+     * credential-named array) at any depth. A value the shape scan already marked
+     * is left as it is.
      */
-    private static boolean maskFields(JsonNode node, String name, BiPredicate<String, String> hidden) {
+    private static boolean maskCredentialFields(JsonNode node, String name) {
         boolean changed = false;
         if (node instanceof ObjectNode object) {
             for (Map.Entry<String, JsonNode> field : object.properties()) {
@@ -422,11 +421,11 @@ public final class ConfigSecretRedactor {
                 // A number or boolean too: {"password": 1234} is sent as the password,
                 // and the shape scan, which reads only quoted values, never sees it.
                 if (isScalar(value)) {
-                    if (hidden.test(field.getKey(), value.asText())) {
+                    if (isMaskableCredential(field.getKey(), value.asText())) {
                         field.setValue(new TextNode(REDACTED));
                         changed = true;
                     }
-                } else if (maskFields(value, field.getKey(), hidden)) {
+                } else if (maskCredentialFields(value, field.getKey())) {
                     changed = true;
                 }
             }
@@ -434,11 +433,11 @@ public final class ConfigSecretRedactor {
             for (int i = 0; i < array.size(); i++) {
                 JsonNode element = array.get(i);
                 if (isScalar(element)) {
-                    if (hidden.test(name, element.asText())) {
+                    if (isMaskableCredential(name, element.asText())) {
                         array.set(i, new TextNode(REDACTED));
                         changed = true;
                     }
-                } else if (maskFields(element, name, hidden)) {
+                } else if (maskCredentialFields(element, name)) {
                     changed = true;
                 }
             }
@@ -452,7 +451,7 @@ public final class ConfigSecretRedactor {
     }
 
     /** A value the shape scan already marked is left as it is. */
-    private static boolean isMaskableCredential(String name, String value) {
+    static boolean isMaskableCredential(String name, String value) {
         return !value.isBlank() && !value.contains(MARKER_PREFIX) && !SecretRedactionFilter.REDACTED.equals(value) && isCredentialName(name)
                 && isLiteral(value);
     }
@@ -743,13 +742,11 @@ public final class ConfigSecretRedactor {
      * @param queryNames
      *            the (decoded) names of the query parameters whose configured value
      *            is hidden; their value is hidden by position, whatever its length
-     * @param bodyFields
-     *            the same for the fields of a JSON request body
      * @param credentials
      *            where a literal sits that may be a credential, however short
      *            ({@link #isCredentialLiteral})
      */
-    public record RequestLiterals(Set<String> values, Set<String> queryNames, Set<String> bodyFields, Set<String> credentials) {
+    public record RequestLiterals(Set<String> values, Set<String> queryNames, Set<String> credentials) {
 
         /** Whether the request carries a literal that must stay with its host. */
         public boolean holdsCredential() {
@@ -804,7 +801,7 @@ public final class ConfigSecretRedactor {
      *            the configured target, before templating
      */
     public static RequestLiterals requestLiterals(String url, Map<String, String> headers, Map<String, String> queryParams, String body) {
-        RequestLiterals found = new RequestLiterals(new HashSet<>(), new HashSet<>(), new HashSet<>(), new HashSet<>());
+        RequestLiterals found = new RequestLiterals(new HashSet<>(), new HashSet<>(), new HashSet<>());
         if (url != null) {
             collectUrlLiterals(url, found);
         }
@@ -880,7 +877,6 @@ public final class ConfigSecretRedactor {
         } else if (node instanceof ArrayNode array) {
             array.forEach(element -> collectBodyLiterals(element, name, found));
         } else if (isScalar(node) && isMaskableCredential(name, node.asText())) {
-            found.bodyFields().add(name);
             addLiteral(name, node.asText(), found);
         }
     }
@@ -1092,10 +1088,18 @@ public final class ConfigSecretRedactor {
     }
 
     /**
+     * The entry of a recorded request that says the configured literals of its body
+     * were hidden before the body was rendered ({@link ConfiguredBodyMask}). Set by
+     * the executor only. A record without it may hold one.
+     */
+    public static final String LITERALS_HIDDEN = "configuredLiteralsHidden";
+
+    /**
      * A copy of a recorded request whose URI, query parameters and body are
      * redacted by the rules of the configuration read on top of the runtime ones,
      * so the record never shows what the configuration hides. Headers are left to
-     * the caller. Also for a record stored before the two rule sets agreed.
+     * the caller. Also for a record stored before the two rule sets agreed, which
+     * is judged more strictly ({@link #redactRecordedBody}).
      */
     public static Map<String, Object> redactRecordedRequest(Map<?, ?> request) {
         Map<String, Object> copy = new LinkedHashMap<>();
@@ -1114,7 +1118,7 @@ public final class ConfigSecretRedactor {
             copy.put("queryParams", shown);
         }
         if (copy.get("body") instanceof String body) {
-            copy.put("body", redactRecordedBody(body));
+            copy.put("body", redactRecordedBody(body, Boolean.TRUE.equals(copy.get(LITERALS_HIDDEN))));
         }
         return copy;
     }
@@ -1131,32 +1135,39 @@ public final class ConfigSecretRedactor {
     }
 
     /**
-     * Stands in for a body that names a credential field but is not JSON as sent,
-     * so that the field cannot be found reliably: what a chat user typed into a
-     * template broke the syntax.
+     * Stands in for the body of a record that may hold a configured literal nobody
+     * can locate for certain.
      */
     static final String BODY_WITHHELD = SecretRedactionFilter.REDACTED
-            + " (body withheld: it names a credential field but is not valid JSON as sent)";
+            + " (body withheld: it names a credential field but is not unambiguous JSON as sent)";
 
     /**
      * {@link JsonArgumentRedactor#redactBodyForRecord}, and the read's rule for the
-     * fields of a JSON body. A body that is meant to be JSON, does not parse and
-     * names a credential field is withheld whole.
-     * <p>
-     * The fields are masked first, on the body as sent: the other redaction falls
-     * back to plain text for a repeated key, and what it writes need not parse.
+     * fields of a JSON body: every value under a credential name is replaced in its
+     * place, by position, so nothing else in the body changes. Before the other
+     * redaction, which falls back to plain text for a repeated key.
+     *
+     * @param literalsHidden
+     *            whether the configured literals are out of the body already. If
+     *            not (a record stored by an earlier release, a body whose
+     *            configured form is no JSON), what a chat user typed may have
+     *            reshaped the text around one: a body that does not parse, or
+     *            repeats a key, is withheld whole when it names a credential field.
      */
-    public static String redactRecordedBody(String body) {
+    static String redactRecordedBody(String body, boolean literalsHidden) {
         if (body == null || !looksLikeJson(body)) {
             return JsonArgumentRedactor.redactBodyForRecord(body);
         }
-        JsonNode tree = jsonBody(body);
-        if (tree == null && namesCredentialField(body)) {
+        if (!literalsHidden && !isUnambiguousJson(body) && namesCredentialField(body)) {
             return BODY_WITHHELD;
         }
-        boolean masked = tree != null && maskFields(tree, null, ConfigSecretRedactor::isMaskableCredential);
-        String redacted = JsonArgumentRedactor.redactBodyForRecord(masked ? withRuntimeMarker(written(tree)) : body);
-        return isJsonBody(redacted) || !namesCredentialField(redacted) ? redacted : BODY_WITHHELD;
+        String redacted = JsonArgumentRedactor.redactBodyForRecord(isJsonBody(body) ? ConfiguredBodyMask.maskCredentialValues(body) : body);
+        return literalsHidden || isJsonBody(redacted) || !namesCredentialField(redacted) ? redacted : BODY_WITHHELD;
+    }
+
+    /** One JSON object or array in which no key repeats. */
+    private static boolean isUnambiguousJson(String body) {
+        return jsonBody(body, MAPPER.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)) != null;
     }
 
     private static boolean looksLikeJson(String body) {
@@ -1195,7 +1206,10 @@ public final class ConfigSecretRedactor {
             if (open < 0) {
                 continue;
             }
-            if (isCredentialNameAsWritten(body.substring(open + 1, close))) {
+            // JSON text inside a string ({"t":"{\"a\":1}"}): the backslash is not the
+            // name's.
+            int end = isEscapedQuote(body, close) ? Math.max(open + 1, close - 1) : close;
+            if (isCredentialNameAsWritten(body.substring(open + 1, end))) {
                 return true;
             }
             if (isEscapedQuote(body, open)) {
@@ -1203,7 +1217,7 @@ public final class ConfigSecretRedactor {
                 do {
                     open--;
                 } while (open >= floor && (body.charAt(open) != '"' || isEscapedQuote(body, open)));
-                if (open >= floor && isCredentialNameAsWritten(body.substring(open + 1, close))) {
+                if (open >= floor && isCredentialNameAsWritten(body.substring(open + 1, end))) {
                     return true;
                 }
             }
@@ -1213,6 +1227,18 @@ public final class ConfigSecretRedactor {
 
     private static boolean isEscapedQuote(String text, int quote) {
         return quote > 0 && text.charAt(quote - 1) == '\\';
+    }
+
+    /** The content of a JSON string, or as written when it cannot be decoded. */
+    static String decoded(String content) {
+        if (content.indexOf('\\') < 0) {
+            return content;
+        }
+        try {
+            return MAPPER.readValue("\"" + content + "\"", String.class);
+        } catch (JsonProcessingException notOneString) {
+            return content;
+        }
     }
 
     private static boolean isCredentialNameAsWritten(String name) {
@@ -1243,24 +1269,6 @@ public final class ConfigSecretRedactor {
             separator = "&";
         }
         return hash < 0 ? out.toString() : out.append(uri.substring(hash)).toString();
-    }
-
-    /**
-     * A JSON body with every scalar under a field in {@code names} hidden; withheld
-     * whole when it does not parse as sent.
-     */
-    public static String hideBodyFields(String body, Set<String> names) {
-        if (body == null || body.isBlank() || names.isEmpty()) {
-            return body;
-        }
-        JsonNode tree = jsonBody(body);
-        if (tree == null) {
-            return BODY_WITHHELD;
-        }
-        if (!maskFields(tree, null, (name, value) -> names.contains(name))) {
-            return body;
-        }
-        return withRuntimeMarker(written(tree));
     }
 
     private static String withRuntimeMarker(String text) {
