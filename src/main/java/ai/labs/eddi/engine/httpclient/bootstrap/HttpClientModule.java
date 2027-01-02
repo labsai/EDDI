@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.impl.VertxHttpClient;
 import ai.labs.eddi.engine.httpclient.outbound.ConnectedPeers;
+import ai.labs.eddi.modules.llm.tools.UnreachableTargetException;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -142,7 +143,7 @@ public class HttpClientModule {
                         ssrfProtectionEnabled,
                         allowedHosts, context.redirects() > 0, previousHopClass);
                 if (refusal != null) {
-                    context.fail(new IllegalArgumentException(refusal));
+                    context.fail(new UnreachableTargetException(refusal));
                     return;
                 }
                 context.set(PREVIOUS_PEER_CLASS, peerClass(peerAddress));

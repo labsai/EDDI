@@ -818,7 +818,7 @@ public class AttachmentForwarder {
                 return List.of(ImageContent.from(URI.create(att.getUrl())));
             } catch (Exception e) {
                 errors.add("Image '" + name + "' URL could not be attached: " + UnreachableTargetException.reasonForCaller(e));
-                LOGGER.infof("An image URL was not attached: %s", LogSanitizer.sanitize(e.getMessage()));
+                LOGGER.infof("An image URL was not attached: %s", LogSanitizer.sanitize(UnreachableTargetException.reasonForLog(e)));
                 // Told to the model as the download path tells it, so it does not answer
                 // about an image it never received. Generic: the refusal's detail stays
                 // in the error record.
@@ -1638,7 +1638,7 @@ public class AttachmentForwarder {
         } catch (ForwardSkipException e) {
             throw e;
         } catch (Exception e) {
-            LOGGER.infof("An attachment URL was not fetched: %s", LogSanitizer.sanitize(e.getMessage()));
+            LOGGER.infof("An attachment URL was not fetched: %s", LogSanitizer.sanitize(UnreachableTargetException.reasonForLog(e)));
             throw new ForwardSkipException("Attachment '" + name + "' could not be fetched: " + UnreachableTargetException.reasonForCaller(e));
         }
     }

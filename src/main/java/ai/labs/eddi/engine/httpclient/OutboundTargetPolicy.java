@@ -12,6 +12,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.util.Collection;
 import java.util.HashSet;
@@ -183,6 +184,7 @@ public class OutboundTargetPolicy {
         if (bare == null) {
             return;
         }
+        requireOneHost(bare);
         UrlValidationUtils.rejectCloudMetadataTarget("http://" + bracketed(bare) + "/", hostResolver);
         if (!ssrfProtectionEnabled || isAllowListedHost(bare, portOf(host))) {
             return;
@@ -227,6 +229,7 @@ public class OutboundTargetPolicy {
         if (bare == null) {
             throw new UnknownHostException("no host");
         }
+        requireOneHost(bare);
         InetAddress[] resolved = hostResolver.resolveAll(bare);
         // The metadata rule, by name and for each address of this one answer.
         UrlValidationUtils.rejectCloudMetadataTarget("http://" + bracketed(bare) + "/", name -> resolved);
@@ -373,6 +376,24 @@ public class OutboundTargetPolicy {
             return trimmed.substring(0, firstColon);
         }
         return trimmed;
+    }
+
+    /**
+     * The metadata check wraps the host in a URL. A host such as
+     * {@code 8.8.8.8?x.example.com} would be judged there as {@code 8.8.8.8}, while
+     * the client looks up the whole text.
+     */
+    private static void requireOneHost(String bare) {
+        String read;
+        try {
+            read = new URI("http://" + bracketed(bare) + "/").getHost();
+        } catch (URISyntaxException e) {
+            read = null;
+        }
+        // An unreadable host (null) is refused by the metadata check, with its reason.
+        if (read != null && !read.equalsIgnoreCase(bracketed(bare))) {
+            throw new IllegalArgumentException("The host is not a plain host name or IP address");
+        }
     }
 
     private static String bracketed(String bare) {

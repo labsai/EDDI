@@ -2963,7 +2963,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * first {@code /}, {@code ?} or {@code #} outside braces, so a template
      * standing in for the scheme counts too.
      */
-    static boolean hasTemplatedAuthority(String url) {
+    public static boolean hasTemplatedAuthority(String url) {
         int end = authorityEnd(url);
         if (end < 0) {
             end = url.length();

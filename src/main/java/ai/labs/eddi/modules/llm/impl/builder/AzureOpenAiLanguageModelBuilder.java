@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl.builder;
 
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import com.azure.ai.openai.models.ReasoningEffortValue;
 import com.azure.core.http.HttpClientProvider;
 import dev.langchain4j.model.azure.AzureOpenAiChatModel;
@@ -153,6 +154,8 @@ public class AzureOpenAiLanguageModelBuilder implements ILanguageModelBuilder {
             // Never the cloud instance-metadata service; with
             // eddi.security.ssrf-protection.enabled no private address either.
             targetPolicy.validateUrl(endpoint);
+            // The Azure SDK parses the text by its own rules.
+            endpoint = UrlValidationUtils.requirePlainEndpoint(endpoint).toString();
         }
         // An unknown effort is passed through: ReasoningEffortValue is an expandable
         // enum, and Azure adds values before the SDK names them.

@@ -1218,6 +1218,20 @@ class DocumentModalityBridgeTest {
     }
 
     @Test
+    @DisplayName("an Azure transcription endpoint the SDK could read another host from is refused")
+    void ambiguousAzureTranscriptionEndpoint() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        String endpoint = "https://8.8.8.8#x.attacker.test";
+        Bridge.Model model = new Bridge.Model("azure-openai", Map.of("deploymentName", "whisper", "endpoint", endpoint), null, null, 0, 0.006);
+        when(registry.resolveForSideModel(eq("azure-openai"), any(), any()))
+                .thenReturn(Map.of("endpoint", endpoint, "deploymentName", "whisper", "apiKey", "k"));
+
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg", null));
+        assertTrue(refused.getMessage().contains("must hold only"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("a transcription's destination is checked again as the request is sent")
     void transcriptionDestinationIsCheckedPerRequest() throws Exception {
         ChatModelRegistry registry = mock(ChatModelRegistry.class);

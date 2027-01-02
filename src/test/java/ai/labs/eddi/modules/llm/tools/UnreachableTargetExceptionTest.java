@@ -93,6 +93,15 @@ class UnreachableTargetExceptionTest {
     }
 
     @Test
+    @DisplayName("a log line names a refused host, never the query of a malformed URL")
+    void logReason() {
+        assertEquals(internal.getMessage(), UnreachableTargetException.reasonForLog(new OutboundBlockedException(internal.getMessage(), internal)));
+        var malformed = refusal("https://files.example.com/a b?sig=s3cret", host -> new InetAddress[0]);
+        assertTrue(malformed.getMessage().contains("s3cret"), "the input this is about");
+        assertEquals("IllegalArgumentException", UnreachableTargetException.reasonForLog(malformed));
+    }
+
+    @Test
     @DisplayName("a refusal after connecting does not name the address it reached; other failures keep their message")
     void otherFailures() {
         assertEquals(UnreachableTargetException.CALLER_MESSAGE, UnreachableTargetException.reasonForCaller(

@@ -34,7 +34,9 @@ class UrlValidationUtilsTest {
         @ValueSource(strings = {"http://169.254.169.254/latest/meta-data/", "http://metadata.google.internal/computeMetadata/v1/",
                 "http://[fd00:ec2::254]/latest/meta-data/", "http://100.100.100.200/latest/meta-data/", "https://METADATA.GOOGLE.INTERNAL/",
                 "http://169.254.170.2/v2/credentials", "http://[fd00:ec2::23]/v1/credentials", "http://[FD00:0EC2:0:0:0:0:0:0023]/",
-                "http://[fd20:ce::254]/computeMetadata/v1/", "http://[FD20:00CE:0000:0000:0000:0000:0000:0254]:80/"})
+                "http://[fd20:ce::254]/computeMetadata/v1/", "http://[FD20:00CE:0000:0000:0000:0000:0000:0254]:80/",
+                "http://[fd00:c1::a9fe:a9fe]/opc/v2/instance/", "http://[fd00:42::42]/conf", "http://[fd00:ec2::1234]/",
+                "http://metadata.google.internal./", "http://metadata.goog./", "http://[fd20:ce::254%25nosuch]/", "http://[fd00:ec2::23%nosuch]/"})
         @DisplayName("metadata hosts and link-local literals are refused without any DNS lookup")
         void metadataTargetsAreRefused(String url) {
             var e = assertThrows(IllegalArgumentException.class, () -> UrlValidationUtils.rejectCloudMetadataTarget(url, unresolvable));
@@ -96,7 +98,9 @@ class UrlValidationUtilsTest {
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec2::23")));
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd20:ce::254")));
             // Protection off leaves the rest of the unique-local range reachable.
-            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec2::24")));
+            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:ec3::23")));
+            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:c1::1")));
+            assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd00:42::43")));
             assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fd20:ce::253")));
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("fe80::1")));
             assertTrue(UrlValidationUtils.isMetadataAddress(InetAddress.getByAddress(
@@ -104,6 +108,26 @@ class UrlValidationUtilsTest {
             assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("10.0.0.5")));
             assertFalse(UrlValidationUtils.isMetadataAddress(InetAddress.getByName("100.100.100.199")));
         }
+    }
+
+    /**
+     * The address checks read a host with {@code java.net.URI}; the client of an
+     * SDK may read another one from the same text.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"http://8.8.8.8?x.attacker.test:9200", "http://8.8.8.8#x.attacker.test:9200", "https://8.8.8.8#@x.attacker.test",
+            "https://x.attacker.test@8.8.8.8", "https://@8.8.8.8", "https://8.8.8.8?", "https://8.8.8.8#", "https://8.8.8.8\\@x.attacker.test",
+            "https://x%2eattacker.test", "https://x.att\u00e4cker.test", "https://x .attacker.test", "ftp://8.8.8.8", ""})
+    @DisplayName("requirePlainEndpoint refuses every URL two parsers can read differently")
+    void ambiguousEndpointIsRefused(String url) {
+        assertThrows(IllegalArgumentException.class, () -> UrlValidationUtils.requirePlainEndpoint(url));
+    }
+
+    @Test
+    @DisplayName("requirePlainEndpoint returns the parsed scheme, host, port and path")
+    void plainEndpointPasses() {
+        assertEquals("https://res.openai.azure.com/base", UrlValidationUtils.requirePlainEndpoint(" https://res.openai.azure.com/base ").toString());
+        assertEquals("[::1]", UrlValidationUtils.requirePlainEndpoint("http://[::1]:9200/").getHost());
     }
 
     @Nested

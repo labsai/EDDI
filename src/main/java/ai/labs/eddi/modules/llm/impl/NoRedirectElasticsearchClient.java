@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import org.apache.http.Header;
 import org.apache.http.HttpHost;
 import org.apache.http.HttpRequest;
@@ -17,6 +18,8 @@ import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.message.BasicHeader;
 import org.apache.http.protocol.HttpContext;
 import org.elasticsearch.client.RestClient;
+
+import java.net.URI;
 
 /**
  * Builds the Elasticsearch client of a vector store so that it never follows a
@@ -52,6 +55,10 @@ final class NoRedirectElasticsearchClient {
     }
 
     /**
+     * @param serverUrl
+     *            scheme, host and port. The host comes from the parser the address
+     *            check uses; {@code HttpHost.create} would take a query or fragment
+     *            as part of the name. A path is refused, not dropped
      * @param apiKey
      *            sent as {@code Authorization: Apikey …}; none when blank
      * @param userName
@@ -59,6 +66,10 @@ final class NoRedirectElasticsearchClient {
      *            when blank
      */
     static RestClient create(String serverUrl, String apiKey, String userName, String password) {
+        URI server = UrlValidationUtils.requirePlainEndpoint(serverUrl);
+        if (!server.getRawPath().isEmpty() && !"/".equals(server.getRawPath())) {
+            throw new IllegalArgumentException("elasticsearch storeParameters.serverUrl must not have a path");
+        }
         CredentialsProvider credentials;
         if (isBlank(userName)) {
             credentials = null;
@@ -66,7 +77,7 @@ final class NoRedirectElasticsearchClient {
             credentials = new BasicCredentialsProvider();
             credentials.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(userName, password));
         }
-        var builder = RestClient.builder(HttpHost.create(serverUrl)).setHttpClientConfigCallback(http -> {
+        var builder = RestClient.builder(new HttpHost(server.getHost(), server.getPort(), server.getScheme())).setHttpClientConfigCallback(http -> {
             // A strategy, not RequestConfig.redirectsEnabled: a request's own
             // configuration replaces the latter.
             http.setRedirectStrategy(NEVER);

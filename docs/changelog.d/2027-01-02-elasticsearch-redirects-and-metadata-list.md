@@ -12,12 +12,19 @@
 - **Cohere embeddings** now use the same bounded client as the other HTTP embedding models: the
   endpoint is checked before every request and the response size is capped. That client also names
   "never follow redirects" instead of relying on the JDK default.
-- **Cloud metadata addresses.** `fd00:ec2::23` (EKS Pod Identity credentials) and `fd20:ce::254`
-  (Google Cloud, IPv6-only instances) are refused always, in URLs and as the address a connection
-  reached.
+- **The checked host is the dialled host.** For `http://8.8.8.8#x.example.com` the address check read
+  `8.8.8.8`, while Elastic's and Azure's clients looked up the whole text. An Elasticsearch, Azure
+  OpenAI or Vertex AI endpoint with a user name, query or fragment is now refused, when it is saved in
+  a knowledge base and when the client is built. Elasticsearch also refuses a path. A Chroma URL with
+  these parts is refused when it is saved. A bare host (a MongoDB `proxyHost`, for one) is judged
+  whole.
+- **Cloud metadata addresses.** `fd00:ec2::/32` (AWS, including EKS Pod Identity credentials),
+  `fd20:ce::254` (Google Cloud, IPv6-only instances), `fd00:c1::a9fe:a9fe` (Oracle) and `fd00:42::42`
+  (Scaleway) are refused always, in URLs and as the address a connection reached. A trailing dot or a
+  zone id no longer gets past the list.
 - **Web, PDF and attachment URLs.** A host that does not exist and one that resolves to an internal
-  address now get the same answer, so a chat user can no longer test for internal names. The log
-  keeps the reason.
+  address now get the same answer, also from an API-call tool whose host comes from a template. The
+  log keeps the reason.
 
 ### Design decisions
 
@@ -26,13 +33,14 @@
   `VectorStoreRedirectTest` fails when a store or embedding model is added without being classified.
 - No upgrade step: the old client did not follow `301`, `302`, `307` or `308` for a search or a bulk
   write, so an Elasticsearch behind a redirecting proxy did not work before either.
-- Only the two exact IPv6 addresses are refused, not their prefixes: the check also runs with SSRF
-  protection off, where other unique-local addresses stay reachable.
+- AWS's prefix is refused whole because AWS reserves it. For the other clouds only the exact address
+  is: the check also runs with SSRF protection off, where unique-local addresses stay reachable.
 
 ### Left open
 
 - The Elasticsearch, Qdrant and pgvector clients still look their host up again when they connect,
   after the check (DNS rebinding), as documented.
+- The time an answer takes can still differ between an unknown and an internal name.
 
 **Files:** [`NoRedirectElasticsearchClient.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/NoRedirectElasticsearchClient.java),
 [`EmbeddingStoreFactory.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/EmbeddingStoreFactory.java),

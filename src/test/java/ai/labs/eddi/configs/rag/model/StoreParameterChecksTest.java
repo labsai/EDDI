@@ -135,6 +135,15 @@ class StoreParameterChecksTest {
             assertTrue(StoreParameterChecks.findProblem("elasticsearch", Map.of("serverUrl", blank)).contains("storeParameters.serverUrl"));
         }
         assertNull(StoreParameterChecks.findProblem("chroma", Map.of()));
+        for (String url : new String[]{"http://8.8.8.8?x.attacker.test:9200", "http://8.8.8.8#x", "http://u:p@8.8.8.8:9200"}) {
+            assertTrue(StoreParameterChecks.findProblem("chroma", Map.of("baseUrl", url)).contains("must hold only"), url);
+            assertTrue(StoreParameterChecks.findProblem("elasticsearch", Map.of("serverUrl", url)).contains("must hold only"), url);
+            assertTrue(StoreParameterChecks.findEndpointProblem("azure-openai", Map.of("endpoint", url)).contains("must hold only"), url);
+            assertNull(StoreParameterChecks.findEndpointProblem("openai", Map.of("baseUrl", url)), "read by the parser that checks it");
+        }
+        assertTrue(StoreParameterChecks.findProblem("elasticsearch", Map.of("serverUrl", "http://es:9200/x")).contains("must not have a path"));
+        assertNull(StoreParameterChecks.findProblem("elasticsearch", Map.of("serverUrl", "http://es:9200/")));
+        assertNull(StoreParameterChecks.findProblem("chroma", Map.of("baseUrl", "http://chroma:8000/x")));
         assertNull(StoreParameterChecks.findProblem("chroma", Map.of("baseUrl", "${vars:chroma-url}")));
     }
 

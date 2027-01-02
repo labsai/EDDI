@@ -252,11 +252,20 @@ class VectorStoreRedirectTest {
             "QdrantEmbeddingStore", "gRPC: a 3xx answer is a failed call",
             "InMemoryEmbeddingStore", "no network",
             "VertexAiEmbeddingModel", "gRPC: a 3xx answer is a failed call",
-            "BedrockTitanEmbeddingModel", "AWS SDK; the configuration names a region, not a URL",
+            "BedrockTitanEmbeddingModel", "AWS SDK: its Apache client disables redirect handling, and the configuration names a region, not a URL",
             "AzureOpenAiEmbeddingModel", "azure-core on Reactor Netty: followRedirect is never set and the pipeline has no RedirectPolicy");
 
     private static final Pattern CLIENT_IMPORT = Pattern.compile("import dev\\.langchain4j\\.[\\w.]+\\.(\\w+Embedding(?:Store|Model));");
 
+    /**
+     * A source scan, and a narrow one. It sees explicit imports of langchain4j
+     * {@code *EmbeddingStore} and {@code *EmbeddingModel} classes and literal
+     * {@code X.builder()…build();} statements. It does not see wildcard imports,
+     * inline qualified names, constructors, reflection, other SDKs,
+     * {@code ElasticsearchContentRetriever}, or scoring, transcription and chat
+     * models; the required text inside a comment satisfies it; and the reasons in
+     * {@link #NO_REDIRECTS} are statements, not tests.
+     */
     @Test
     @DisplayName("every vector store and embedding model is built on a client that follows no redirect")
     void everyClientIsClassified() throws IOException {
@@ -280,6 +289,9 @@ class VectorStoreRedirectTest {
                         built.merge(type, 1, Integer::sum);
                         if (!builder.group().contains(required)) {
                             offenders.add(file + " builds " + type + " without " + required);
+                        }
+                        if (builder.group().contains(".client(")) {
+                            offenders.add(file + " gives " + type + " another client, which wins over the required one");
                         }
                     }
                 }

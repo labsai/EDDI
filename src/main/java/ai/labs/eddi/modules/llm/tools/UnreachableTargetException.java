@@ -33,14 +33,31 @@ public class UnreachableTargetException extends IllegalArgumentException {
      * reached.
      */
     public static String reasonForCaller(Throwable failure) {
+        return isAboutTheTarget(failure) ? CALLER_MESSAGE : failure.getMessage();
+    }
+
+    /**
+     * What a log line may say about a URL somebody sent: the message of a refused
+     * target, which names only its host, otherwise the exception's type. Other
+     * messages can quote the whole URL — {@code URISyntaxException} does — and with
+     * it a signature in the query.
+     */
+    public static String reasonForLog(Throwable failure) {
+        return isAboutTheTarget(failure) || failure instanceof OutboundBlockedException
+                ? failure.getMessage()
+                : failure.getClass().getSimpleName();
+    }
+
+    /** Whether the failure, or a cause, is about what a host resolved to. */
+    public static boolean isAboutTheTarget(Throwable failure) {
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
             if (current instanceof UnreachableTargetException
                     || current instanceof OutboundBlockedException blocked && blocked.afterDispatch()) {
-                return CALLER_MESSAGE;
+                return true;
             }
             current = current.getCause();
         }
-        return failure.getMessage();
+        return false;
     }
 }

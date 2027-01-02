@@ -40,6 +40,7 @@ import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.EndpointParameters;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -1435,6 +1436,10 @@ public class DocumentModalityBridge {
         String destination = "azure-openai".equals(model.type()) ? p.get("endpoint") : p.get("baseUrl");
         if (destination != null && !destination.isBlank()) {
             targetPolicy.validateUrl(destination.strip());
+            if ("azure-openai".equals(model.type())) {
+                // The Azure SDK parses the text by its own rules.
+                UrlValidationUtils.requirePlainEndpoint(destination);
+            }
         }
         AudioTranscriptionModel transcription = switch (model.type()) {
             // The same client as the chat model's: a bounded response, and the

@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.modules.llm.tools.UnreachableTargetException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.tool.ToolExecutor;
@@ -252,6 +253,23 @@ class HttpCallToolsProviderFailureMessageTest {
             assertFalse(message.contains("transport failure"), message);
             assertTrue(message.contains("No request was sent"), message);
             assertFalse(message.contains("Report it to the administrator"), message);
+        }
+
+        @Test
+        @DisplayName("a host from a template: an internal and an unknown name read the same; a host the author wrote keeps the reason")
+        void templatedHostIsNoNameOracle() {
+            var internal = new UnreachableTargetException("URL resolves to a private/internal address which is not allowed: jira.corp.example");
+            var unknown = new UnreachableTargetException("Cannot resolve hostname: nosuch.corp.example");
+            var peer = new RuntimeException(new UnreachableTargetException("Request refused: a.corp.example connected to 10.0.0.5"));
+            for (ApiCall call : List.of(call("GET", "/x"), call("GET", "https://{host}/x"))) {
+                String base = "https://{tenant}.corp.example";
+                String answer = HttpCallToolsProvider.describeToolFailure(internal, base, call);
+                assertEquals(answer, HttpCallToolsProvider.describeToolFailure(unknown, base, call));
+                assertEquals(answer, HttpCallToolsProvider.describeToolFailure(peer, base, call));
+                assertTrue(answer.contains(UnreachableTargetException.CALLER_MESSAGE), answer);
+            }
+            assertTrue(HttpCallToolsProvider.describeToolFailure(unknown, "https://nosuch.corp.example", call("GET", "/{id}"))
+                    .contains("Cannot resolve hostname"));
         }
 
         /**
