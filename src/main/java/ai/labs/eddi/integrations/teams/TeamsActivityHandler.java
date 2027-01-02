@@ -459,7 +459,7 @@ public class TeamsActivityHandler {
             StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId, givesUpAt);
             if (clock.getAsLong() >= givesUpAt) {
                 stored.discard(attachmentStore(), thread.conversationId());
-                throw new TimeoutException("The budget ran out while the message's files were fetched");
+                throw sentFiles.isEmpty() ? new TimeoutException("The budget ran out before the turn") : new FilesTimeoutException();
             }
             try {
                 deliver(integration, activity, runTurn(thread.conversationId(), message, givesUpAt, stored));
@@ -468,17 +468,29 @@ public class TeamsActivityHandler {
                     stored.discard(attachmentStore(), thread.conversationId());
                     throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
                 }
-                ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
-                        threads.endReasonOf(thread.conversationId()));
+                ThreadConversation fresh;
+                try {
+                    fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(), threads.endReasonOf(thread.conversationId()));
+                } catch (Exception failed) {
+                    stored.discard(attachmentStore(), thread.conversationId());
+                    throw failed;
+                }
                 StoredFiles moved = stored.copyTo(attachmentStore(), thread.conversationId(), fresh.conversationId(), userId);
                 List<String> lost = moved.newlySkipped(stored);
                 if (!lost.isEmpty()) {
                     noticeSkipped(integration, activity, lost);
                 }
+                if (!sentFiles.isEmpty() && clock.getAsLong() >= givesUpAt) {
+                    moved.discard(attachmentStore(), fresh.conversationId());
+                    throw new FilesTimeoutException();
+                }
                 deliver(integration, activity, runTurn(fresh.conversationId(), message, givesUpAt, moved));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
+        } catch (FilesTimeoutException e) {
+            reply(integration, activity, "⏳ Fetching your files took longer than " + requestTimeoutSeconds
+                    + " seconds, so the agent did not get your message. Please send it again.");
         } catch (TimeoutException e) {
             reply(integration, activity, "⏳ That took longer than " + requestTimeoutSeconds
                     + " seconds, so I stopped waiting. The agent may still be working — ask again in a moment.");
@@ -700,9 +712,18 @@ public class TeamsActivityHandler {
     private void noticeSkipped(ChannelIntegrationConfiguration integration, Activity activity, List<String> skipped) {
         try {
             reply(integration, activity, "⚠️ I could not read: " + String.join(", ", skipped) + ".");
-        } catch (TeamsDeliveryException e) {
+        } catch (RuntimeException e) {
             // The turn goes on; the agent sees the skipped files in teamsFiles.
-            LOGGER.debugf("[TEAMS] The skipped-files notice could not be posted: %s", e.getMessage());
+            LOGGER.debugf("[TEAMS] The skipped-files notice could not be posted: %s", sanitize(e.getMessage()));
+        }
+    }
+
+    /** The message's files used up its time: no turn ran, and they are removed. */
+    private static final class FilesTimeoutException extends TimeoutException {
+        private static final long serialVersionUID = 1L;
+
+        FilesTimeoutException() {
+            super("The budget ran out while the message's files were fetched");
         }
     }
 

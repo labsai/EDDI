@@ -733,7 +733,42 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
         verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         verify(store).delete("ref-1", "conv-1");
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("did not get your message"));
+    }
+
+    @Test
+    @DisplayName("files of an ended conversation are removed when its replacement fails or comes too late")
+    void replacementFailsOrIsLate() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        when(store.store(any(), any(), anyString(), eq("conv-1"), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        when(store.store(any(), any(), anyString(), eq("conv-2"), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", "application/pdf", PDF.length, "conv-2"));
+        when(store.load("ref-1", "conv-1")).thenReturn(PDF);
+        TeamsFileDownloader downloader = filesHandler(store);
+        handler.clock = now::get;
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        doAnswer(inv -> {
+            var ended = new SimpleConversationMemorySnapshot();
+            ended.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(ended);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any())).thenThrow(new IllegalStateException("store down"))
+                .thenAnswer(inv -> {
+                    now.addAndGet(60_000);
+                    return new ChatThreadConversations.ThreadConversation("conv-2", true, null);
+                });
+
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-1", "conv-1");
+
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-2", "conv-2");
+        verify(conversationService, never()).say(eq("conv-2"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("did not get your message"));
     }
 
     @Test

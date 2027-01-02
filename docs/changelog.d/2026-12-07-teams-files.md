@@ -100,7 +100,8 @@ already had (`PlainTextExtractor.decode`), so this is fixed for attachments of e
 ### Review fixes (2027-01-02)
 
 - A message whose files used up its time no longer starts a turn that would be given up at once: its files are removed
-  and the user gets the timeout notice.
+  and the user is told that the agent did not get the message. The same holds when moving the files out of an ended
+  conversation took too long, and they are also removed when its replacement cannot be opened.
 - A download that fails unexpectedly (a connection store that is down, for one) skips that file only; the other files
   and the skip notice go on.
 - A download slot is held until the file is stored (`Outcome` is closeable), so eight slots bound the memory downloads
