@@ -19,6 +19,7 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
@@ -30,13 +31,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -60,6 +66,7 @@ class ChannelApproverAuthorityTest {
     private ChannelIntegrationConfiguration integration;
     private IAgentGroupStore groupStore;
     private IAgentStore agentStore;
+    private final SpaceContext caller = mock(SpaceContext.class);
 
     @BeforeEach
     void setUp() throws Exception {
@@ -78,6 +85,9 @@ class ChannelApproverAuthorityTest {
         agent = new AgentConfiguration();
         agentStore = mock(IAgentStore.class);
         when(agentStore.read(AGENT, 3)).thenReturn(agent);
+        var current = mock(IResourceId.class);
+        when(current.getVersion()).thenReturn(3);
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(current);
         groupStore = mock(IAgentGroupStore.class);
         integration = new ChannelIntegrationConfiguration();
         integration.setName("bobs-slack");
@@ -98,9 +108,9 @@ class ChannelApproverAuthorityTest {
     }
 
     private ChannelApproverAuthority authority(String deploymentDefault) {
-        var guard = new ResourceAccessGuard(mock(SecurityIdentity.class), mock(OwnershipValidator.class), mock(SpaceContext.class), settings,
+        var guard = new ResourceAccessGuard(mock(SecurityIdentity.class), mock(OwnershipValidator.class), caller, settings,
                 descriptors);
-        return new ChannelApproverAuthority(router, guard, agentStore, groupStore, directory, Optional.ofNullable(deploymentDefault));
+        return new ChannelApproverAuthority(router, guard, agentStore, groupStore, directory, descriptors, Optional.ofNullable(deploymentDefault));
     }
 
     private boolean mayDecide() {
@@ -155,8 +165,45 @@ class ChannelApproverAuthorityTest {
         assertFalse(mayDecide(), "a name somebody else's integration took is no choice");
         integrationDescriptor.setGrants(List.of(new ResourceGrant("user:alice", AccessLevel.USE.name(), "bob", null)));
         assertTrue(mayDecide());
+        integrationDescriptor.setGrants(List.of(new ResourceGrant("team:ops", AccessLevel.USE.name(), "bob", null)));
+        assertFalse(mayDecide());
+        when(directory.findForAccessCheck("alice"))
+                .thenReturn(
+                        Optional.of(new DirectoryUser("alice", "s", "alice", null, false, null, List.of("team:ops"), Instant.EPOCH, Instant.EPOCH)));
+        assertTrue(mayDecide(), "a team share counts for the agent's owner as it does for the integration's");
         agentNames("another-slack");
         assertFalse(mayDecide());
+    }
+
+    @Test
+    @DisplayName("the name has to stand in the agent's current version too: taking it out withdraws the choice")
+    void namedByThePausedVersionOnly() throws Exception {
+        integrationDescriptor.setGrants(List.of(new ResourceGrant("user:alice", AccessLevel.USE.name(), "bob", null)));
+        agentNames("bobs-slack");
+        var current = mock(IResourceId.class);
+        when(current.getVersion()).thenReturn(4);
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(current);
+        when(agentStore.read(AGENT, 4)).thenReturn(new AgentConfiguration());
+        assertFalse(mayDecide());
+    }
+
+    @Test
+    @DisplayName("a name is taken when an agent or group the caller may not edit has it; the default's name in any case")
+    void namesInUse() throws Exception {
+        agentDescriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/aabbccddeeff112233445566?version=7"));
+        when(descriptors.readDescriptors(eq("ai.labs.agent"), any(), any(), any(), anyBoolean())).thenReturn(List.of(agentDescriptor));
+        agentNames("ops-slack");
+        when(agentStore.read("aabbccddeeff112233445566", 7)).thenReturn(agent);
+        when(caller.current()).thenReturn(CallerSpaces.of("bob", Set.of()));
+        assertTrue(authority(null).isNamedByOthers("ops-slack"));
+        assertFalse(authority(null).isNamedByOthers("free"));
+        when(caller.current()).thenReturn(CallerSpaces.of("alice", Set.of()));
+        assertFalse(authority(null).isNamedByOthers("ops-slack"), "her own agent");
+
+        assertTrue(authority("Bobs-Slack").isDeploymentDefault(integration));
+        assertFalse(authority(null).isDeploymentDefault(integration));
+        when(descriptors.readDescriptors(eq("ai.labs.group"), any(), any(), any(), anyBoolean())).thenThrow(new ResourceStoreException("down"));
+        assertThrows(IllegalStateException.class, () -> authority(null).isNamedByOthers("free"));
     }
 
     @Test

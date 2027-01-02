@@ -47,7 +47,7 @@ import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
-import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -61,6 +61,8 @@ import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -79,6 +81,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -88,10 +91,11 @@ import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -712,9 +716,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * <p>
      * The document is judged as it was sent. {@code platformConfig.connection} is
      * left out: a shared connection is governed by USE on the connection, and
-     * following it would hold the caller to its owner's space. Not
-     * {@code requireMayUse}: the agent grant of a secret has never governed a
-     * channel's credentials.
+     * following it would hold the caller to its owner's space. The agent grant of a
+     * secret is a rule of its own, {@link #refuseRestrictedSecrets}.
      */
     private void requireMemberOfReferencedSpaces(ChannelIntegrationConfiguration configuration) {
         if (spaceReferenceGuard == null || configuration == null || configuration.getPlatformConfig() == null) {
@@ -887,6 +890,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
+            refuseRestrictedSecrets(channelConfiguration, stored);
+            refuseReservedName(channelConfiguration, stored);
+            requireOwnerForApprovers(id, channelConfiguration, stored);
             refuseBorrowedApproval(id, channelConfiguration, stored);
             EmailSenderLists.Change senders = null;
             List<String> roleChanges = List.of();
@@ -1005,6 +1011,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseBorrowedLegacySlackIdentity(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
+            refuseRestrictedSecrets(channelConfiguration, null);
+            refuseReservedName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
                 emailSupport().validateAgainstDeployment(channelConfiguration, null);
             }
@@ -1046,6 +1054,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseBorrowedSlackIdentity(config, null, null);
             refuseBorrowedLegacySlackIdentity(config, null);
             validateUniqueName(config, null);
+            refuseRestrictedSecrets(config, null);
+            refuseReservedName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
                 emailSupport().validateAgainstDeployment(config, null);
@@ -2560,7 +2570,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /**
      * Whose approver list may decide for an agent. Field-injected so the
      * constructors keep their shape; null when built outside the container, where
-     * {@link #refuseBorrowedApproval} is skipped.
+     * the approval rules are skipped.
      */
     @Inject
     ChannelApproverAuthority approverAuthority;
@@ -2568,39 +2578,156 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private static final String KEY_APPROVERS = "hitlApproverUserIds";
 
     /**
-     * Refuses (403) a change that would let somebody use the integration owner's
-     * right over an agent they may not edit themselves. An integration's approver
-     * list decides for an agent its <em>owner</em> may edit
-     * ({@link ChannelApproverAuthority}), and everybody who may edit the
-     * integration can write that list, or replace the app whose signature vouches
-     * for the approvers, or point it at another agent. Such a change therefore
-     * takes edit access to every agent or group it would count for; without a list
-     * there is nothing to decide, and a list that does not count changes nothing.
+     * The settings that identify the app whose signature vouches for who clicked: a
+     * Slack app and its workspace, a Discord application.
+     */
+    private static final List<String> APPROVAL_APP_KEYS = List.of("signingSecret", "botToken", "teamId", "applicationId", "publicKey");
+
+    /**
+     * Refuses (403) anybody but the integration's owner or an administrator who
+     * changes its approver list, or the app behind it while there is a list; for
+     * the deployment's default integration, anybody but an administrator.
+     * <p>
+     * The list decides with the right of the integration's <em>owner</em>
+     * ({@link ChannelApproverAuthority}), for agents that need not be targets of
+     * it: one that names the integration, one whose card was posted before, every
+     * one for the default. Edit access to the integration is therefore not enough
+     * to write it, whatever the targets are. It also keeps out a list planted while
+     * the owner may not edit an agent, which would start to count once they may.
      *
      * @param stored
-     *            the version the save replaces; when its settings are unchanged
-     *            only added targets are judged. {@code null} judges every target
+     *            the version the save replaces; {@code null} when it cannot be
+     *            read, which counts as a change
      */
-    private void refuseBorrowedApproval(String id, ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
-        if (approverAuthority == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything() || config.getTargets() == null
-                || blankToNull(config.getPlatformConfig().get(KEY_APPROVERS)) == null) {
+    private void requireOwnerForApprovers(String id, ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (approverAuthority == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything()) {
             return;
         }
-        Set<String> targets = targetIds(config);
-        if (stored != null && Objects.equals(stored.getChannelType(), config.getChannelType())
-                && stored.getPlatformConfig().equals(config.getPlatformConfig())) {
-            targets.removeAll(targetIds(stored));
+        Set<String> approvers = approversOf(config);
+        Set<String> before = stored == null ? Set.of() : approversOf(stored);
+        boolean listChanged = !approvers.equals(before);
+        boolean appChanged = !(approvers.isEmpty() && before.isEmpty())
+                && (stored == null || !String.valueOf(config.getChannelType()).equalsIgnoreCase(stored.getChannelType())
+                        || APPROVAL_APP_KEYS.stream()
+                                .anyMatch(key -> !Objects.equals(canonicalCredential(config, key), canonicalCredential(stored, key))));
+        if (!listChanged && !appChanged) {
+            return;
         }
-        for (String targetId : targets) {
+        boolean isDefault = approverAuthority.isDeploymentDefault(config)
+                || stored != null && approverAuthority.isDeploymentDefault(stored);
+        String owner = resourceAccessGuard.ownerOf(id);
+        if (isDefault || owner == null || !resourceAccessGuard.callerSpaces().isSelf(owner)) {
+            throw forbidden(isDefault
+                    ? "This is the deployment's default integration for approvals, so only an administrator may change its approver list "
+                            + "(platformConfig." + KEY_APPROVERS + "), or its app credentials, workspace or channel type while it has one."
+                    : "Only the integration's owner or an administrator may change its approver list (platformConfig." + KEY_APPROVERS
+                            + "), or its app credentials, workspace or channel type while it has one: the list decides approvals with the "
+                            + "owner's rights.");
+        }
+    }
+
+    private static Set<String> approversOf(ChannelIntegrationConfiguration config) {
+        String list = config.getPlatformConfig().get(KEY_APPROVERS);
+        Set<String> approvers = new HashSet<>();
+        for (String entry : list == null ? new String[0] : list.split(",")) {
+            if (!entry.isBlank()) {
+                approvers.add(entry.trim());
+            }
+        }
+        return approvers;
+    }
+
+    private static ForbiddenException forbidden(String message) {
+        return new ForbiddenException(message, Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("error", message)).build());
+    }
+
+    /**
+     * Refuses (403) adding a target whose approvals the list would then decide with
+     * the owner's right, by somebody who may not edit that agent or group.
+     *
+     * @param stored
+     *            the version the save replaces; {@code null} judges every target
+     */
+    private void refuseBorrowedApproval(String id, ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (approverAuthority == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything() || approversOf(config).isEmpty()) {
+            return;
+        }
+        Set<String> added = targetIds(config);
+        if (stored != null) {
+            added.removeAll(targetIds(stored));
+        }
+        for (String targetId : added) {
             if (!resourceAccessGuard.hasAccess(targetId, AccessLevel.EDIT) && approverAuthority.ownerMayEdit(id, targetId)) {
-                String message = "This integration's approver list (platformConfig." + KEY_APPROVERS + ") decides for its targets because the "
-                        + "integration's owner may edit them, and you may not edit all of them. Changing its settings or adding such a target "
-                        + "is up to the owner, an administrator, or somebody who may edit those agents and groups.";
-                throw new ForbiddenException(message, Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON)
-                        .entity(Map.of("error", message)).build());
+                throw forbidden("This integration's approver list (platformConfig." + KEY_APPROVERS + ") would decide for the added target, "
+                        + "because the integration's owner may edit it. You may not, so ask the owner or an administrator to add it.");
             }
         }
     }
+
+    /**
+     * Refuses (403) taking a Slack integration name that already entitles whoever
+     * holds it to decide approvals: the configured deployment default, and a name
+     * an agent or group the caller may not edit has in
+     * {@code hitlConfig.notify.slack}. Keeping the name an integration already has
+     * is not taking it.
+     */
+    private void refuseReservedName(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (approverAuthority == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything() || config.getName() == null
+                || !"slack".equalsIgnoreCase(config.getChannelType())
+                || stored != null && "slack".equalsIgnoreCase(stored.getChannelType()) && config.getName().equals(stored.getName())) {
+            return;
+        }
+        boolean named;
+        try {
+            named = approverAuthority.isDeploymentDefault(config) || approverAuthority.isNamedByOthers(config.getName());
+        } catch (IllegalStateException e) {
+            LOG.warn("Could not check which agents and groups name a Slack integration - refusing save", e);
+            throw new ServiceUnavailableException("Could not verify that no agent or group already sends its approvals to an integration of "
+                    + "this name. Please retry.");
+        }
+        if (named) {
+            throw forbidden("The name '" + config.getName() + "' is reserved: this deployment, or an agent or group you may not edit, sends its "
+                    + "approvals to the Slack integration of that name. Choose another name, or ask an administrator to save it.");
+        }
+    }
+
+    /**
+     * Refuses (403) naming a vault secret whose grant ({@code allowedAgents})
+     * restricts it to particular agents, unless the caller may edit one of them:
+     * the router resolves an integration's secrets outside any agent grant, so the
+     * save is where the grant can be honoured. Only references the stored version
+     * does not have are judged.
+     */
+    private void refuseRestrictedSecrets(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (spaceReferenceGuard == null || resourceAccessGuard == null || resourceAccessGuard.isAdmin()) {
+            return;
+        }
+        Set<String> introduced = referencesOf(config);
+        if (stored != null) {
+            introduced.removeAll(referencesOf(stored));
+        }
+        if (!introduced.isEmpty()) {
+            spaceReferenceGuard.requireNoAgentRestrictedSecrets(List.copyOf(introduced), "channel integration");
+        }
+    }
+
+    /**
+     * The vault references (each in one spelling) and global variables the
+     * integration's own settings name. A shared connection is governed by USE on
+     * it.
+     */
+    private static Set<String> referencesOf(ChannelIntegrationConfiguration config) {
+        Map<String, String> settings = config.getPlatformConfig();
+        settings.remove(ChannelTypeDescriptor.KEY_CONNECTION);
+        String text = REFERENCE_MAPPER.valueToTree(List.of(settings, config.getEmailControl() == null ? Map.of() : config.getEmailControl()))
+                .toString();
+        Set<String> references = new HashSet<>(GlobalVariableResolver.variableReferences(text));
+        vaultReferences(text).forEach(reference -> references.add(reference.toReferenceString()));
+        return references;
+    }
+
+    private static final ObjectMapper REFERENCE_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private static Set<String> targetIds(ChannelIntegrationConfiguration config) {
         Set<String> ids = new HashSet<>();
@@ -2661,97 +2788,102 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
-    /**
-     * The same rules in the other direction: refuses to put an agent's legacy Slack
-     * connectors into service when one of them names a channel, a vault bot token
-     * or a vault signing secret that an integration, or the connector of another
-     * agent, already uses and the caller may not edit that one — or when its bot
-     * token belongs to a workspace such a one serves. Whoever holds the connector's
-     * signing secret can name the users of that workspace.
-     * <p>
-     * A connector declares no workspace, so the one Slack names for its bot token
-     * is compared, resolved with the agent's own grant as the router resolves it. A
-     * token that is not granted, or that Slack refuses, serves no workspace.
-     *
-     * @param agentId
-     *            the agent being deployed; its own connectors are not compared
-     * @throws BadRequestException
-     *             400 {@value #CODE_SLACK_IDENTITY_NOT_YOURS}
-     * @throws ServiceUnavailableException
-     *             when the others, the vault or Slack could not be asked
-     */
-    @SuppressWarnings("removal")
-    public void requireOwnLegacySlackIdentity(String agentId, List<AgentConfiguration.ChannelConnector> connectors) {
-        if (connectors == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything()) {
-            return;
-        }
-        for (AgentConfiguration.ChannelConnector connector : connectors) {
-            if (connector != null && connector.getType() != null && "slack".equalsIgnoreCase(connector.getType().toString())
-                    && connector.getConfig() != null && blankToNull(connector.getConfig().get("channelId")) != null) {
-                requireOwnLegacySlackIdentity(agentId, connector.getConfig());
-            }
-        }
+    /** A legacy Slack connector of an agent: its settings as stored. */
+    public record LegacyConnector(String agentId, Map<String, String> settings) {
     }
 
-    private void requireOwnLegacySlackIdentity(String agentId, Map<String, String> connector) {
-        // Asked at most once, and only when there is somebody to compare with.
-        var workspace = new SlackWorkspaceVerifier.Workspace[1];
-        BiPredicate<Map<String, String>, SecretAccess> conflicts = (other, access) -> {
-            if (connector.get("channelId").equals(other.get("channelId"))
-                    || !Collections.disjoint(vaultReferences(connector.get("botToken")), vaultReferences(other.get("botToken")))
-                    || !Collections.disjoint(vaultReferences(connector.get("signingSecret")), vaultReferences(other.get("signingSecret")))) {
-                return true;
-            }
-            if (workspace[0] == null) {
-                workspace[0] = effectiveSlackWorkspace(asIntegration(connector), SecretAccess.agent(agentId));
-                requireSlackAnswered(workspace[0]);
-            }
-            if (workspace[0].team() == null) {
-                return false;
-            }
-            var integration = new ChannelIntegrationConfiguration();
-            integration.setPlatformConfig(other);
-            SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(integration, access);
-            requireSlackAnswered(theirs);
-            return workspace[0].team().equals(theirs.team());
-        };
+    /**
+     * The same rules in the other direction, for {@code ChannelConnectorMigration}:
+     * the integration or agent whose Slack identity {@code connector} shares
+     * although the connector's owner may not edit it. That is a channel, a vault
+     * bot token or a vault signing secret both name, or the workspace Slack names
+     * for both bot tokens. Whoever holds the connector's signing secret can name
+     * the users of that workspace.
+     * <p>
+     * A connector's token is resolved with its agent's own grant, as the router
+     * resolves it; one that is not granted, or that Slack refuses, serves no
+     * workspace.
+     *
+     * @param others
+     *            the other connectors to compare with; those of the same agent are
+     *            left out
+     * @param ownerMayEdit
+     *            whether the connector's owner may edit the integration or agent of
+     *            that id
+     * @return what it conflicts with, for an administrator to read
+     * @throws ServiceUnavailableException
+     *             when the integrations, the vault or Slack could not be asked
+     */
+    public Optional<String> legacyConnectorConflict(LegacyConnector connector, Collection<LegacyConnector> others,
+                                                    Predicate<String> ownerMayEdit) {
+        record Other(String label, Map<String, String> settings, SecretAccess access) {
+        }
+        List<Other> foreign = new ArrayList<>();
         forEachOtherIntegration(null, "Slack workspace", (descriptor, existing) -> {
-            if (existing.getPlatformConfig() != null && "slack".equalsIgnoreCase(existing.getChannelType())
-                    && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)
-                    && conflicts.test(existing.getPlatformConfig(), CHANNEL_SECRET_ACCESS)) {
-                throw borrowedByConnector();
+            String id = RestUtilities.extractResourceId(descriptor.getResource()).getId();
+            if ("slack".equalsIgnoreCase(existing.getChannelType()) && !ownerMayEdit.test(id)) {
+                foreign.add(new Other("channel integration '" + existing.getName() + "' (" + id + ")", existing.getPlatformConfig(),
+                        CHANNEL_SECRET_ACCESS));
             }
         });
-        if (channelTargetRouter == null) {
-            return;
+        for (LegacyConnector other : others) {
+            if (!other.agentId().equals(connector.agentId()) && !ownerMayEdit.test(other.agentId())) {
+                foreign.add(new Other("the connector of agent " + other.agentId(), asIntegration(other.settings()).getPlatformConfig(),
+                        SecretAccess.agent(other.agentId())));
+                foreign.getLast().settings().put("channelId", other.settings().get("channelId"));
+                foreign.getLast().settings().put("signingSecret", other.settings().get("signingSecret"));
+            }
         }
-        Set<String> agentIds;
-        try {
-            // teamId left out: the router reads none from a legacy connector.
-            agentIds = channelTargetRouter.agentsWithLegacySlackConnector((otherId, other) -> !otherId.equals(agentId)
-                    && !resourceAccessGuard.hasAccess(otherId, AccessLevel.EDIT)
-                    && conflicts.test(withoutTeamId(other), SecretAccess.agent(otherId)));
-        } catch (IllegalStateException e) {
-            LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing deployment", e);
-            throw new ServiceUnavailableException("Could not verify that no other agent's channel connector serves the same Slack "
-                    + "workspace, credentials or channel. Please retry.");
+        Map<String, String> mine = connector.settings();
+        for (Other other : foreign) {
+            if (Objects.equals(mine.get("channelId"), other.settings().get("channelId"))
+                    || !Collections.disjoint(vaultReferences(mine.get("botToken")), vaultReferences(other.settings().get("botToken")))
+                    || !Collections.disjoint(vaultReferences(mine.get("signingSecret")), vaultReferences(other.settings().get("signingSecret")))) {
+                return Optional.of(other.label() + ", by its channel, botToken or signingSecret");
+            }
         }
-        if (!agentIds.isEmpty()) {
-            throw borrowedByConnector();
+        if (foreign.isEmpty()) {
+            return Optional.empty();
         }
+        // Slack is asked only when there is somebody to compare with.
+        SlackWorkspaceVerifier.Workspace workspace = effectiveSlackWorkspace(asIntegration(mine), SecretAccess.agent(connector.agentId()));
+        requireSlackAnswered(workspace);
+        for (Other other : foreign) {
+            if (workspace.team() == null) {
+                break;
+            }
+            var integration = new ChannelIntegrationConfiguration();
+            integration.setPlatformConfig(other.settings());
+            SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(integration, other.access());
+            requireSlackAnswered(theirs);
+            if (workspace.team().equals(theirs.team())) {
+                return Optional.of(other.label() + ", by the Slack workspace " + theirs.team());
+            }
+        }
+        return Optional.empty();
     }
 
-    private static Map<String, String> withoutTeamId(Map<String, String> connector) {
-        Map<String, String> settings = new HashMap<>(connector);
-        settings.remove("teamId");
-        return settings;
-    }
-
-    private BadRequestException borrowedByConnector() {
-        channelTypes.recordRejected("slack", "workspace_not_yours");
-        return slackRefusal(CODE_SLACK_IDENTITY_NOT_YOURS, "This agent's legacy channel connector ('channels') uses a Slack workspace, a "
-                + "channel, or a botToken or signingSecret reference that a Slack integration or another agent's connector you may not edit "
-                + "already serves. Ask an administrator to remove the connector from the agent or to deploy it.");
+    /**
+     * Whether an integration already serves {@code connector}'s channel with the
+     * connector's own credentials and routes to its agent or group: the one the
+     * startup migration made of it. The router then ignores the connector, so
+     * deploying it puts nothing into service.
+     */
+    public boolean isCoveredByOwnIntegration(LegacyConnector connector) {
+        var asIntegration = new ChannelIntegrationConfiguration();
+        asIntegration.setPlatformConfig(connector.settings());
+        String channelId = connector.settings().get("channelId");
+        String groupId = connector.settings().get("groupId");
+        boolean[] covered = new boolean[1];
+        forEachOtherIntegration(null, "channel", existing -> {
+            Set<String> targets = targetIds(existing);
+            covered[0] |= "slack".equalsIgnoreCase(existing.getChannelType()) && channelId != null
+                    && channelId.equals(existing.getPlatformConfig().get("channelId"))
+                    && Objects.equals(canonicalCredential(asIntegration, "botToken"), canonicalCredential(existing, "botToken"))
+                    && Objects.equals(canonicalCredential(asIntegration, "signingSecret"), canonicalCredential(existing, "signingSecret"))
+                    && targets.contains(groupId == null || groupId.isBlank() ? connector.agentId() : groupId);
+        });
+        return covered[0];
     }
 
     /**

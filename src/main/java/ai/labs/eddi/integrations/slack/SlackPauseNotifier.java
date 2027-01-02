@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -164,6 +165,13 @@ public class SlackPauseNotifier {
     @Inject
     SlackConfig slackConfig;
 
+    /**
+     * Whether the integration's approver list may decide. Field-injected; null in
+     * hand-built tests, where it may.
+     */
+    @Inject
+    ChannelApproverAuthority approverAuthority;
+
     @Inject
     public SlackPauseNotifier(IConversationMemoryStore conversationMemoryStore, IGroupConversationStore groupConversationStore,
             IAgentStore agentStore, IAgentGroupStore groupStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -293,7 +301,9 @@ public class SlackPauseNotifier {
                 snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : null, snapshot.getHitlApprovalTimeout());
         String pauseType = snapshot.getHitlPauseType();
         var pendingToolCalls = snapshot.getHitlPendingToolCalls();
-        postCard(integration, conversationId, pauseId, buttonsAllowed -> {
+        boolean entitled = approverAuthority == null
+                || approverAuthority.mayDecideForAgent(integration, snapshot.getAgentId(), snapshot.getAgentVersion());
+        postCard(integration, conversationId, pauseId, entitled, buttonsAllowed -> {
             String actionValue = SlackHitlSupport.buildActionValue(integration.getName(), conversationId, buttonsAllowed.cardId(),
                     HitlPlanHash.presentable(snapshot.getHitlPlanHash()));
             var blocks = SlackHitlSupport.buildApprovalBlocks("⏸️ Conversation awaiting approval", "Conversation", conversationId,
@@ -428,7 +438,8 @@ public class SlackPauseNotifier {
         String timeoutInfo = SlackEventHandler.formatTimeoutInfo(gc.getHitlTimeoutPolicy() != null ? gc.getHitlTimeoutPolicy().name() : null,
                 gc.getHitlApprovalTimeout());
         String planHash = HitlPlanHash.forGroup(gc);
-        postCard(integration, subject, pauseId, buttonsAllowed -> {
+        boolean entitled = approverAuthority == null || approverAuthority.mayDecideForGroup(integration, gc.getGroupId());
+        postCard(integration, subject, pauseId, entitled, buttonsAllowed -> {
             String actionValue = SlackHitlSupport.buildActionValue(integration.getName(), subject, buttonsAllowed.cardId(), planHash);
             var blocks = SlackHitlSupport.buildApprovalBlocks("⏸️ Discussion awaiting approval", "Discussion", groupConversationId, label,
                     gc.getHitlPauseReason(), timeoutInfo, actionValue, buttonsAllowed.includeButtons(), null, null,
@@ -529,8 +540,12 @@ public class SlackPauseNotifier {
      * and keeps the card unique per pause), then the post, then its {@code ts} for
      * the resolution update. A card that could not be delivered gives its record
      * back, so a later announcement of the same pause may try again.
+     *
+     * @param entitled
+     *            whether the integration's approver list may decide here; the click
+     *            is judged by the same rule
      */
-    void postCard(ChannelIntegrationConfiguration integration, String subject, String pauseEpoch, CardBuilder builder) {
+    void postCard(ChannelIntegrationConfiguration integration, String subject, String pauseEpoch, boolean entitled, CardBuilder builder) {
         Map<String, String> platformConfig = integration.getPlatformConfig();
         String integrationName = integration.getName();
         String approvalChannel = platformConfig.get(SlackHitlSupport.CFG_HITL_APPROVAL_CHANNEL);
@@ -555,6 +570,11 @@ public class SlackPauseNotifier {
                     + "card without buttons; rename the integration", sanitize(integrationName));
             includeButtons = false;
         }
+        String noButtonsNote = null;
+        if (includeButtons && !entitled) {
+            includeButtons = false;
+            noButtonsNote = ChannelApproverAuthority.NOT_ENTITLED_NOTE;
+        }
         String cardId = ISlackApprovalRecordStore.newCardId();
         boolean recorded;
         try {
@@ -572,7 +592,7 @@ public class SlackPauseNotifier {
             includeButtons = false;
         }
 
-        Card card = builder.build(new CardSlot(cardId, includeButtons, null));
+        Card card = builder.build(new CardSlot(cardId, includeButtons, noButtonsNote));
         String auth = "Bearer " + botToken;
         String ts = SlackApprovalCardPoster.post(slackApi, slackConfig, auth, approvalChannel, card.blocks(), card.fallback(), card.contextShown(),
                 subject);

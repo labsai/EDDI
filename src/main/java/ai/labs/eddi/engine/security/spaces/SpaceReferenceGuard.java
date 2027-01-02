@@ -285,7 +285,7 @@ public class SpaceReferenceGuard {
      * @throws ForbiddenException
      *             naming the restricted secrets
      */
-    private void requireNoAgentRestrictedSecrets(Object configuration, String what) {
+    public void requireNoAgentRestrictedSecrets(Object configuration, String what) {
         VaultGrantGate.Mode mode = VaultGrantGate.Mode.parseStrict(grantEnforcement);
         if (mode == VaultGrantGate.Mode.OFF) {
             return;

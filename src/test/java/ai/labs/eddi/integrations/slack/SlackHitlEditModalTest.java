@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSn
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -373,6 +374,18 @@ class SlackHitlEditModalTest {
 
             String submit = submission("U_STRANGER", SlackHitlEditModal.CALLBACK_EDIT, PAUSE_ID, null, "Better", null);
             assertNotNull(handler.validateSubmission(submit), "refused synchronously");
+            handler.handlePayload(submit);
+            verify(conversationService, never()).resumeConversation(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("a modal submitted after the integration lost its right over the agent is refused, at the check and at the resume")
+        void entitlementLostWhileTheModalWasOpen() throws Exception {
+            when(conversationService.getConversationMemorySnapshot("conv-1")).thenReturn(ruleSnapshot("draft", true));
+            handler.approverAuthority = mock(ChannelApproverAuthority.class);
+
+            String submit = submission("U_APPROVER", SlackHitlEditModal.CALLBACK_EDIT, PAUSE_ID, null, "Better", "FACTUAL_ERROR");
+            assertNotNull(handler.validateSubmission(submit));
             handler.handlePayload(submit);
             verify(conversationService, never()).resumeConversation(anyString(), any(), any());
         }

@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.migration.HeldLegacyConnectors;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
@@ -944,9 +945,12 @@ public class ChannelTargetRouter {
         List<AgentDeploymentStatus> statuses;
         try {
             statuses = new ArrayList<>(servingAgents());
-            // One that is just being deployed is about to serve its channel.
+            // The newest version too, whatever became of it: one being deployed is about to
+            // serve its channel, and one that failed (after a restart, say) must not lose
+            // it
+            // to whoever saves an integration meanwhile.
             agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production).stream()
-                    .filter(status -> status.getStatus() == Deployment.Status.IN_PROGRESS).forEach(statuses::add);
+                    .filter(status -> status.getStatus() != Deployment.Status.READY).forEach(statuses::add);
         } catch (RuntimeException e) {
             throw new IllegalStateException("Could not read the agent deployments", e);
         }
@@ -967,6 +971,7 @@ public class ChannelTargetRouter {
                     if (connector != null && connector.getType() != null
                             && connector.getType().toString().equalsIgnoreCase(CHANNEL_TYPE_SLACK)
                             && connector.getConfig() != null
+                            && !isHeld(status.getAgentId(), connector.getConfig())
                             && test.test(status.getAgentId(), connector.getConfig())) {
                         return true;
                     }
@@ -2044,6 +2049,19 @@ public class ChannelTargetRouter {
         changed.forEach(changedIntegrations::remove);
     }
 
+    /**
+     * Connectors the startup migration refused to convert. Field-injected so the
+     * constructors keep their shape; null in hand-built tests, where none is held.
+     */
+    @Inject
+    HeldLegacyConnectors heldLegacyConnectors;
+
+    private final Set<String> heldConnectorsLogged = ConcurrentHashMap.newKeySet();
+
+    private boolean isHeld(String agentId, Map<String, String> connector) {
+        return heldLegacyConnectors != null && heldLegacyConnectors.isHeld(agentId, connector);
+    }
+
     /** One agent's claim on a channel, and until when it may be served. */
     private record LegacyClaim(LegacyTarget target, long expiresAt) {
     }
@@ -2293,6 +2311,14 @@ public class ChannelTargetRouter {
             }
             String chId = connector.getConfig().get("channelId");
             if (chId == null || coveredChannelKeys.contains(CHANNEL_TYPE_SLACK + ":" + chId)) {
+                continue;
+            }
+            if (isHeld(agentId, connector.getConfig())) {
+                if (heldConnectorsLogged.add(agentId + ":" + chId)) {
+                    LOGGER.warnf("The legacy Slack connector of agent %s for channel %s is not served: the startup migration found that it shares "
+                            + "a Slack identity its owner may not use. An administrator creates a channel integration for the channel",
+                            sanitize(agentId), sanitize(chId));
+                }
                 continue;
             }
             String legacyKey = "legacy:" + agentId + ":" + chId;

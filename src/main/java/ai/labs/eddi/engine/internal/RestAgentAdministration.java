@@ -62,6 +62,7 @@ import io.quarkus.security.ForbiddenException;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.concurrent.atomic.AtomicReference;
@@ -369,11 +370,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * refused (503) rather than let through unchecked - unlike
      * {@link #requireAgentExists}, which only guards against a false 404.
      * <p>
-     * A deployment to production also serves the connector's Slack identity, so
-     * there the channel API's other rules apply too
-     * ({@link RestChannelIntegrationStore#requireOwnLegacySlackIdentity}). Not for
-     * connectors the version in service already has: nothing new is served, and an
-     * editor may go on deploying an agent an administrator gave its connector.
+     * A deployment to production also serves the connector's Slack identity. Only
+     * an administrator may write a connector ({@link LegacyChannelAuthorPolicy}),
+     * and for the same reason only one may put it into service: it may have been
+     * saved before that rule, and what its credentials stand for can change
+     * afterwards. An editor may go on deploying connectors the version in service
+     * already has, and one the startup migration replaced by an integration, since
+     * the router then ignores it.
      */
     @SuppressWarnings("removal")
     private void requireMayServeLegacyChannels(Deployment.Environment environment, String agentId, Integer version) {
@@ -395,31 +398,43 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 resourceAccessGuard.requireUseAccess(groupId, "group");
             }
         }
-        if (environment == Deployment.Environment.production && !config.getChannels().isEmpty() && channelIntegrations != null
-                && channelIntegrations.isResolvable() && !servesTheseConnectors(agentId, config)) {
-            channelIntegrations.get().requireOwnLegacySlackIdentity(agentId, config.getChannels());
+        if (environment == Deployment.Environment.production && !config.getChannels().isEmpty() && legacyChannelAuthorPolicy != null
+                && !legacyChannelAuthorPolicy.mayAuthor()) {
+            for (AgentConfiguration.ChannelConnector connector : LegacyChannelAuthorPolicy.addedConnectors(config, servedVersion(agentId))) {
+                if (!channelIntegrations.get()
+                        .isCoveredByOwnIntegration(new RestChannelIntegrationStore.LegacyConnector(agentId, connector.getConfig()))) {
+                    String message = "This version has a legacy channel connector ('channels') that the version in service does not have. Only "
+                            + "eddi-admin may put one into service. Ask an administrator to deploy this version, or to replace the connector "
+                            + "by a channel integration.";
+                    throw new WebApplicationException(message, Response.status(Response.Status.FORBIDDEN)
+                            .type(MediaType.APPLICATION_JSON).entity(Map.of("error", message)).build());
+                }
+            }
         }
     }
 
-    /**
-     * Whether the agent's version in service has the connectors of {@code config}.
-     */
-    @SuppressWarnings("removal")
-    private boolean servesTheseConnectors(String agentId, AgentConfiguration config) {
+    /** The agent's version in service, or {@code null} for none. */
+    private AgentConfiguration servedVersion(String agentId) {
         try {
             IAgent serving = agentFactory.getLatestReadyAgent(Deployment.Environment.production, agentId);
-            AgentConfiguration served = serving == null ? null : agentStore.read(agentId, serving.getAgentVersion());
-            return served != null && LegacyChannelAuthorPolicy.sameConnectors(served.getChannels(), config.getChannels());
+            return serving == null ? null : agentStore.read(agentId, serving.getAgentVersion());
         } catch (ServiceException | IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             log.debugf("Could not read the version of agent %s in service: %s", sanitize(agentId), sanitize(e.getMessage()));
-            return false; // judged like new ones
+            return null; // its connectors are then judged like new ones
         }
     }
 
     /**
-     * The identity rules of Slack channels. Field-injected and looked up late,
-     * since the channel store reaches this class through the channel router; null
-     * in the unit tests that build this class by hand.
+     * Who may write a legacy connector. Field-injected; null in the unit tests that
+     * build this class by hand, where the check is skipped.
+     */
+    @Inject
+    LegacyChannelAuthorPolicy legacyChannelAuthorPolicy;
+
+    /**
+     * The stored channel integrations. Field-injected and looked up late, since the
+     * channel store reaches this class through the channel router; null in the unit
+     * tests that build this class by hand.
      */
     @Inject
     Instance<RestChannelIntegrationStore> channelIntegrations;

@@ -17,9 +17,12 @@ and write their shared memories.
   agent as they read it now works, with the hidden credentials put back; it was refused for the marker before.
 - A duplicate or a created import by anybody else comes out **without** the connectors and says so, like its identity
   and signing flag, rather than being refused: a channel is served by one agent, so the copy could not use them.
-- Deploying to production applies the identity rules to connectors
-  (`RestChannelIntegrationStore.requireOwnLegacySlackIdentity`): `400 SLACK_IDENTITY_NOT_YOURS`. Connectors the version in
-  service already has are not judged again.
+- Only an administrator puts a connector into production that the version in service does not have. What a token stands for
+  can change after it was saved, so judging it at the deployment was not enough.
+- `ChannelConnectorMigration` converts only what production served, and with workspaces enforced not a connector that shares
+  a Slack identity its owner may not edit (`RestChannelIntegrationStore.legacyConnectorConflict`), nor one that names a
+  secret its agent is not granted. Converting it would have turned the attack into a supported integration. Those are
+  remembered in the migration log (`HeldLegacyConnectors`, a digest only) and not served.
 - Two connectors on one channel: the agent served first keeps it, with no such agent nobody is served and the channel's
   events are refused. Before, the order of modification decided.
 
@@ -27,7 +30,9 @@ and write their shared memories.
 
 `ChannelTargetRouter` read the newest registered version of each agent whatever its status, and resolved its credentials
 outside the agent grants. It now reads the highest `READY` version (`IDeploymentStatusReader.readServingDeployments`) and
-resolves a connector's secrets for its agent. Channel integrations stay outside the agent grant: there is no agent to ask.
+resolves a connector's secrets for its agent. A connector of a failed version still keeps its channel from an integration
+save. A channel integration has no agent whose grant could be asked when it is used, so its save is refused instead when it
+introduces a secret restricted to agents the caller may not edit.
 
 ### USE on an agent was enough to approve its tool calls (M8)
 
@@ -36,18 +41,20 @@ an integration's approver list decides for an agent or group only when the integ
 the integration in `hitlConfig.notify.slack`, or when the integration is the deployment default. Checked when a card is
 posted (no buttons otherwise) and again when a decision arrives, for Slack and Discord. Teams and email have no decision
 path (a reviewer of held mail decides whether that mail runs, not an agent's pause). Without workspace enforcement
-nothing changes. Somebody who may edit the integration but not the agent cannot borrow the owner's right: the channel
-store refuses their change of the list, of the app behind it, or of the targets.
+nothing changes. The list decides with the rights of the
+integration's owner, so only the owner or an administrator may change it, or the app behind it. A name that entitles (the
+default's, or one an agent or group uses) cannot be taken by somebody else.
 
 Slack decisions record the workspace: `decidedBy: slack:<teamId>:<userId>` when Slack confirms it for the bot token,
 `slack:<userId>` otherwise. GDPR erasure already covered both forms.
 
 ### Left open
 
-- Connectors deployed before the upgrade are not judged again at start-up, and the one-time migration turns them into
-  integrations as they are. The router has no caller to ask. The upgrade guide says what to check.
 - Whether an integration's owner is an administrator cannot be seen without their request, so an administrator's
   integration for somebody else's agent needs a share on it, or has to be named by it.
+
+- Naming an integration stays by name. Storing its id next to the name would have changed the agent and group documents,
+  their import, sync and editor, and needed a rewrite of stored versions.
 
 ```decision-log
 | 2027-01-01 | A channel integration's approver list decides only for agents its owner may edit, or that name the integration | Creating an integration takes USE only, and its approver list is a free setting | Checking `deciders: ROLE_ONLY` pauses only: an `ANY_PERMITTED_APPROVER` call would have stayed open |

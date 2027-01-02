@@ -140,7 +140,26 @@ public class LegacyChannelAuthorPolicy {
         return contents;
     }
 
-    private boolean mayAuthor() {
+    /**
+     * The Slack connectors of {@code candidate} that {@code served} does not have,
+     * exactly.
+     */
+    public static List<ChannelConnector> addedConnectors(AgentConfiguration candidate, AgentConfiguration served) {
+        List<Map<String, String>> known = contents(served == null ? null : served.getChannels());
+        List<ChannelConnector> added = new ArrayList<>();
+        for (ChannelConnector connector : candidate.getChannels() == null ? List.<ChannelConnector>of() : candidate.getChannels()) {
+            if (connector != null && connector.getType() != null && "slack".equalsIgnoreCase(connector.getType().toString())
+                    && connector.getConfig() != null && !known.contains(contents(List.of(connector)).get(0))) {
+                added.add(connector);
+            }
+        }
+        return added;
+    }
+
+    /**
+     * Whether the caller may write a connector, and put one into service.
+     */
+    public boolean mayAuthor() {
         if (!authorizationEnabled) {
             return true;
         }

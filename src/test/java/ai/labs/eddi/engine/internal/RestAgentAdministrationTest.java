@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -28,8 +29,9 @@ import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import io.quarkus.security.ForbiddenException;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
-import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.Response;
@@ -129,31 +131,38 @@ class RestAgentAdministrationTest {
         }
 
         @SuppressWarnings("unchecked")
-        private RestChannelIntegrationStore channelRulesRefuse() {
+        private RestChannelIntegrationStore deployedBy(boolean administrator) {
             var rules = mock(RestChannelIntegrationStore.class);
-            doThrow(new BadRequestException("SLACK_IDENTITY_NOT_YOURS")).when(rules).requireOwnLegacySlackIdentity(eq("agent-1"), any());
             restAgentAdmin.channelIntegrations = mock(Instance.class);
-            when(restAgentAdmin.channelIntegrations.isResolvable()).thenReturn(true);
             when(restAgentAdmin.channelIntegrations.get()).thenReturn(rules);
+            var caller = mock(SecurityIdentity.class);
+            when(caller.hasRole("eddi-admin")).thenReturn(administrator);
+            restAgentAdmin.legacyChannelAuthorPolicy = new LegacyChannelAuthorPolicy(caller, true);
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
             return rules;
         }
 
-        @Test
-        @DisplayName("a legacy Slack connector of somebody else's Slack identity is refused before anything is deployed")
-        void legacyConnectorIdentityIsChecked() throws Exception {
-            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("CATTACK01"));
-            channelRulesRefuse();
-
-            assertThrows(BadRequestException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 1, true, false));
-            verify(runtime, never()).submitCallable(any(Callable.class), any());
-
-            // Connectors are served from production only.
-            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
-            assertEquals(202, restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, false).getStatus());
+        private int deploy(Deployment.Environment environment, int version) {
+            return restAgentAdmin.deployAgent(environment, "agent-1", version, true, false).getStatus();
         }
 
         @Test
-        @DisplayName("connectors the version in service already has are not judged again; changed ones are")
+        @DisplayName("only an administrator puts a legacy Slack connector into service, whatever its token is worth right now")
+        void newConnectorNeedsAnAdministrator() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("CATTACK01"));
+            deployedBy(false);
+
+            var refused = assertThrows(WebApplicationException.class, () -> deploy(Deployment.Environment.production, 1));
+            assertEquals(403, refused.getResponse().getStatus());
+            verify(runtime, never()).submitCallable(any(Callable.class), any());
+
+            assertEquals(202, deploy(Deployment.Environment.test, 1), "connectors are served from production only");
+            deployedBy(true);
+            assertEquals(202, deploy(Deployment.Environment.production, 1));
+        }
+
+        @Test
+        @DisplayName("an editor goes on deploying connectors the version in service has; a changed one needs an administrator")
         void servedConnectorCarriesOver() throws Exception {
             when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
             when(agentStore.read("agent-1", 2)).thenReturn(withConnector("C1"));
@@ -161,12 +170,21 @@ class RestAgentAdministrationTest {
             var serving = mock(IAgent.class);
             when(serving.getAgentVersion()).thenReturn(1);
             when(agentFactory.getLatestReadyAgent(Deployment.Environment.production, "agent-1")).thenReturn(serving);
-            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
-            var rules = channelRulesRefuse();
+            deployedBy(false);
 
-            assertEquals(202, restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 2, true, false).getStatus());
-            verify(rules, never()).requireOwnLegacySlackIdentity(any(), any());
-            assertThrows(BadRequestException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 3, true, false));
+            assertEquals(202, deploy(Deployment.Environment.production, 2));
+            assertThrows(WebApplicationException.class, () -> deploy(Deployment.Environment.production, 3));
+        }
+
+        @Test
+        @DisplayName("after an undeploy an editor deploys a migrated agent again: its integration serves the channel, not the connector")
+        void migratedConnectorAfterAnUndeploy() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            var rules = deployedBy(false);
+            when(rules.isCoveredByOwnIntegration(new RestChannelIntegrationStore.LegacyConnector("agent-1",
+                    withConnector("C1").getChannels().get(0).getConfig()))).thenReturn(true);
+
+            assertEquals(202, deploy(Deployment.Environment.production, 1));
         }
 
         @Test

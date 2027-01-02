@@ -7,21 +7,26 @@ package ai.labs.eddi.integrations.channels.hitl;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
-import ai.labs.eddi.configs.hitl.model.HitlNotifyConfig;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
+import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -38,19 +43,17 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li>the integration's <b>owner may edit</b> the agent or group — they could
  * change its approval settings anyway; or</li>
  * <li>the agent or group <b>names the integration itself</b>
- * ({@code hitlConfig.notify.slack}), its author's explicit choice, and its
- * owner may use the integration. The name is resolved when it is needed, so
- * naming one that does not exist (any more) leaves the choice to whoever
- * creates an integration of that name and shares it with the agent's owner;
- * or</li>
+ * ({@code hitlConfig.notify.slack}) in the version that paused and still in its
+ * current one, its author's explicit choice, and its owner may use the
+ * integration. A name an agent uses cannot be taken by somebody who may not
+ * edit that agent ({@link #isNamedByOthers}); or</li>
  * <li>it names none and the integration is the <b>deployment default</b>
  * ({@code eddi.slack.hitl.notify.default-integration}), the operator's
  * choice.</li>
  * </ul>
  * The owner's right is lent to everybody who may edit the integration, so
- * {@code RestChannelIntegrationStore} asks {@link #ownerMayEdit} too and
- * refuses a change of the list, or of the app behind it, by somebody who may
- * not edit the agents it would then decide for.
+ * {@code RestChannelIntegrationStore} lets only the owner or an administrator
+ * change the list or the app behind it.
  * <p>
  * Every channel that can decide asks this twice: when it posts the card (no
  * buttons otherwise) and when a decision arrives, since shares change in
@@ -83,17 +86,19 @@ public class ChannelApproverAuthority {
     private final IAgentStore agentStore;
     private final IAgentGroupStore groupStore;
     private final UserDirectory userDirectory;
+    private final IDocumentDescriptorStore descriptorStore;
     private final String defaultSlackIntegration;
 
     @Inject
     public ChannelApproverAuthority(ChannelTargetRouter router, ResourceAccessGuard guard, IAgentStore agentStore, IAgentGroupStore groupStore,
-            UserDirectory userDirectory,
+            UserDirectory userDirectory, IDocumentDescriptorStore descriptorStore,
             @ConfigProperty(name = "eddi.slack.hitl.notify.default-integration") Optional<String> defaultSlackIntegration) {
         this.router = router;
         this.guard = guard;
         this.agentStore = agentStore;
         this.groupStore = groupStore;
         this.userDirectory = userDirectory;
+        this.descriptorStore = descriptorStore;
         this.defaultSlackIntegration = defaultSlackIntegration.map(String::trim).filter(name -> !name.isEmpty()).orElse(null);
     }
 
@@ -104,22 +109,82 @@ public class ChannelApproverAuthority {
      */
     public boolean mayDecideForAgent(ChannelIntegrationConfiguration integration, String agentId, Integer agentVersion) {
         return mayDecide(integration, agentId, () -> {
-            AgentConfiguration agent = agentStore.read(agentId, agentVersion);
-            return agent.getHitlConfig() == null ? null : agent.getHitlConfig().getNotify();
+            String paused = namedBy(agentStore.read(agentId, agentVersion));
+            String current = namedBy(agentStore.read(agentId, agentStore.getCurrentResourceId(agentId).getVersion()));
+            if (!Objects.equals(paused, current)) {
+                throw new IllegalStateException("the agent's current version names another integration than the version that paused");
+            }
+            return paused;
         });
     }
 
     /** As {@link #mayDecideForAgent}, for the approvals of a group discussion. */
     public boolean mayDecideForGroup(ChannelIntegrationConfiguration integration, String groupId) {
         return mayDecide(integration, groupId, () -> {
-            AgentGroupConfiguration group = groupStore.read(groupId, groupStore.getCurrentResourceId(groupId).getVersion());
-            return group.getHitlConfig() == null ? null : group.getHitlConfig().getNotify();
+            return namedBy(groupStore.read(groupId, groupStore.getCurrentResourceId(groupId).getVersion()));
         });
+    }
+
+    private static String namedBy(AgentConfiguration agent) {
+        return agent.getHitlConfig() == null ? null : SlackNotifyAccess.namedIntegration(agent.getHitlConfig().getNotify());
+    }
+
+    private static String namedBy(AgentGroupConfiguration group) {
+        return group.getHitlConfig() == null ? null : SlackNotifyAccess.namedIntegration(group.getHitlConfig().getNotify());
+    }
+
+    /**
+     * Whether {@code integration} has the name of the deployment default. In any
+     * case, as the uniqueness of names is judged.
+     */
+    public boolean isDeploymentDefault(ChannelIntegrationConfiguration integration) {
+        return defaultSlackIntegration != null && CHANNEL_TYPE_SLACK.equalsIgnoreCase(integration.getChannelType())
+                && defaultSlackIntegration.equalsIgnoreCase(integration.getName());
+    }
+
+    /**
+     * Whether the current version of an agent or group the calling user may not
+     * edit names the Slack integration {@code name}, whether or not there is one.
+     * Whoever takes such a name would appoint that agent's approvers. Reads every
+     * agent and group; integrations are rarely created or renamed.
+     *
+     * @throws IllegalStateException
+     *             when they cannot be read
+     */
+    public boolean isNamedByOthers(String name) {
+        return isNamedByOthers("ai.labs.agent", name, (id, version) -> namedBy(agentStore.read(id, version)))
+                || isNamedByOthers("ai.labs.group", name, (id, version) -> namedBy(groupStore.read(id, version)));
+    }
+
+    @FunctionalInterface
+    private interface NameReader {
+        String read(String id, Integer version) throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
+    }
+
+    private boolean isNamedByOthers(String type, String name, NameReader reader) {
+        try {
+            for (DocumentDescriptor descriptor : descriptorStore.readDescriptors(type, "", 0, IDescriptorStore.NO_LIMIT, false)) {
+                if (guard.canAccess(descriptor, AccessLevel.EDIT)) {
+                    continue;
+                }
+                var resource = RestUtilities.extractResourceId(descriptor.getResource());
+                try {
+                    if (resource != null && name.equals(reader.read(resource.getId(), resource.getVersion()))) {
+                        return true;
+                    }
+                } catch (IResourceStore.ResourceNotFoundException gone) {
+                    LOGGER.debugf("%s is listed but no longer stored", sanitize(resource.getId()));
+                }
+            }
+            return false;
+        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            throw new IllegalStateException("Could not read which integrations the agents and groups name", e);
+        }
     }
 
     @FunctionalInterface
     private interface NotifyReader {
-        HitlNotifyConfig read() throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
+        String read() throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
     }
 
     private boolean mayDecide(ChannelIntegrationConfiguration integration, String resourceId, NotifyReader notify) {
@@ -156,10 +221,15 @@ public class ChannelApproverAuthority {
         if (!CHANNEL_TYPE_SLACK.equalsIgnoreCase(integration.getChannelType()) || integration.getName() == null) {
             return false; // no other channel type can be named
         }
-        String named = SlackNotifyAccess.namedIntegration(notify.read());
+        String named = notify.read();
         return named == null
                 ? integration.getName().equals(defaultSlackIntegration)
-                : named.equals(integration.getName()) && guard.principalMayUse(integrationId, guard.ownerOf(resourceId));
+                : named.equals(integration.getName()) && ownerMayUse(integrationId, guard.ownerOf(resourceId));
+    }
+
+    private boolean ownerMayUse(String integrationId, String owner) {
+        return guard.principalMayUse(integrationId, owner)
+                || owner != null && guard.principalMayUse(integrationId, owner, teamsOf(owner), false);
     }
 
     /**

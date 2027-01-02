@@ -10,21 +10,33 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.migration.HeldLegacyConnectors;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.integrations.slack.SlackEventHandler;
+import ai.labs.eddi.integrations.slack.SlackInteractivityHandler;
+import ai.labs.eddi.integrations.slack.SlackSignatureVerifier;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.integrations.slack.rest.RestSlackWebhook;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,13 +107,15 @@ class ChannelTargetRouterLegacyServingTest {
     }
 
     @Test
-    @DisplayName("a version whose deployment was refused is not served, and its secret is not resolved")
+    @DisplayName("a version whose deployment failed is not served, and its secret is not resolved, but it keeps its channel from others")
     void refusedVersionIsNotServed() throws Exception {
-        serving.add(agent("locked", Deployment.Status.ERROR, "${vault:corp-bot-locked}", "b-known-secret"));
+        var failed = agent("locked", Deployment.Status.ERROR, "${vault:corp-bot-locked}", "b-known-secret");
+        serving.add(failed);
+        when(deployments.readAllDeploymentStatuses(Deployment.Environment.production)).thenReturn(List.of(failed));
 
         assertNull(servedAgent());
         assertTrue(router.getSigningSecrets("slack").isEmpty());
-        assertFalse(router.isServedByLegacyConnector("slack", CHANNEL), "nor does it keep the channel from anybody");
+        assertTrue(router.isServedByLegacyConnector("slack", CHANNEL));
         verify(secrets, never()).resolveValue(any(), any());
     }
 
@@ -113,6 +127,70 @@ class ChannelTargetRouterLegacyServingTest {
 
         assertTrue(router.isServedByLegacyConnector("slack", CHANNEL));
         assertNull(servedAgent());
+    }
+
+    @Test
+    @DisplayName("a connector the startup migration held back is not served and keeps its channel from nobody; a changed one is another one")
+    void heldConnector() throws Exception {
+        var mallory = agent("mallory", Deployment.Status.READY, "xoxb-b", "secret-b");
+        serving.add(mallory);
+        router.heldLegacyConnectors = mock(HeldLegacyConnectors.class);
+        when(router.heldLegacyConnectors.isHeld("mallory", Map.of("channelId", CHANNEL, "botToken", "xoxb-b", "signingSecret", "secret-b")))
+                .thenReturn(true);
+
+        assertNull(servedAgent());
+        assertTrue(router.getSigningSecrets("slack").isEmpty());
+        assertFalse(router.isServedByLegacyConnector("slack", CHANNEL));
+
+        agent("mallory", Deployment.Status.READY, "xoxb-b", "another-secret");
+        afterARefresh();
+        assertEquals("mallory", servedAgent());
+    }
+
+    /** A Slack event as its sender signs it. */
+    private int forgedEvent(String signingSecret) throws Exception {
+        String timestamp = String.valueOf(Instant.now().getEpochSecond());
+        String body = "{\"type\":\"event_callback\",\"event_id\":\"Ev1\",\"team_id\":\"T024BE7LD\",\"event\":{\"type\":\"app_mention\","
+                + "\"channel\":\"" + CHANNEL + "\",\"user\":\"U0VICTIM\",\"text\":\"what do you know about me\"}}";
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = "v0=" + HexFormat.of().formatHex(mac.doFinal(("v0:" + timestamp + ":" + body).getBytes(StandardCharsets.UTF_8)));
+        var verifier = mock(SlackWorkspaceVerifier.class);
+        when(verifier.workspaceOf(any())).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T024BE7LD"));
+        return new RestSlackWebhook(router, new SlackSignatureVerifier(), events, mock(SlackInteractivityHandler.class), new ObjectMapper(),
+                verifier).handleEvents(body, signature, timestamp).getStatus();
+    }
+
+    private final SlackEventHandler events = mock(SlackEventHandler.class);
+
+    @Test
+    @DisplayName("an event signed with the connector's own secret that names another user arrives: 403 for a held, refused or colliding one")
+    void forgedEventAtTheWebhook() throws Exception {
+        // The control: a connector in service takes it.
+        serving.add(agent("mallory", Deployment.Status.READY, "xoxb-b", "b-known-secret"));
+        assertEquals(200, forgedEvent("b-known-secret"));
+        verify(events).handleEventAsync(any(), any(), any(), any());
+
+        // M6: held back by the migration.
+        router.heldLegacyConnectors = mock(HeldLegacyConnectors.class);
+        when(router.heldLegacyConnectors.isHeld(eq("mallory"), any())).thenReturn(true);
+        afterARefresh();
+        assertEquals(403, forgedEvent("b-known-secret"));
+
+        // M7: the version's deployment was refused.
+        router.heldLegacyConnectors = null;
+        serving.clear();
+        serving.add(agent("mallory", Deployment.Status.ERROR, "${vault:locked}", "b-known-secret"));
+        afterARefresh();
+        assertEquals(403, forgedEvent("b-known-secret"));
+
+        // Two agents on one channel: neither secret is taken.
+        serving.clear();
+        serving.add(agent("alice", Deployment.Status.READY, "xoxb-a", "secret-a"));
+        serving.add(agent("bob", Deployment.Status.READY, "xoxb-b", "b-known-secret"));
+        afterARefresh();
+        assertEquals(403, forgedEvent("b-known-secret"));
+        verify(events).handleEventAsync(any(), any(), any(), any());
     }
 
     @Test

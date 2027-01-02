@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -16,8 +17,14 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
+import ai.labs.eddi.secrets.VaultGrantChecker;
+import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -122,6 +129,98 @@ class ChannelConnectorMigrationTest {
         var connector = createConnector("slack",
                 Map.of("channelId", channelId, "botToken", "xoxb-token", "signingSecret", "secret"));
         doReturn(createAgentConfig(List.of(connector))).when(agentStore).read(agentId, 1);
+    }
+
+    // ---- Who may keep what they had ----
+
+    private void served(String agentId, int version, Deployment.Environment environment, String channelId) throws Exception {
+        var info = createDeploymentInfo(agentId, version);
+        info.setEnvironment(environment);
+        recorded.add(info);
+        doReturn(createAgentConfig(List.of(createConnector("slack",
+                Map.of("channelId", channelId, "botToken", "${vault:bot}", "signingSecret", "secret"))))).when(agentStore).read(agentId, version);
+        stubAgentName(agentId, version, agentId);
+    }
+
+    private final List<DeploymentInfo> recorded = new ArrayList<>();
+
+    private List<ChannelIntegrationConfiguration> migrated() throws Exception {
+        doReturn(recorded).when(deploymentStore).readDeploymentInfos(deployed);
+        stubEmptyDescriptors();
+        stubCreateReturns(CHANNEL_ID, 1);
+        migration.runIfNeeded();
+        var created = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
+        verify(channelStore, atLeast(0)).create(created.capture());
+        return created.getAllValues();
+    }
+
+    @Test
+    @DisplayName("Only production's highest recorded version is migrated: not a test deployment, not an older version")
+    void onlyWhatProductionServed() throws Exception {
+        served(AGENT_ID, 1, Deployment.Environment.production, "C0OLD");
+        served(AGENT_ID, 2, Deployment.Environment.production, "C0NEW");
+        served(OTHER_AGENT_ID, 1, Deployment.Environment.test, "C0TEST");
+
+        var created = migrated();
+        assertEquals(List.of("C0NEW"), created.stream().map(c -> c.getPlatformConfig().get("channelId")).toList());
+    }
+
+    @SuppressWarnings("unchecked")
+    private RestChannelIntegrationStore enforced() {
+        var rules = mock(RestChannelIntegrationStore.class);
+        when(rules.legacyConnectorConflict(any(), any(), any())).thenReturn(Optional.empty());
+        migration.channelRules = mock(Instance.class);
+        when(migration.channelRules.get()).thenReturn(rules);
+        migration.workspaceSettings = mock(WorkspaceSettings.class);
+        when(migration.workspaceSettings.isEnforcing()).thenReturn(true);
+        migration.ownerRights = mock(ChannelApproverAuthority.class);
+        migration.held = new HeldLegacyConnectors(migrationLogStore);
+        return rules;
+    }
+
+    @Test
+    @DisplayName("A connector that shares a Slack identity its owner may not use is not migrated but held; the others are")
+    void conflictingConnectorIsHeld() throws Exception {
+        served(AGENT_ID, 1, Deployment.Environment.production, "CATTACK01");
+        served(OTHER_AGENT_ID, 1, Deployment.Environment.production, "CFINE0001");
+        var rules = enforced();
+        when(rules.legacyConnectorConflict(argThat(c -> c != null && c.agentId().equals(AGENT_ID)), any(), any()))
+                .thenReturn(Optional.of("channel integration 'corp' (1)"));
+
+        var created = migrated();
+
+        assertEquals(List.of("CFINE0001"), created.stream().map(c -> c.getPlatformConfig().get("channelId")).toList());
+        var logged = ArgumentCaptor.forClass(MigrationLog.class);
+        verify(migrationLogStore, times(2)).createMigrationLog(logged.capture());
+        String key = HeldLegacyConnectors.keyOf(AGENT_ID, Map.of("channelId", "CATTACK01", "botToken", "${vault:bot}", "signingSecret", "secret"));
+        assertEquals(List.of(key, MIGRATION_KEY), logged.getAllValues().stream().map(MigrationLog::getName).toList());
+        assertFalse(key.contains("secret"), "only a digest is stored");
+    }
+
+    @Test
+    @DisplayName("A connector that cannot be judged is not migrated, and the next start tries again")
+    void undecidedConnectorRetries() throws Exception {
+        served(AGENT_ID, 1, Deployment.Environment.production, "CATTACK01");
+        when(enforced().legacyConnectorConflict(any(), any(), any())).thenThrow(new ServiceUnavailableException("Slack did not answer"));
+
+        assertTrue(migrated().isEmpty());
+        verify(migrationLogStore, never()).createMigrationLog(any());
+    }
+
+    @Test
+    @DisplayName("A connector that names a secret its agent is not granted is held: the integration would resolve it outside the grant")
+    void ungrantedSecretIsHeld() throws Exception {
+        served(AGENT_ID, 1, Deployment.Environment.production, "CATTACK01");
+        enforced();
+        migration.vaultGrantChecker = mock(VaultGrantChecker.class);
+        when(migration.vaultGrantChecker.findAgentRestrictedReferences(any()))
+                .thenReturn(List.of(new VaultGrantChecker.RestrictedReference("${vault:bot}", List.of(OTHER_AGENT_ID), false)));
+        assertTrue(migrated().isEmpty());
+
+        reset(migrationLogStore);
+        when(migration.vaultGrantChecker.findAgentRestrictedReferences(any()))
+                .thenReturn(List.of(new VaultGrantChecker.RestrictedReference("${vault:bot}", List.of(AGENT_ID), false)));
+        assertEquals(1, migrated().size());
     }
 
     // ---- 1. Already migrated ----

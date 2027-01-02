@@ -782,12 +782,32 @@ For agents that still carry a `channels` entry after the migration above
   rest of such an agent, and use a channel integration instead. Their duplicates and imports come out without it.
 - A connector on a version that is not `READY` in production is no longer served. Before, the newest version counted even
   when its deployment had failed. Its `botToken` and `signingSecret` now need the agent's vault grant.
-- Two agents whose connectors name the same channel no longer replace one another: after a restart neither is served, and
-  an `ERROR` names both. Remove one of the connectors.
-- **Look at what exists.** The new rules judge new deployments, not connectors that were deployed before, and the
-  startup migration turns those into channel integrations as they are. If people you do not trust with your Slack
-  workspace have the `eddi-editor` role, check after the upgrade that every Slack integration belongs to somebody who may
-  serve that workspace.
+- Two agents whose connectors name the same channel no longer replace one another: the one served first
+  keeps the channel, or neither is served. An `ERROR` names both. Remove one of the connectors.
+- An editor can no longer put a connector into service that the version in service does not have (`403`), also one they
+  saved before the upgrade. An administrator deploys that version once.
+- **The migration above does not convert everything.** It takes only what production served: an agent deployed only to
+  `test`, and an older version that is still recorded as deployed, give no integration. With workspaces enforced it skips a
+  connector that shares its channel, its `botToken` or `signingSecret` reference or its Slack workspace with something the
+  agent's owner may not edit, and always one that names a secret the agent is not granted. **Skipped connectors stop
+  working.** If several teams with separate agents use one Slack app, that is all of their connectors, and also those of
+  agents whose owner is an administrator: the migration cannot see that role. Search the log of the first 6.8 start for
+  `is NOT migrated`; each line names the agent, the channel and the conflict. An administrator creates a channel
+  integration for each channel that should go on working. If the vault or Slack does not answer, the channel is left for
+  the next start.
+- **Check what it did convert.** Each created integration is one `WARN` line, `Migrated channel …`, with its owner. An
+  administrator can list them later: `GET /channelstore/channels/descriptors` shows name and owner, migrated ones are named
+  `slack — <channel id>` unless renamed, and the first row of `GET /channelstore/channels/{id}/changes` says
+  `ChannelConnectorMigration`.
+- **Deployments that ran a pre-release build of 6.8** (a `main` build) may have completed the migration before these checks
+  existed, and it does not run again. Every connector was converted there, deployed to `test` or not. Go through the list
+  above: delete each integration whose owner may not serve that Slack workspace.
+
+### Channel integrations: restricted secrets
+
+Saving a channel integration of any type with a vault secret that `allowedAgents` restricts to particular agents now needs
+edit access to one of them, or an administrator. Secrets an integration already names stay
+([details](secrets-vault.md#on-whose-behalf-a-secret-is-resolved)).
 
 ### Approval buttons need an integration that may speak for the agent
 
@@ -798,6 +818,11 @@ who could use an agent could list themselves as its approver. Clicks on cards po
 too. Check integrations **an administrator created for somebody else's agent**: give the integration's owner an `EDIT`
 share on the agent, or name the integration in the agent's approval settings. Until then such a pause is decided in the
 Manager, over REST or MCP. Without workspace enforcement nothing changes.
+
+Only the integration's owner or an administrator may now change its approver list, or its app credentials while it has one
+(`eddi.slack.hitl.notify.default-integration`: administrators only). Lists written before are not judged: check
+`hitlApproverUserIds` of integrations that several people may edit. Nobody can take the name of the default integration, or
+one that somebody else's agent or group names for its approvals, without an administrator.
 
 Slack decisions are now recorded as `decidedBy: slack:<teamId>:<userId>`; adjust reports that match `slack:<userId>`.
 
