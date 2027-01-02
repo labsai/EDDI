@@ -847,5 +847,47 @@ class TeamsActivityHandlerTest {
                 any(), any(), anyBoolean(), any());
         handler.handle(APP, sent);
         verify(store, times(3)).delete("ref-1", "conv-1");
+
+        // Refused before any turn exists: over quota, not deployed, restricted ...
+        doThrow(new IllegalStateException("over quota")).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(4)).delete("ref-1", "conv-1");
+
+        // Dropped or skipped only when its place in the queue comes up, after the wait.
+        AtomicReference<IConversationService.ConversationResponseHandler> late = new AtomicReference<>();
+        doAnswer(inv -> {
+            now.addAndGet(60_000);
+            late.set(inv.getArgument(6));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(4)).delete("ref-1", "conv-1");
+        late.get().onCallerGone(new SimpleConversationMemorySnapshot());
+        verify(store, times(5)).delete("ref-1", "conv-1");
+        handler.handle(APP, sent);
+        late.get().onSkipped(new SimpleConversationMemorySnapshot());
+        verify(store, times(6)).delete("ref-1", "conv-1");
+    }
+
+    @Test
+    @DisplayName("files moved to a replacement that has ended as well are removed")
+    void replacementEndedToo() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        when(store.load("ref-1", "conv-1")).thenReturn(PDF);
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any()))
+                .thenReturn(new ChatThreadConversations.ThreadConversation("conv-2", true, null));
+        doAnswer(inv -> {
+            var ended = new SimpleConversationMemorySnapshot();
+            ended.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(ended);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "read"), "a.pdf"));
+        verify(store).delete("ref-1", "conv-2");
     }
 }

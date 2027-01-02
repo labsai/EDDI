@@ -101,7 +101,10 @@ already had (`PlainTextExtractor.decode`), so this is fixed for attachments of e
 
 - A message whose files used up its time no longer starts a turn that would be given up at once: its files are removed
   and the user is told that the agent did not get the message. The same holds when moving the files out of an ended
-  conversation took too long, and they are also removed when its replacement cannot be opened.
+  conversation took too long, and they are also removed when its replacement cannot be opened or has ended as well.
+- Files are also removed when the message is refused before a turn exists (quota, agent not deployed, processing
+  restricted) and when a queued turn is dropped after the wait for it has ended. A message whose turn is known not to
+  have run is answered with "the agent did not get your message" instead of "may still be working".
 - A download that fails unexpectedly (a connection store that is down, for one) skips that file only; the other files
   and the skip notice go on.
 - A download slot is held until the file is stored (`Outcome` is closeable), so eight slots bound the memory downloads

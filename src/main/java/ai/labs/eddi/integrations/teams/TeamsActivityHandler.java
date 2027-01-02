@@ -459,14 +459,14 @@ public class TeamsActivityHandler {
             StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId, givesUpAt);
             if (clock.getAsLong() >= givesUpAt) {
                 stored.discard(attachmentStore(), thread.conversationId());
-                throw sentFiles.isEmpty() ? new TimeoutException("The budget ran out before the turn") : new FilesTimeoutException();
+                throw new TurnDroppedException("The budget ran out while the message's files were fetched");
             }
             try {
                 deliver(integration, activity, runTurn(thread.conversationId(), message, givesUpAt, stored));
             } catch (IConversationService.ConversationEndedException e) {
                 if (clock.getAsLong() >= givesUpAt) {
                     stored.discard(attachmentStore(), thread.conversationId());
-                    throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
+                    throw new TurnDroppedException("The budget ran out before the ended conversation could be replaced");
                 }
                 ThreadConversation fresh;
                 try {
@@ -480,17 +480,23 @@ public class TeamsActivityHandler {
                 if (!lost.isEmpty()) {
                     noticeSkipped(integration, activity, lost);
                 }
-                if (!sentFiles.isEmpty() && clock.getAsLong() >= givesUpAt) {
+                if (clock.getAsLong() >= givesUpAt) {
                     moved.discard(attachmentStore(), fresh.conversationId());
-                    throw new FilesTimeoutException();
+                    throw new TurnDroppedException("The budget ran out while the ended conversation was replaced");
                 }
-                deliver(integration, activity, runTurn(fresh.conversationId(), message, givesUpAt, moved));
+                try {
+                    deliver(integration, activity, runTurn(fresh.conversationId(), message, givesUpAt, moved));
+                } catch (IConversationService.ConversationEndedException again) {
+                    // Ended as well: there is no second replacement to move the files to.
+                    moved.discard(attachmentStore(), fresh.conversationId());
+                    throw again;
+                }
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
-        } catch (FilesTimeoutException e) {
-            reply(integration, activity, "⏳ Fetching your files took longer than " + requestTimeoutSeconds
-                    + " seconds, so the agent did not get your message. Please send it again.");
+        } catch (TurnDroppedException e) {
+            reply(integration, activity, "⏳ That took longer than " + requestTimeoutSeconds
+                    + " seconds, and the agent did not get your message. Please send it again.");
         } catch (TimeoutException e) {
             reply(integration, activity, "⏳ That took longer than " + requestTimeoutSeconds
                     + " seconds, so I stopped waiting. The agent may still be working — ask again in a moment.");
@@ -718,21 +724,12 @@ public class TeamsActivityHandler {
         }
     }
 
-    /** The message's files used up its time: no turn ran, and they are removed. */
-    private static final class FilesTimeoutException extends TimeoutException {
-        private static final long serialVersionUID = 1L;
-
-        FilesTimeoutException() {
-            super("The budget ran out while the message's files were fetched");
-        }
-    }
-
-    /** The engine dropped the turn at the caller's deadline: it never ran. */
+    /** The time was up before a turn started: none ran, or will. */
     private static final class TurnDroppedException extends TimeoutException {
         private static final long serialVersionUID = 1L;
 
-        TurnDroppedException() {
-            super("The turn was still queued when the wait ran out");
+        TurnDroppedException(String message) {
+            super(message);
         }
     }
 
@@ -740,15 +737,17 @@ public class TeamsActivityHandler {
      * Runs the turn, and removes the message's files again when the conversation
      * did not take it (it waits for an approval, refused the message, or never
      * started the turn). After a timeout the turn may still be reading them, so
-     * they stay. An ended conversation keeps them for its replacement.
+     * they stay until the engine reports that it dropped the turn, if it does. An
+     * ended conversation keeps them for its replacement.
      */
     private SimpleConversationMemorySnapshot runTurn(String conversationId, String message, long givesUpAt, StoredFiles stored) throws Exception {
         boolean taken = true;
         try {
-            SimpleConversationMemorySnapshot snapshot = sendAndWait(conversationId, message, givesUpAt, stored.context());
+            SimpleConversationMemorySnapshot snapshot = sendAndWait(conversationId, message, givesUpAt, stored.context(),
+                    () -> stored.discard(attachmentStore(), conversationId));
             taken = snapshot != SKIPPED_STILL_AWAITING && snapshot != SKIPPED_NOT_ACTIVE;
             return snapshot;
-        } catch (TurnDroppedException | IConversationService.ConversationAwaitingApprovalException e) {
+        } catch (TurnDroppedException e) {
             taken = false;
             throw e;
         } finally {
@@ -758,7 +757,14 @@ public class TeamsActivityHandler {
         }
     }
 
-    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt, Map<String, Context> extraContext)
+    /**
+     * @param neverRan
+     *            called when no turn will run and the returned snapshot or a
+     *            {@link TurnDroppedException} does not say so: the service refused
+     *            the message, or dropped the turn after this wait had ended
+     */
+    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt, Map<String, Context> extraContext,
+                                                         Runnable neverRan)
             throws Exception {
         var inputData = new InputData();
         inputData.setInput(message);
@@ -770,36 +776,58 @@ public class TeamsActivityHandler {
         // dropped by the engine instead of running unseen later.
         inputData.setCallerGivesUpAtEpochMs(givesUpAt);
         var future = new CompletableFuture<SimpleConversationMemorySnapshot>();
-        conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false,
-                new IConversationService.ConversationResponseHandler() {
-                    @Override
-                    public void onComplete(SimpleConversationMemorySnapshot snapshot) {
-                        if (snapshot != null) {
-                            future.complete(snapshot);
-                        } else {
-                            future.completeExceptionally(new IllegalStateException("Agent returned null response"));
-                        }
-                    }
+        var responses = new IConversationService.ConversationResponseHandler() {
+            @Override
+            public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                if (snapshot != null) {
+                    future.complete(snapshot);
+                } else {
+                    future.completeExceptionally(new IllegalStateException("Agent returned null response"));
+                }
+            }
 
-                    @Override
-                    public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
-                        ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
-                        future.complete(state == ConversationState.AWAITING_HUMAN
-                                ? SKIPPED_STILL_AWAITING
-                                : state == ConversationState.ENDED ? SKIPPED_ENDED : SKIPPED_NOT_ACTIVE);
-                    }
+            @Override
+            public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
+                if (!future.complete(state == ConversationState.AWAITING_HUMAN
+                        ? SKIPPED_STILL_AWAITING
+                        : state == ConversationState.ENDED ? SKIPPED_ENDED : SKIPPED_NOT_ACTIVE)) {
+                    neverRan.run();
+                }
+            }
 
-                    @Override
-                    public void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
-                        // Dropped at the deadline stamped above: this wait has run out
-                        // too, so it is the timeout, not an ended or busy conversation.
-                        future.completeExceptionally(new TurnDroppedException());
-                    }
-                });
+            @Override
+            public void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
+                // Dropped at the deadline stamped above: this wait has run out
+                // too, so it is the timeout, not an ended or busy conversation.
+                // Most often it has ended already: the turn is dropped when its place
+                // in the queue comes up, after the deadline.
+                if (!future.completeExceptionally(new TurnDroppedException("The turn was still queued when the wait ran out"))) {
+                    neverRan.run();
+                }
+            }
+        };
+        try {
+            conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false, responses);
+        } catch (IConversationService.ConversationEndedException e) {
+            // The caller moves the files to the replacement.
+            throw e;
+        } catch (Exception e) {
+            neverRan.run();
+            throw e;
+        }
         try {
             // Only the time left until the stamped deadline: say() itself can take a
             // while, and a turn that finishes after the deadline is not posted.
-            return future.get(Math.max(0, givesUpAt - clock.getAsLong()), TimeUnit.MILLISECONDS);
+            try {
+                return future.get(Math.max(0, givesUpAt - clock.getAsLong()), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                // Cancelled, so that a report that comes later knows nobody waits any more.
+                if (future.cancel(false)) {
+                    throw e;
+                }
+                return future.get();
+            }
         } catch (ExecutionException e) {
             // A turn dropped at the deadline completes the future with a timeout; it
             // must reach the caller as one, not as a generic failure.
