@@ -62,6 +62,18 @@ public interface ContentGuardrail {
     }
 
     /**
+     * Whether a tool-call entry of this type also screens what a JSON document
+     * inside an argument decodes to: each string value and member name as a text of
+     * its own. True for a guardrail that searches text for patterns, which an
+     * escape in the document would hide. False (the default) for one that reads the
+     * argument as a whole — a schema, a length, a model's judgement, a label to add
+     * — and would misjudge its parts.
+     */
+    default boolean screensDecodedText() {
+        return false;
+    }
+
+    /**
      * Checks this guardrail's {@code parameters} when the task is deployed: a
      * message naming the problem, or null when the configuration is usable. A
      * configuration that cannot work at all (rather than one that is merely

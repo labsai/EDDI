@@ -43,7 +43,10 @@ public final class ToolCallGuardrailScreener {
     /** The audit reason of arguments that are not JSON. */
     public static final String REASON_UNPARSEABLE = "arguments_unparseable";
 
-    /** The audit reason of arguments too large to screen. */
+    /**
+     * The audit reason of arguments too large to screen, or with JSON nested in
+     * JSON strings too deeply to decode.
+     */
     public static final String REASON_TOO_LARGE = "arguments_too_large";
 
     /**
@@ -151,6 +154,15 @@ public final class ToolCallGuardrailScreener {
     public boolean isModelBacked(GuardrailConfig config) {
         ContentGuardrail guardrail = service.resolve(config, GuardrailPhase.TOOL_CALL);
         return guardrail != null && guardrail.callsModel();
+    }
+
+    /**
+     * Whether this entry also screens what the JSON in an argument decodes to
+     * ({@link ContentGuardrail#screensDecodedText()}).
+     */
+    public boolean screensDecodedText(GuardrailConfig config) {
+        ContentGuardrail guardrail = service.resolve(config, GuardrailPhase.TOOL_CALL);
+        return guardrail != null && guardrail.screensDecodedText();
     }
 
     /**

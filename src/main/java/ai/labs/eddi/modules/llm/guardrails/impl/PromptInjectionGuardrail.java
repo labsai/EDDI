@@ -76,6 +76,11 @@ public class PromptInjectionGuardrail implements ContentGuardrail {
     }
 
     @Override
+    public boolean screensDecodedText() {
+        return true;
+    }
+
+    @Override
     public Set<GuardrailPhase> phases() {
         return Set.of(GuardrailPhase.INPUT, GuardrailPhase.TOOL_CALL);
     }

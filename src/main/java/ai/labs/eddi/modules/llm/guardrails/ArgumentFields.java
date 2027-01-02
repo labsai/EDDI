@@ -4,7 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.guardrails;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,11 +19,14 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The fields of a tool call's arguments that a {@code toolCallGuardrails} entry
@@ -40,6 +48,10 @@ import java.util.Map;
  * ({@link TooLargeException}), which the caller treats as "could not decide" —
  * the guardrail's {@code failMode} applies, so a {@code block} entry refuses
  * the call rather than letting it through unscreened.
+ * <p>
+ * A string that holds a JSON document is sent as that document, so for a
+ * guardrail that matches patterns ({@link ContentGuardrail#screensDecodedText})
+ * a {@link Screening} also reads what the string decodes to.
  *
  * @since 6.7.0
  */
@@ -51,19 +63,58 @@ public final class ArgumentFields {
     /** At most this many characters of text are screened per call and entry. */
     public static final int MAX_CHARS = 256 * 1024;
 
+    /**
+     * How many levels of JSON inside a JSON string are decoded for one field. A
+     * string below the last level that still holds JSON text could not be checked.
+     */
+    public static final int MAX_DECODE_DEPTH = 3;
+
+    /**
+     * At most this many decoded texts are screened per call and entry, besides the
+     * {@link #MAX_LEAVES} fields. A member name counts once.
+     */
+    public static final int MAX_DECODED_TEXTS = 10_000;
+
+    /** At most this many characters of decoded text, for the same. */
+    public static final int MAX_DECODED_CHARS = 4 * MAX_CHARS;
+
+    /** How long one entry may spend on the decoded texts of one call. */
+    static final long MAX_DECODED_MS = 5_000;
+
+    /** What stands in a refused call for a value that held what was found. */
+    static final String WITHHELD = "[REDACTED]";
+
     /** The wildcard segment. */
     public static final String WILDCARD = "*";
 
     /** What a field configuration of "every string leaf" reports as its field. */
     public static final String ALL_STRING_FIELDS = "*";
 
-    private static final ObjectMapper MAPPER = JsonMapper.builder().nodeFactory(JsonNodeFactory.withExactBigDecimals(true))
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
+    private static final ObjectMapper MAPPER = mapper().build();
+
+    /** Refuses a repeated member name, whose first value a tree would lose. */
+    private static final ObjectMapper NO_DUPLICATES = mapper().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+
+    /** Exactly one JSON document that a tree holds completely. */
+    private static final ObjectMapper STRICT = mapper().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+
+    /** Reads the tokens of text that is not one strict document. */
+    private static final ObjectMapper TOKENS = mapper().enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS).build();
+
+    private static JsonMapper.Builder mapper() {
+        return JsonMapper.builder().nodeFactory(JsonNodeFactory.withExactBigDecimals(true))
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    }
 
     private ArgumentFields() {
     }
 
-    /** The arguments could not be parsed as JSON. */
+    /**
+     * The arguments could not be parsed as JSON, or a pointer goes into a
+     * JSON-encoded string that repeats a member name: which of its values the
+     * receiver reads is not known.
+     */
     public static final class UnparseableException extends Exception {
         UnparseableException() {
             super("arguments_unparseable", null, false, false);
@@ -181,8 +232,11 @@ public final class ArgumentFields {
          *
          * @throws TooLargeException
          *             past {@link #MAX_LEAVES} fields or {@link #MAX_CHARS} characters
+         * @throws UnparseableException
+         *             when a pointer goes into an encoded document that repeats a
+         *             member name
          */
-        public List<Field> select(List<String> fields) throws TooLargeException {
+        public List<Field> select(List<String> fields) throws TooLargeException, UnparseableException {
             if (root == null) {
                 throw new TooLargeException();
             }
@@ -211,7 +265,7 @@ public final class ArgumentFields {
 
         private void walk(JsonNode node, JsonNode parent, Object key, List<String> segments, int index, String pointer, List<Field> out, int[] chars,
                           Embedded embedded)
-                throws TooLargeException {
+                throws TooLargeException, UnparseableException {
             if (index == segments.size()) {
                 add(out, chars, new Field(this, pointer, parent, key, false, embedded));
                 return;
@@ -228,6 +282,9 @@ public final class ArgumentFields {
                     JsonNode decoded = decodedContainer(node.textValue());
                     if (decoded == null) {
                         return;
+                    }
+                    if (repeatsName(node.textValue())) {
+                        throw new UnparseableException();
                     }
                     shared = new Embedded(parent, key, decoded, embedded, node);
                     decodedStrings.put(node, shared);
@@ -305,6 +362,14 @@ public final class ArgumentFields {
             out.add(field);
         }
 
+        /**
+         * Starts the screening of this document by one entry whose guardrail matches
+         * patterns.
+         */
+        public Screening screening(Visitor visitor) {
+            return new Screening(this, visitor);
+        }
+
         private JsonNode node(JsonNode parent, Object key) {
             if (parent == null) {
                 return root;
@@ -342,6 +407,258 @@ public final class ArgumentFields {
         }
     }
 
+    /** The same for text that is exactly one document without repeated names. */
+    private static JsonNode strictContainer(String text) {
+        String trimmed = text.strip();
+        if (trimmed.isEmpty() || (trimmed.charAt(0) != '{' && trimmed.charAt(0) != '[')) {
+            return null;
+        }
+        try {
+            return STRICT.readTree(trimmed);
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    /** Whether JSON text {@link #decodedContainer} accepts repeats a name. */
+    private static boolean repeatsName(String text) {
+        try {
+            NO_DUPLICATES.readTree(text.strip());
+            return false;
+        } catch (JsonProcessingException e) {
+            return true;
+        }
+    }
+
+    /** Every member name of a document, in order. */
+    private static List<String> memberNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        if (node.isObject()) {
+            node.fields().forEachRemaining(member -> {
+                names.add(member.getKey());
+                names.addAll(memberNames(member.getValue()));
+            });
+        } else if (node.isArray()) {
+            node.forEach(element -> names.addAll(memberNames(element)));
+        }
+        return names;
+    }
+
+    /** Screens one text; false ends the screening (the call is refused). */
+    @FunctionalInterface
+    public interface Visitor {
+        boolean visit(Field field);
+    }
+
+    /**
+     * One entry's reading of a call as it will be sent: each selected field, and
+     * what the JSON inside it decodes to. A letter written as a unicode escape is
+     * hidden from a pattern, but not from whoever decodes the document.
+     * <ul>
+     * <li><b>A string that is one JSON document</b>: its string values and member
+     * names first, then the string itself, as it then reads. In this order a
+     * rewrite changes a value inside the document, not the document's text, and the
+     * string is only found again by a pattern that matches JSON syntax.</li>
+     * <li><b>Other text with JSON in it</b> (a repeated name, text after the
+     * document, a JSON string literal): the string itself, then every string and
+     * name a parser meets, read-only.</li>
+     * <li><b>An object or array</b>: its JSON, then the strings and names in
+     * it.</li>
+     * </ul>
+     * Member names are read-only: a finding on one cannot be rewritten, because a
+     * renamed member is a different request.
+     */
+    public static final class Screening {
+        private final Document document;
+        private final Visitor visitor;
+        private final Set<String> names = new HashSet<>();
+        private final long deadline = System.nanoTime() + MAX_DECODED_MS * 1_000_000;
+        private int texts;
+        private int chars;
+        private boolean stopped;
+        private boolean exhausted;
+        private boolean incomplete;
+
+        private Screening(Document document, Visitor visitor) {
+            this.document = document;
+            this.visitor = visitor;
+        }
+
+        /** Whether a bound kept part of the decoded text from being screened. */
+        public boolean incomplete() {
+            return incomplete;
+        }
+
+        /** Screens a selected field. False when the visitor ended the screening. */
+        public boolean screen(Field field) {
+            field.reread();
+            JsonNode node = field.node();
+            if (node != null && node.isTextual()) {
+                string(field, 0);
+            } else {
+                field.keepsNames = true;
+                if (show(field)) {
+                    JsonNode current = field.node();
+                    if (current != null) {
+                        children(current, field.parent, field.key, field.embedded, field.pointer, 0);
+                    }
+                }
+            }
+            return !stopped;
+        }
+
+        /**
+         * Screens the member names of the objects in the arguments, for an entry that
+         * screens every string. The top-level names are the tool's parameter names, not
+         * content.
+         */
+        public boolean screenMemberNames() {
+            nativeNames(document.root, null, null);
+            return !stopped;
+        }
+
+        private void nativeNames(JsonNode node, JsonNode parent, Object key) {
+            if (node.isObject()) {
+                for (String name : namesOf(node)) {
+                    if (node != document.root) {
+                        name(name, ALL_STRING_FIELDS, parent, key);
+                    }
+                    if (done()) {
+                        return;
+                    }
+                    nativeNames(node.get(name), node, name);
+                }
+            } else if (node.isArray()) {
+                for (int i = 0; i < node.size() && !done(); i++) {
+                    nativeNames(node.get(i), node, i);
+                }
+            }
+        }
+
+        private boolean done() {
+            return stopped || exhausted;
+        }
+
+        private boolean show(Field field) {
+            if (!stopped && !visitor.visit(field)) {
+                stopped = true;
+            }
+            return !stopped;
+        }
+
+        /** Counts a decoded text; false, and nothing more is decoded, past a bound. */
+        private boolean admit(String text) {
+            if (done()) {
+                return false;
+            }
+            texts++;
+            chars += text.length();
+            if (texts > MAX_DECODED_TEXTS || chars > MAX_DECODED_CHARS || System.nanoTime() - deadline > 0) {
+                exhausted = true;
+                incomplete = true;
+                return false;
+            }
+            return true;
+        }
+
+        private void string(Field field, int depth) {
+            JsonNode decoded = strictContainer(field.text());
+            if (decoded == null) {
+                if (show(field)) {
+                    tokens(field.text(), field.pointer, field.holderParent(), field.holderKey(), depth);
+                }
+                return;
+            }
+            if (depth >= MAX_DECODE_DEPTH) {
+                tokens(field.text(), field.pointer, field.holderParent(), field.holderKey(), depth);
+            } else {
+                JsonNode node = field.node();
+                Embedded shared = document.decodedStrings.get(node);
+                if (shared == null) {
+                    shared = new Embedded(field.parent, field.key, decoded, field.embedded, node);
+                    document.decodedStrings.put(node, shared);
+                }
+                children(shared.decoded, null, null, shared, field.pointer, depth + 1);
+            }
+            if (!stopped) {
+                field.reread();
+                field.keepsNames = true;
+                show(field);
+            }
+        }
+
+        /** The strings and names in {@code node}, which sits at {@code key}. */
+        private void children(JsonNode node, JsonNode parent, Object key, Embedded embedded, String pointer, int depth) {
+            if (node.isTextual()) {
+                Field field = new Field(document, pointer, parent, key, false, embedded);
+                if (admit(field.text())) {
+                    string(field, depth);
+                }
+            } else if (node.isArray()) {
+                for (int i = 0; i < node.size() && !done(); i++) {
+                    children(node.get(i), node, i, embedded, pointer, depth);
+                }
+            } else if (node.isObject()) {
+                for (String name : namesOf(node)) {
+                    if (node != document.root) {
+                        Embedded outermost = embedded == null ? null : embedded.outermost();
+                        name(name, pointer, outermost == null ? parent : outermost.parent, outermost == null ? key : outermost.key);
+                    }
+                    if (done()) {
+                        return;
+                    }
+                    children(node.get(name), node, name, embedded, pointer, depth);
+                }
+            }
+        }
+
+        private void name(String name, String pointer, JsonNode holderParent, Object holderKey) {
+            if (names.add(name) && admit(name)) {
+                show(new Field(document, pointer, name, holderParent, holderKey));
+            }
+        }
+
+        /**
+         * Every string and member name a parser meets in {@code text} before it gives
+         * up: what follows is plain text, which was screened as such.
+         */
+        private void tokens(String text, String pointer, JsonNode holderParent, Object holderKey, int depth) {
+            String trimmed = text.strip();
+            if (trimmed.isEmpty() || "{[\"".indexOf(trimmed.charAt(0)) < 0) {
+                return;
+            }
+            try (JsonParser parser = TOKENS.createParser(trimmed)) {
+                for (JsonToken token = parser.nextToken(); token != null && !done(); token = parser.nextToken()) {
+                    boolean name = token == JsonToken.FIELD_NAME;
+                    if (!name && token != JsonToken.VALUE_STRING) {
+                        continue;
+                    }
+                    if (depth >= MAX_DECODE_DEPTH) {
+                        incomplete = true;
+                        return;
+                    }
+                    String decoded = parser.getText();
+                    if (name) {
+                        name(decoded, pointer, holderParent, holderKey);
+                    } else if (admit(decoded) && show(new Field(document, pointer, decoded, holderParent, holderKey))) {
+                        tokens(decoded, pointer, holderParent, holderKey, depth + 1);
+                    }
+                }
+            } catch (StreamConstraintsException e) {
+                // Nested or long beyond what is parsed: there may be more in it.
+                incomplete = true;
+            } catch (IOException e) {
+                // Not JSON from here on.
+            }
+        }
+
+        private static List<String> namesOf(JsonNode object) {
+            List<String> names = new ArrayList<>();
+            object.fieldNames().forEachRemaining(names::add);
+            return names;
+        }
+    }
+
     /**
      * A JSON-encoded string a pointer went into: where the string is
      * ({@code parent} and {@code key}, in the outer document or an outer embedded
@@ -363,6 +680,11 @@ public final class ArgumentFields {
             this.encoded = encoded;
         }
 
+        /** The encoded string of the arguments themselves this one is inside of. */
+        Embedded outermost() {
+            return outer == null ? this : outer.outermost();
+        }
+
         /**
          * Encodes the decoded document again, into the string it came from. False, and
          * nothing written, when that string was replaced since (a pointer to the string
@@ -375,6 +697,8 @@ public final class ArgumentFields {
             try {
                 JsonNode next = TextNode.valueOf(MAPPER.writeValueAsString(decoded));
                 document.set(parent, key, next);
+                document.decodedStrings.remove(encoded);
+                document.decodedStrings.put(next, this);
                 encoded = next;
                 // The string may sit inside an outer decoded document, which is itself a
                 // string of the arguments: encode that one too.
@@ -404,6 +728,13 @@ public final class ArgumentFields {
         private String text;
         /** The document's edit count when {@link #text} was read. */
         private int editsAtText;
+        /**
+         * A member name, or a string of text that is not one document: {@code parent}
+         * and {@code key} are then the value of the arguments it is part of.
+         */
+        private final boolean readOnly;
+        /** A rewrite must leave the JSON this text is valid, its names unchanged. */
+        private boolean keepsNames;
 
         private Field(Document document, String pointer, JsonNode parent, Object key, boolean wholeDocument, Embedded embedded) {
             this.document = document;
@@ -413,6 +744,59 @@ public final class ArgumentFields {
             this.wholeDocument = wholeDocument;
             this.embedded = embedded;
             this.generation = document.generation;
+            this.readOnly = false;
+        }
+
+        /** A text that cannot be rewritten, found in the value at the holder. */
+        private Field(Document document, String pointer, String text, JsonNode holderParent, Object holderKey) {
+            this.document = document;
+            this.pointer = pointer;
+            this.parent = holderParent;
+            this.key = holderKey;
+            this.wholeDocument = false;
+            this.embedded = null;
+            this.generation = document.generation;
+            this.readOnly = true;
+            this.text = text;
+        }
+
+        private JsonNode node() {
+            return wholeDocument ? document.root : document.node(parent, key);
+        }
+
+        private void reread() {
+            if (!readOnly) {
+                text = null;
+            }
+        }
+
+        /** Where the value of the arguments that holds this field is. */
+        private JsonNode holderParent() {
+            return embedded == null ? parent : embedded.outermost().parent;
+        }
+
+        private Object holderKey() {
+            return embedded == null ? key : embedded.outermost().key;
+        }
+
+        /**
+         * For a call that is refused and whose finding {@link #replace} could not take
+         * out: replaces the whole value it was found in, so that the transcript does
+         * not keep it. Only for a text read by a {@link Screening} that a rewrite does
+         * not fit (a member name, a change that would break the JSON around it).
+         */
+        public void withhold() {
+            if (document.generation != generation || !(readOnly || keepsNames)) {
+                return;
+            }
+            if (wholeDocument) {
+                document.root = MAPPER.createObjectNode();
+                document.generation++;
+            } else {
+                document.set(holderParent(), holderKey(), TextNode.valueOf(WITHHELD));
+            }
+            document.changed = true;
+            document.edits++;
         }
 
         /**
@@ -429,7 +813,7 @@ public final class ArgumentFields {
         public String text() {
             if (text == null) {
                 editsAtText = document.edits;
-                JsonNode node = wholeDocument ? document.root : document.node(parent, key);
+                JsonNode node = node();
                 if (node == null) {
                     text = "";
                 } else if (node.isTextual()) {
@@ -461,6 +845,9 @@ public final class ArgumentFields {
             }
             if (replacement.equals(text())) {
                 return true;
+            }
+            if (readOnly || (keepsNames && !sameNames(text, replacement))) {
+                return false;
             }
             if (wholeDocument) {
                 if (document.edits != editsAtText) {
@@ -498,6 +885,13 @@ public final class ArgumentFields {
             document.changed = true;
             document.edits++;
             return true;
+        }
+
+        /** Whether both are one JSON document, with the same member names. */
+        private static boolean sameNames(String before, String after) {
+            JsonNode old = strictContainer(before);
+            JsonNode rewritten = strictContainer(after);
+            return old != null && rewritten != null && memberNames(old).equals(memberNames(rewritten));
         }
     }
 }

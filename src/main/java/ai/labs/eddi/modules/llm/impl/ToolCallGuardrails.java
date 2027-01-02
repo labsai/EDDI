@@ -37,6 +37,7 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +47,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -377,31 +379,130 @@ public class ToolCallGuardrails {
                 }
                 approval = firstApproval(approval, entry, result, null);
                 continue;
+            } catch (ArgumentFields.UnparseableException e) {
+                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                if (result.refuses()) {
+                    return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
+                }
+                approval = firstApproval(approval, entry, result, null);
+                continue;
             }
             int reprompts = mode == Mode.LIVE ? repromptsSoFar(trace, index) : 0;
+            var texts = new EntryScreen(entry, document, context, reprompts, mode, budget, stage, unannounced, approval,
+                    label -> recorder(task, memory, trace, shownTool, label, index, stage, unannounced));
+            if (screener.screensDecodedText(entry)) {
+                texts.screenAsSent(fields);
+            } else {
+                for (ArgumentFields.Field field : fields) {
+                    texts.recorded.clear();
+                    if (!texts.visit(field)) {
+                        break;
+                    }
+                }
+            }
+            if (texts.refusal != null) {
+                return texts.refusal;
+            }
+            approval = texts.approval;
+        }
+        count(stage, approval != null ? "approval_required" : document.changed() ? "rewritten" : "allowed");
+        return new CallOutcome(document.arguments(), document.changed(), null, approval, unannounced);
+    }
+
+    /**
+     * One entry's pass over the texts of one call: the refusal that ended it, or
+     * the approval the call needs so far.
+     */
+    private final class EntryScreen implements ArgumentFields.Visitor {
+        private final ToolCallGuardrailConfig entry;
+        private final ArgumentFields.Document document;
+        private final GuardrailContext context;
+        private final int reprompts;
+        private final Mode mode;
+        private final RunBudget budget;
+        private final String stage;
+        private final List<GuardrailOutcome> unannounced;
+        private final Function<String, Consumer<GuardrailOutcome>> recorders;
+        /** What was only recorded for the current field: see {@link #visit}. */
+        private final Set<String> recorded = new HashSet<>();
+        private MandatoryApproval approval;
+        private CallOutcome refusal;
+
+        EntryScreen(ToolCallGuardrailConfig entry, ArgumentFields.Document document, GuardrailContext context, int reprompts, Mode mode,
+                RunBudget budget, String stage, List<GuardrailOutcome> unannounced, MandatoryApproval approval,
+                Function<String, Consumer<GuardrailOutcome>> recorders) {
+            this.entry = entry;
+            this.document = document;
+            this.context = context;
+            this.reprompts = reprompts;
+            this.mode = mode;
+            this.budget = budget;
+            this.stage = stage;
+            this.unannounced = unannounced;
+            this.approval = approval;
+            this.recorders = recorders;
+        }
+
+        /**
+         * Screens each field and what the JSON in it decodes to. The same reading
+         * before and after an approval, so both see the same texts.
+         */
+        void screenAsSent(List<ArgumentFields.Field> fields) {
+            ArgumentFields.Screening screening = document.screening(this);
             for (ArgumentFields.Field field : fields) {
-                String label = fieldLabel(entry, field);
-                Consumer<GuardrailOutcome> record = recorder(task, memory, trace, shownTool, label, index, stage, unannounced);
-                var result = screener.screen(entry, field.text(), context, reprompts, mode, budget, record);
-                if (result.decision() == Decision.REWRITE) {
-                    if (!field.replace(result.text())) {
-                        var refusal = screener.refuse(entry, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE, record);
-                        return refused(document.arguments(), document.changed(), entry, refusal, label, stage, unannounced);
-                    }
-                } else if (result.refuses()) {
-                    if (result.text() != null) {
-                        // What the guardrail found does not stay in the transcript of a
-                        // call that does not run.
-                        field.replace(result.text());
-                    }
-                    return refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
+                recorded.clear();
+                if (!screening.screen(field)) {
+                    return;
+                }
+            }
+            recorded.clear();
+            if ((entry.getFields() == null || entry.getFields().isEmpty()) && !screening.screenMemberNames()) {
+                return;
+            }
+            if (screening.incomplete()) {
+                String label = fieldLabel(entry, null);
+                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode, recorders.apply(label));
+                if (result.refuses()) {
+                    refusal = refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
                 } else {
                     approval = firstApproval(approval, entry, result, label);
                 }
             }
         }
-        count(stage, approval != null ? "approval_required" : document.changed() ? "rewritten" : "allowed");
-        return new CallOutcome(document.arguments(), document.changed(), null, approval, unannounced);
+
+        /** Screens one text; false when the call is refused. */
+        @Override
+        public boolean visit(ArgumentFields.Field field) {
+            String label = fieldLabel(entry, field);
+            Consumer<GuardrailOutcome> recorder = recorders.apply(label);
+            Consumer<GuardrailOutcome> record = outcome -> {
+                // A value and the encoded string it is in are found one after the
+                // other: one finding, recorded once.
+                boolean recordedOnly = outcome.action() == GuardrailAction.WARN || outcome.action() == GuardrailAction.REQUIRE_APPROVAL;
+                if (!recordedOnly || recorded.add(outcome.action() + ":" + outcome.reason())) {
+                    recorder.accept(outcome);
+                }
+            };
+            var result = screener.screen(entry, field.text(), context, reprompts, mode, budget, record);
+            if (result.decision() == Decision.REWRITE) {
+                if (!field.replace(result.text())) {
+                    field.withhold();
+                    var refused = screener.refuse(entry, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE, record);
+                    refusal = refused(document.arguments(), document.changed(), entry, refused, label, stage, unannounced);
+                }
+            } else if (result.refuses()) {
+                if (result.text() != null && !field.replace(result.text())) {
+                    // What the guardrail found does not stay in the transcript of a
+                    // call that does not run.
+                    field.withhold();
+                }
+                refusal = refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
+            } else {
+                approval = firstApproval(approval, entry, result, label);
+            }
+            return refusal == null;
+        }
     }
 
     /**
