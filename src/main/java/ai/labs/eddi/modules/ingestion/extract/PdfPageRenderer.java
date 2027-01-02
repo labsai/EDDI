@@ -532,7 +532,8 @@ public final class PdfPageRenderer {
             if (request.region() != null) {
                 graphics.translate(-request.region().x() * size.scale(), -request.region().y() * size.scale());
             }
-            PdfStructure.pageStarts();
+            PdfStructure.drawn();
+            PdfResourceUse.pageStarts(document.getPage(request.page() - 1), true);
             renderer.forPage(request.page());
             renderer.renderPageToGraphics(request.page() - 1, graphics, size.scale());
             if (clock.instant().isAfter(deadline)) {

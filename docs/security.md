@@ -1410,6 +1410,11 @@ PDFBox's lenient repair is held to the same cap. The repair scans the whole file
 
 ### Uploaded PDFs: what the objects take
 
+**This is a best effort, not a guarantee.** EDDI reads PDFs inside the server, with a library (PDFBox) that has many places where a few
+bytes become a large object. Every kind of file known to do that is refused or read in part, as listed below. A new kind could still
+fill the heap, which ends a server started with `-XX:+ExitOnOutOfMemoryError`. Reading PDFs in a separate process with its own
+memory would close this for good; EDDI does not do that yet. See [what an operator can do](#uploaded-pdfs-reducing-the-exposure).
+
 The limits on unpacked size do not bound memory: PDFBox makes about 90 bytes of the two bytes `[]`. A PDF of 64 KB, with 62 MB of them in
 one array, ended a server of any ordinary heap size, and a page count at chat upload was enough to read it. `PdfStructure`
 charges every object its cost in memory while PDFBox reads it, at the places where PDFBox starts to parse: the file's body and
@@ -1418,17 +1423,42 @@ limit is 256 MB for one document, or an eighth of the heap where that is less, a
 kind of thread, unlike the allocation counter used for Office files, which counts nothing on a virtual thread and now refuses
 to be used on one.
 
+PDFBox then builds fonts, colours and drawing states out of those objects, one for each resource that names them, so forty fonts may
+build the same list forty times. `PdfResourceUse` therefore charges a page, before each instruction that uses a resource, for
+everything that resource reaches: again for each resource, and at the size of what is built rather than of what was read.
+
 | Risk | Bound | On exceeding it |
 |---|---|---|
 | Millions of small objects in an array, dictionary, object stream, trailer, form or one drawing instruction | The cost of all objects held at once | The file is refused |
 | A CID font's widths for a range (`/W [0 2000000000 500]`) | 131,072 glyphs in one range, each charged | The file is refused |
 | A character map's ranges, each one entry for every code | Charged by the codes they stand for | The file is refused |
-| A Type 1 program with two billion subroutines, a TrueType font with thousands of character maps, a compact font with thousands of private dictionaries | What a font can have (`PdfFontGuard`) | That program is not used; the text is read with a standard font |
+| `/Widths` or `/Differences` of a simple font with millions of entries | 4,096; such a font has 256 codes | The file is refused |
+| One list shared by many fonts, a dash pattern in every saved state, a page in a million article threads | Charged for each use, at the size built | The file is refused |
+| A Type 1 program with two billion subroutines, a TrueType font with thousands of character maps or maps that name the same codes again and again, a compact font with thousands of private dictionaries or places outside the program, glyphs whose subroutines call each other twice | What a font can have (`PdfFontGuard`, `PdfGlyphPrograms`) | That program is not used; the text is read with a standard font |
 | Graphics states saved without end (`q q q …`) | 64 deep | The rest is ignored |
+| Sizes a drawn page states for a colour: a sampled function's table, its inputs, the inks of a colour, the components of a profile, a function that is a program of megabytes | 1,000,000 samples, 8 inputs, 32 inks, 1, 3 or 4 components, 64 KB | The page is not rendered; its text is still read |
+| Shadings of triangles or patches (types 4 to 7) | Never drawn | Nothing is drawn in their place |
+| A clip whose lines all cross, or a clip of text | 300 parts; text does not clip | The box around the clip is used |
+| Annotations without a picture of their own | PDFBox would draw one from the file's numbers | They are not rendered |
 | One instruction that takes minutes to read | The deadline is asked every 4,096 bytes or objects, not only between instructions | The file is refused |
 | A log line for each of a million mistakes | 50 lines from PDFBox per document, then one with the number left out | The lines are dropped, on the console and in the stored log |
 | Names and instructions PDFBox remembers for the life of the process | Both tables are emptied past 50,000 | - |
-| Many PDFs at once | Every PDF is parsed on a bounded pool: `ExtractionPool` for knowledge bases and background jobs, a second one for chat turns, tools and chat uploads, and the page renderer's two threads | A chat turn waits up to 30 s, then is told to try again; an upload is stored without a page count |
+| Many PDFs at once | Every PDF is parsed on a bounded pool: `ExtractionPool` for knowledge bases and background jobs, a second one for chat turns, tools and chat uploads, and the page renderer's two threads. One user never has all chat threads while there are several | A chat turn waits up to 30 s, then is told to try again; an upload is stored without a page count |
+
+### Uploaded PDFs: reducing the exposure
+
+There is no single switch that stops EDDI from reading PDFs itself. What does reduce it:
+
+- **Knowledge bases** read every PDF they are given. Let only people you trust edit them, and leave `pdf` out of `mimeTypes` for
+  Google Drive and SharePoint folders that outsiders can write to.
+- **Agents:** a model that takes PDFs natively gets the file itself, and EDDI does not extract its text. Leave `documents.structure`
+  off, and leave the `pdfreader` and `readAttachment` tools out, for agents that do not need them.
+- **Page rendering** is off unless an agent sets `documents.images.pageRender` or `documents.tables.image`. It runs the most
+  PDFBox code, so turn it on only where pages must be seen.
+- **The page count at upload** is read whatever the agent does. It looks at the page list and the document information only.
+- **More than one replica**, with automatic restarts, keeps a crash from becoming an outage.
+- **Two people together can hold both chat PDF threads** for up to a minute a file, and on a 1 GB heap one person can, as there is
+  only one. Others then wait up to 30 seconds and are told to try again.
 
 ---
 

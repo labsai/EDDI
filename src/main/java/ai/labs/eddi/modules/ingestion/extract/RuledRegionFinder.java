@@ -33,6 +33,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -242,6 +243,10 @@ public final class RuledRegionFinder {
         }
     }
 
+    /** The operators that make up a shape, and those that place one. */
+    private static final Set<String> SHAPES = Set.of("q", "Q", "cm", "Do", "re", "m", "l", "c", "v", "y", "h", "n", "W", "W*", "S", "s", "f", "F",
+            "f*", "B", "B*", "b", "b*");
+
     /** One page's pass. */
     private static final class Engine extends PDFGraphicsStreamEngine {
         private final Instant deadline;
@@ -315,9 +320,9 @@ public final class RuledRegionFinder {
                 ignoredSaves--;
                 return;
             }
-            if ("BI".equals(name)) {
-                return; // PDFBox would decode the image's filters before any callback; no region needs
-                        // its pixels
+            if (!SHAPES.contains(name)) {
+                return; // text, colours and images: PDFBox would build fonts and decode pixels, and
+                        // no region needs them
             }
             super.processOperator(operator, operands);
         }

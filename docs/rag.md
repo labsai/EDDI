@@ -1566,7 +1566,7 @@ What one file holds at most while it is read, besides the file itself:
 | HTML | about 300 MB | the text decoded (up to two bytes a character), a tree of 128 MB, the text written out again without what is hidden |
 | Plain text, CSV | five times the file (125 MB at the default `maxFileBytes`) | the text decoded twice |
 | Images | 128 MB, and a second copy of a TIFF | the raster and the canvas it is drawn on |
-| PDF | 320 MB | 256 MB of objects, or an eighth of the heap where that is less (96 MB at least); one stream of 64 MB unpacked beside them |
+| PDF | 320 MB for every kind of file tested | 256 MB of objects, or an eighth of the heap where that is less (96 MB at least); one stream of 64 MB unpacked beside them |
 
 A test reads files that fill the Office, HTML and text limits in a JVM with a 448 MB heap, and others read hostile PDFs in
 448 MB one at a time and in 1 GB eight at a time, for knowledge bases and for chat. The worst PDF found, with the full 256 MB
@@ -1574,7 +1574,10 @@ of objects, was refused by a JVM of 416 MB in all and not by one of 352 MB.
 
 **What counts in a PDF is what it holds, not what it unpacks to.** The two characters `[]` become an object of about
 90 bytes, so a PDF of 64 KB could unpack to 62 MB, within every limit on size, and then take several gigabytes. Each object is
-therefore charged what it costs in memory while it is read, and the file is refused past the limit above. What a page's
+therefore charged what it costs in memory while it is read, and again when a page's fonts are built from it, and the file is
+refused past the limit above. **That covers the kinds of file known to do this and is a best effort:** the library that reads PDFs
+has many places where little becomes much, and a new kind of file could still fill the heap. See
+[Security → Reducing the exposure](security.md#uploaded-pdfs-reducing-the-exposure). What a page's
 content holds is let go with every drawing instruction and does not add up, however long the document is. Generated
 documents measured against the 256 MB:
 

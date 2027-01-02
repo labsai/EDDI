@@ -21,6 +21,7 @@ import java.util.ArrayDeque;
 import java.util.BitSet;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -97,6 +98,9 @@ public final class PdfStructure {
     /** CIDs end at 65,535; a width range past twice that is not a font's. */
     static final long MAX_WIDTH_RANGE = 131_072;
 
+    /** Entries of a simple font's widths or of the changes to its encoding. */
+    static final int MAX_CODES = 4_096;
+
     /** Object numbers up to here are remembered; higher ones always cost. */
     private static final int REMEMBERED_NUMBERS = 8_388_608;
 
@@ -118,6 +122,8 @@ public final class PdfStructure {
     private final Set<COSName> names = new HashSet<>();
     private final BitSet numbers = new BitSet();
     private final Deque<COSDictionary> widths = new ArrayDeque<>();
+    private Map<COSBase, PdfResourceUse.Verdict> usedOnPage = new IdentityHashMap<>();
+    private boolean drawn;
     private long kept;
     private long page;
     private long operands;
@@ -203,7 +209,37 @@ public final class PdfStructure {
             current.page = 0;
             current.operands = 0;
             current.held = 0;
+            current.usedOnPage = new IdentityHashMap<>();
         }
+    }
+
+    /** {@link #page(long)} of the document open on this thread, if there is one. */
+    static void chargePage(long bytes) {
+        PdfStructure current = CURRENT.get();
+        if (current != null) {
+            current.page(bytes);
+        }
+    }
+
+    /** The resources the page has used so far. */
+    static Map<COSBase, PdfResourceUse.Verdict> usedOnPage() {
+        PdfStructure current = CURRENT.get();
+        return current == null ? new IdentityHashMap<>() : current.usedOnPage;
+    }
+
+    /**
+     * The document open on this thread is going to be drawn: the outlines of its
+     * fonts are needed, not only their codes.
+     */
+    static void drawn() {
+        PdfStructure current = CURRENT.get();
+        if (current != null) {
+            current.drawn = true;
+        }
+    }
+
+    boolean isDrawn() {
+        return drawn;
     }
 
     /**
@@ -270,10 +306,12 @@ public final class PdfStructure {
      * {@code /W} or {@code /W2} out into a map, one entry for each CID, so
      * {@code [0 2000000000 500]} is two billion of them. The range may be given by
      * references, which cannot be followed while the parser is in the middle of an
-     * object: {@link #checkWidths} does it afterwards.
+     * object: {@link #checkWidths} does it afterwards. The lists of a simple font
+     * are looked at there too.
      */
     void dictionary(COSDictionary dictionary) {
-        if (dictionary != null && (dictionary.containsKey(COSName.W) || dictionary.containsKey(COSName.W2))) {
+        if (dictionary != null && (dictionary.containsKey(COSName.W) || dictionary.containsKey(COSName.W2)
+                || dictionary.containsKey(COSName.WIDTHS) || dictionary.containsKey(COSName.DIFFERENCES))) {
             widths.add(dictionary);
         }
     }
@@ -291,9 +329,19 @@ public final class PdfStructure {
             for (COSDictionary font = widths.poll(); font != null; font = widths.poll()) {
                 chargeWidths(font.getCOSArray(COSName.W), 1);
                 chargeWidths(font.getCOSArray(COSName.W2), 3);
+                requireFewCodes(font.getCOSArray(COSName.WIDTHS));
+                requireFewCodes(font.getCOSArray(COSName.DIFFERENCES));
             }
         } finally {
             checkingWidths = false;
+        }
+    }
+
+    /** A simple font has 256 codes; PDFBox takes any number of them. */
+    private void requireFewCodes(COSArray list) {
+        if (list != null && list.size() > MAX_CODES) {
+            exceeded = true;
+            throw refusal();
         }
     }
 

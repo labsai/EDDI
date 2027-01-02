@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.engine.runtime.LogCaptureFilter;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import org.apache.fontbox.cmap.CMapParser;
@@ -15,12 +16,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,9 +33,12 @@ import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.stream.IntStream;
+import javax.imageio.ImageIO;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -81,11 +88,44 @@ class PdfHostileStructureTest {
         HostilePdfs.read().forEach((name, pdf) -> assertEquals("hi", extracted(pdf), name));
     }
 
+    private static PdfPageRenderer.Rendered drawn(byte[] pdf) {
+        var request = new PdfPageRenderer.Request(1, null, "page", ImageBlock.Origin.PAGE_RENDER,
+                PdfPageRenderer.size(600, 800, 72, 1_000, 1_000_000));
+        var outcome = new PdfPageRenderer().render(pdf, List.of(request), Duration.ofSeconds(60), ExtractionLimits.defaults(), 1_000_000);
+        return assertInstanceOf(RenderExecutor.Done.class, outcome, outcome.toString()).value() instanceof PdfPageRenderer.Result result
+                ? result.images().getFirst()
+                : null;
+    }
+
+    @Test
+    @DisplayName("a page is drawn without its shadings of patches, and in the box of a clip that is too detailed")
+    void drawnInPart() throws IOException {
+        for (Map.Entry<String, byte[]> file : HostilePdfs.drawnInPart().entrySet()) {
+            var page = drawn(file.getValue());
+            assertNull(page.failure(), file.getKey());
+            assertEquals("hi", extracted(file.getValue()).replace("@&$", "").strip(), file.getKey());
+            if (file.getKey().contains("patches")) {
+                int filled = ImageIO.read(new ByteArrayInputStream(page.bytes())).getRGB(200, 700);
+                assertEquals(0xFFFFFFFF, filled, "nothing is drawn where the pattern would be");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a page with a colour that cannot be built is not drawn, rather than drawn in other colours")
+    void notDrawn() {
+        for (Map.Entry<String, byte[]> file : HostilePdfs.notDrawn().entrySet()) {
+            assertEquals(PdfPageRenderer.IMAGE_LEFT_OUT, drawn(file.getValue()).failure(), file.getKey());
+            assertEquals("hi", extracted(file.getValue()), file.getKey());
+        }
+    }
+
     @Test
     @DisplayName("fonts that declare what fonts have are left alone")
     void honestFonts() {
         assertEquals("hi", extracted(HostilePdfs.type1("/Subrs 1 array\n")));
         assertEquals("hi", extracted(HostilePdfs.trueType(1)));
+        assertEquals("hi", extracted(HostilePdfs.subroutines(3)));
     }
 
     @Test
@@ -104,19 +144,39 @@ class PdfHostileStructureTest {
 
     /** With this many private dictionaries, which share these subroutines. */
     private static byte[] compactFont(int dictionaries, int subroutines) {
-        byte[] top = compactTop(0);
-        int groups = 4 + index(1, new byte[3]).length + index(1, top).length + 4;
-        ByteBuffer font = ByteBuffer.allocate(groups + 400_000 + dictionaries * 20).put(new byte[]{1, 0, 4, 4});
-        font.put(index(1, "ABC".getBytes(StandardCharsets.ISO_8859_1))).put(index(1, compactTop(groups))).put(new byte[4]);
-        int priv = groups + index(dictionaries, new byte[11]).length;
-        // its size and place; there, six bytes on, the subroutines
-        font.put(index(dictionaries, ByteBuffer.allocate(11).put((byte) 29).putInt(6).put((byte) 29).putInt(priv).put((byte) 18).array()));
-        font.put((byte) 29).putInt(6).put((byte) 19).put(index(subroutines, new byte[]{11}));
-        return Arrays.copyOf(font.array(), font.position());
+        byte[] names = index(1, "ABC".getBytes(StandardCharsets.ISO_8859_1));
+        byte[] strings = index(2, "Identity".getBytes(StandardCharsets.ISO_8859_1));
+        byte[] glyphs = index(1, new byte[]{14});
+        byte[] shared = index(subroutines, new byte[]{11});
+        int glyphsAt = 4 + names.length + index(1, compactTop(0, 0, 0, 0)).length + strings.length + 2;
+        int charsetAt = glyphsAt + glyphs.length;
+        // the charset and the choice of a dictionary are a format and, for one glyph,
+        // nothing or 0
+        int privateAt = charsetAt + 3;
+        byte[] dictionary = ByteBuffer.allocate(11).put((byte) 29).putInt(6).put((byte) 29).putInt(privateAt).put((byte) 18).array();
+        var font = new ByteArrayOutputStream();
+        font.writeBytes(new byte[]{1, 0, 4, 4});
+        font.writeBytes(names);
+        font.writeBytes(index(1, compactTop(charsetAt, glyphsAt, privateAt + 6 + shared.length, charsetAt + 1)));
+        font.writeBytes(strings);
+        font.writeBytes(new byte[2]);
+        font.writeBytes(glyphs);
+        font.writeBytes(new byte[3]);
+        // the subroutines follow the six bytes of the private dictionary
+        font.writeBytes(ByteBuffer.allocate(6).put((byte) 29).putInt(6).put((byte) 19).array());
+        font.writeBytes(shared);
+        font.writeBytes(index(dictionaries, dictionary));
+        return font.toByteArray();
     }
 
-    private static byte[] compactTop(int groups) {
-        return ByteBuffer.allocate(7).put((byte) 29).putInt(groups).put((byte) 12).put((byte) 36).array();
+    private static byte[] compactTop(int charset, int glyphs, int dictionaries, int choice) {
+        ByteBuffer top = ByteBuffer.allocate(43);
+        for (int value : new int[]{391, 392, 0}) {
+            top.put((byte) 29).putInt(value);
+        }
+        return top.put((byte) 12).put((byte) 30).put((byte) 29).putInt(charset).put((byte) 15).put((byte) 29).putInt(glyphs).put((byte) 17)
+                .put((byte) 29).putInt(dictionaries).put((byte) 12).put((byte) 36).put((byte) 29).putInt(choice).put((byte) 12).put((byte) 37)
+                .array();
     }
 
     private static byte[] index(int count, byte[] entry) {

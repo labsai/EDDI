@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
@@ -1577,25 +1578,29 @@ class CascadingModelExecutor {
         var started = new AtomicBoolean();
         var unwound = new CountDownLatch(1);
         Future<StepResult> future = TIMEOUT_EXECUTOR
-                .submit(OrgPropagation.wrap(Context.current().wrap(callerIdentityContext.propagate(RetryObserver.propagate(() -> {
-                    started.set(true);
-                    try {
-                        if (useAgentMode) {
-                            return executeAgentModeStep(chatModel, messages, systemMessage, evaluationStrategy, task, memory, agentOrchestrator,
-                                    judgeModel,
-                                    heuristicConfig, jsonPolicy, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carriedToolExchange,
-                                    stepExchange,
-                                    recovery);
-                        } else {
-                            return executeLegacyModeStep(chatModel, streamingModel, stepModel, eventSink, messages, systemMessage, evaluationStrategy,
-                                    task,
-                                    judgeModel,
-                                    heuristicConfig, jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
-                        }
-                    } finally {
-                        unwound.countDown();
-                    }
-                })))));
+                .submit(OrgPropagation
+                        .wrap(Context.current().wrap(callerIdentityContext.propagate(RetryObserver.propagate(ExtractionPool.carryUser(() -> {
+                            started.set(true);
+                            try {
+                                if (useAgentMode) {
+                                    return executeAgentModeStep(chatModel, messages, systemMessage, evaluationStrategy, task, memory,
+                                            agentOrchestrator,
+                                            judgeModel,
+                                            heuristicConfig, jsonPolicy, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes,
+                                            carriedToolExchange,
+                                            stepExchange,
+                                            recovery);
+                                } else {
+                                    return executeLegacyModeStep(chatModel, streamingModel, stepModel, eventSink, messages, systemMessage,
+                                            evaluationStrategy,
+                                            task,
+                                            judgeModel,
+                                            heuristicConfig, jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
+                                }
+                            } finally {
+                                unwound.countDown();
+                            }
+                        }))))));
 
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);

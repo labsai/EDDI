@@ -103,3 +103,44 @@ Found by the review of the entry above, and older than it.
 [`BoundedPdfLoader.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/BoundedPdfLoader.java),
 [`ExtractionPool.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/ExtractionPool.java).
 Docs: [rag.md](../rag.md), [security.md](../security.md), [upgrading-from-6.5.md](../upgrading-from-6.5.md).
+
+## 🔒 fix(ingestion): bound what PDFBox makes of a PDF's objects, not only the objects (2027-01-02)
+
+**Repo:** EDDI (`fix/ingestion-hostile-file-bounds`)
+
+A third review ended a server of 2304 MB with five more small PDFs, the smallest 771 bytes. The objects were counted; what
+PDFBox builds from them was not.
+
+### What changed
+
+- **A page pays for each resource it uses** (`PdfResourceUse`): before an instruction that makes PDFBox build a font, a colour or a
+  drawing state, everything that resource reaches is charged, again for each resource that reaches it. Forty fonts over one
+  list cost forty lists.
+- **Lists that cannot be long are refused:** `/Widths` and `/Differences` past 4,096 entries.
+- **Sizes a file states are checked before PDFBox allocates by them:** sampled functions, inks, profile components, the indexes of
+  compact fonts, the parts of Type 1 fonts, the codes of character maps, maps of glyphs.
+- **Glyph programs are followed before they are written out** (`PdfGlyphPrograms`). Forty subroutines that call each other twice
+  took any heap, also in text extraction. Found while looking for more of the kind, like the clip, the dash pattern, the
+  article threads and the overlapping character maps.
+- **The renderer draws less:** no shadings of triangles or patches, no annotations without a picture of their own, no clips of
+  text, and the box around a clip of more than 300 parts. A page with a colour that cannot be built is not rendered.
+- **Page slices are saved without object streams.** To pack them, PDFBox lists what the pages reach once for every way that
+  leads there, which thirty small objects can make a billion.
+- **Vector figures are found from shapes alone.** That pass no longer builds fonts and colours.
+- **The limit per user on the chat's PDF threads holds inside tools and cascade steps**, which run on threads the log context
+  does not reach.
+- A page count over 10,000, which a file may simply claim, is stored as 10,000 at chat upload.
+- Every hostile file is now read all ten ways EDDI opens a PDF, the renderer, slices and windows included, in `PdfHeapTest`.
+
+### Left open
+
+- **The bound is a best effort against a parser EDDI does not control.** The kinds of file known to fill the heap are closed; a new
+  one can still do it. The lasting fix is to read untrusted files in a separate process with a small heap of its own, so that
+  running out of memory ends that process and not the server. It is a project of its own.
+- Two users together can hold both chat PDF threads; on a 1 GB heap one can.
+
+**Files:** [`PdfResourceUse.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfResourceUse.java),
+[`PdfGlyphPrograms.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfGlyphPrograms.java),
+[`PdfFontGuard.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfFontGuard.java),
+[`DeadlinePageDrawer.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/DeadlinePageDrawer.java).
+Docs: [security.md](../security.md), [rag.md](../rag.md), [document-handover.md](../document-handover.md).

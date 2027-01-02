@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.modules.ingestion.extract.PdfLogLimit;
 import io.quarkus.logging.LoggingFilter;
 import org.jboss.logmanager.ExtLogRecord;
 import org.jboss.logmanager.ExtLogRecord.FormatStyle;
@@ -15,7 +16,6 @@ import java.util.Map;
 import java.util.logging.Filter;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import ai.labs.eddi.modules.ingestion.extract.PdfLogLimit;
 
 /**
  * Quarkus-native logging filter that intercepts every log record in the JBoss

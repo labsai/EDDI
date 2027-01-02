@@ -343,7 +343,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
         if (glyphsLeft < 0) {
             return;
         }
-        PdfStructure.pageStarts();
+        PdfResourceUse.pageStarts(page, false);
         ignoredSaves = 0;
         chargePageContents(page);
         try {
@@ -447,6 +447,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
         }
         long held = PdfStructure.operatorStarts();
         try {
+            PdfResourceUse.use(getResources(), operator, operands, false);
             super.processOperator(operator, operands);
         } finally {
             PdfStructure.operatorEnds(held);

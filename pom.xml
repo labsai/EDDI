@@ -566,6 +566,12 @@
             <artifactId>langchain4j-vertex-ai</artifactId>
             <version>${langchain4j-beta.version}</version>
         </dependency>
+        <!-- When this version changes, run PdfHeapTest and PdfHostileStructureTest.
+             The bounds on hostile PDFs reach into PDFBox: private fields
+             (COSParser.bruteForceParser, COSName.nameMap, Operator.operators,
+             FilterFactory.filters) and which class asks for a stream, read from the
+             call stack (BoundedPdfLoader). A change there compiles, and can silently
+             stop a bound from counting; those tests are what shows it. -->
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>

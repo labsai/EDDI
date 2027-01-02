@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.RequestBodyLimitGuard;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import ai.labs.eddi.modules.llm.impl.DocumentUploadPolicy;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
@@ -959,7 +960,8 @@ public class RestAttachmentUpload {
         try {
             int pages = pageCounter.extractPdfInfo(bytes, Instant.now().plus(PAGE_COUNT_TIME), ownerUserId).numberOfPages();
             if (pages > 0) {
-                attachmentStore.setPageCount(attachment.storageRef(), pages);
+                // what the file claims, which may be anything; no reader goes past the cap
+                attachmentStore.setPageCount(attachment.storageRef(), Math.min(pages, PdfWindowReader.DEFAULT_MAX_PAGES));
             }
         } catch (AttachmentExtractionException | RuntimeException e) {
             LOGGER.debugf("The page count of an uploaded PDF could not be recorded: %s", e.getClass().getSimpleName());

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.impl.ToolOutcomeClassifier;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
@@ -945,6 +946,8 @@ public class ToolExecutionService {
         // An approved call's dispatch-time self-ungating check must follow it onto
         // the timeout executor's thread, or it silently stops applying there.
         work = ApprovedCallScope.propagate(work);
+        // The threads PDFs are read on are shared out by user.
+        work = ExtractionPool.carryUser(work);
         return Context.current().wrap(work);
     }
 

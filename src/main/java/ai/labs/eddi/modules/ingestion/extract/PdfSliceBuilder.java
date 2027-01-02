@@ -9,10 +9,12 @@ import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.multipdf.Splitter;
+import org.apache.pdfbox.pdfwriter.compress.CompressParameters;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.jboss.logging.Logger;
 
+import java.io.BufferedOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -211,8 +213,11 @@ public class PdfSliceBuilder {
                     throw new UnreadableDocumentException("The pages of this PDF could not be copied.");
                 }
                 requireBefore(deadline);
-                try (OutputStream out = new CappedOutputStream(Files.newOutputStream(file), maxBytes)) {
-                    parts.get(0).save(out);
+                try (OutputStream out = new CappedOutputStream(new BufferedOutputStream(Files.newOutputStream(file)), maxBytes)) {
+                    // Packed into object streams, PDFBox would first list everything the pages
+                    // reach, once for every way that leads there: thirty objects that each name
+                    // the next one twice are 2^30 entries.
+                    parts.get(0).save(out, CompressParameters.NO_COMPRESSION);
                 } catch (OverLimit e) {
                     throw new SliceTooLargeException(e.maxBytes);
                 }

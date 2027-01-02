@@ -31,6 +31,7 @@ import org.apache.pdfbox.pdfparser.PDFStreamParser;
 import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.font.PDCIDFont;
 import org.apache.pdfbox.pdmodel.font.PDCIDFontType0;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDFontLike;
@@ -646,6 +647,12 @@ public final class BoundedPdfLoader {
      * claims.
      */
     private static final class CountedStream extends COSStream {
+        /** What a byte of a Type 1 program becomes: its parser keeps every token. */
+        private static final int TYPE1_COST = 8;
+
+        /** Two bytes for each of 65,536 CIDs. */
+        private static final int MAX_GLYPH_MAP = 131_072;
+
         private final BoundedDocument document;
         private final long startPosition;
 
@@ -695,8 +702,21 @@ public final class BoundedPdfLoader {
         public COSInputStream createInputStream(DecodeOptions options) throws IOException {
             if (askedBy(PDType1Font.class)) {
                 try (COSInputStream program = super.createInputStream(options)) {
-                    PdfFontGuard.requireSaneType1(program.readAllBytes(), getInt(COSName.LENGTH1));
+                    byte[] bytes = program.readAllBytes();
+                    document.structure.page((long) bytes.length * TYPE1_COST);
+                    PdfFontGuard.requireSaneType1(bytes, getInt(COSName.LENGTH1));
                 }
+            } else if (askedBy(PDCIDFont.class)) {
+                // the map from CIDs to glyphs, read into numbers for each font
+                long before = PdfDecodeBudget.remaining();
+                COSInputStream map = super.createInputStream(options);
+                long bytes = Math.max(before - PdfDecodeBudget.remaining(), getLength());
+                if (bytes > 2L * MAX_GLYPH_MAP) {
+                    map.close();
+                    throw new IOException("The font's map of glyphs has more entries than there are glyphs");
+                }
+                document.structure.page(3 * bytes);
+                return map;
             }
             return super.createInputStream(options);
         }

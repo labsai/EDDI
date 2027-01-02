@@ -11,9 +11,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Random;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 
@@ -37,12 +39,12 @@ public final class HostilePdfs {
     /** Every one that must be refused when its text is read, by name. */
     public static Map<String, byte[]> refused() {
         Map<String, byte[]> files = new LinkedHashMap<>();
-        String arrays = "[" + "[]".repeat(31 * MB) + "]";
-        files.put("arrays in one operator", content("BT /F 12 Tf [" + "[]".repeat(20 * MB) + "] TJ ET " + HI));
-        files.put("dictionaries in one operator", content("/A <</b[" + "<<>>".repeat(14 * MB) + "]>> BDC EMC " + HI));
+        String arrays = "[" + "[]".repeat(12 * MB) + "]";
+        files.put("arrays in one operator", content("BT /F 12 Tf [" + "[]".repeat(12 * MB) + "] TJ ET " + HI));
+        files.put("dictionaries in one operator", content("/A <</b[" + "<<>>".repeat(8 * MB) + "]>> BDC EMC " + HI));
         files.put("arrays in a property list", content("/A <</b" + arrays + ">> BDC EMC " + HI));
-        files.put("numbers before one operator", content("1.5 ".repeat(15 * MB) + "Td " + HI));
-        files.put("strings before one operator", content("()".repeat(31 * MB) + "Td " + HI));
+        files.put("numbers before one operator", content("1.5 ".repeat(12 * MB) + "Td " + HI));
+        files.put("strings before one operator", content("()".repeat(20 * MB) + "Td " + HI));
         files.put("behind an inline image", content("BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI /A <</b" + arrays + ">> BDC EMC " + HI));
         files.put("in a form", form("/A <</b" + arrays + ">> BDC EMC"));
         files.put("beside the catalog in an object stream", objectStream("1 0 6 " + (CATALOG.length() + 1) + " ", 2, CATALOG + " " + arrays,
@@ -57,7 +59,18 @@ public final class HostilePdfs {
                 + IntStream.range(0, 100).mapToObj(i -> "<%08x> <%08x> <0041>\n".formatted((block * 100 + i) << 8, ((block * 100 + i) << 8) + 255))
                         .collect(Collectors.joining())
                 + "endbfrange\n").collect(Collectors.joining())));
-        files.put("arrays in a character map", cidFont("", MAP + "/a [" + "[] ".repeat(20 * MB) + "] def"));
+        files.put("a million changes to one encoding", fonts(1, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences 6 0 R>>>>",
+                "[0" + "/a".repeat(MB) + "]"));
+        files.put("forty fonts with the same million widths", fonts(40,
+                "<</Type/Font/Subtype/TrueType/BaseFont/Foo/FirstChar 0/LastChar 255/Widths 6 0 R>>", "[" + "1 ".repeat(MB) + "]"));
+        files.put("twenty thousand fonts on a page", fonts(20_000, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding 6 0 R>>",
+                "<</Differences[0" + IntStream.range(0, 256).mapToObj(i -> "/g" + i).collect(Collectors.joining()) + "]>>"));
+        files.put("a dash pattern of a million lengths in every saved state", resources("/ExtGState<</G 6 0 R>>", "q /G gs ".repeat(60),
+                "<</D[7 0 R 0]>>", "[" + "1 ".repeat(2 * MB) + "]"));
+        files.put("a page in a million article threads", file("", false, CATALOG, PAGES, page("").replace("/Contents", "/B 6 0 R/Contents"),
+                stream("", HI), FONT, "[" + "7 0 R ".repeat(2 * MB) + "]", "<</R[0 0 9 9]>>"));
+        files.put("thirty character maps that name every code", trueType(30, 17, 65_535));
+        files.put("arrays in a character map", cidFont("", MAP + "/a [" + "[] ".repeat(12 * MB) + "] def"));
         return files;
     }
 
@@ -67,7 +80,80 @@ public final class HostilePdfs {
         files.put("nine million saved states", content("q ".repeat(9 * MB) + HI));
         files.put("a font of two billion subroutines", type1("/Subrs 2000000000 array\n"));
         files.put("a font whose character maps are all the same one", trueType(2_000));
+        files.put("a character map that names the same codes again and again", trueType(1, 300_000, 65_000));
+        files.put("glyphs whose subroutines call each other twice", subroutines(40));
         return files;
+    }
+
+    /**
+     * Those that are harmless until the page is drawn, and the ones a drawing must
+     * do without: nothing else is wrong with the page.
+     */
+    public static Map<String, byte[]> drawnInPart() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        for (int type = 4; type <= 7; type++) {
+            files.put("a shading of type " + type, resources("/Shading<</S 6 0 R>>", "/S sh ", mesh(type)));
+        }
+        files.put("a pattern of a shading of patches", resources("/Pattern<</P 6 0 R>>", "/Pattern cs /P scn 0 0 300 300 re f 0 g ",
+                "<</PatternType 2/Shading 7 0 R>>", mesh(7)));
+        Random random = new Random(3);
+        files.put("a clip of lines that all cross", content("100 100 m " + random.ints(10_000, 0, 200).mapToObj(String::valueOf)
+                .collect(Collectors.joining(" ")).replaceAll("(\\d+ \\d+)( |$)", "$1 l ") + "W n " + HI));
+        files.put("a clip of text", content("BT /F 90 Tf 7 Tr " + "1 0 0 1 20 20 Tm (@&$) Tj ".repeat(2_000) + "ET " + HI));
+        files.put("thirty functions that each name the next one twice", coloured("[/Separation/X/DeviceRGB 6 0 R]", "0.5", Stream.concat(
+                IntStream.range(0, 30).mapToObj(i -> "<</FunctionType 3/Domain[0 1]/Functions[%1$d 0 R %1$d 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>"
+                        .formatted(7 + i)),
+                Stream.of("<</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0]/C1[1 1 1]>>")).toArray(String[]::new)));
+        files.put("a cloud of endless small arcs", annotations("<</Type/Annot/Subtype/Square/Rect[0 0 200 200]/C[1 0 0]/BE<</S/C/I 0.0000001>>"
+                + "/BS<</W 0.0000001>>>>"));
+        return files;
+    }
+
+    /** Those that are not drawn at all, as a part of them could not be. */
+    public static Map<String, byte[]> notDrawn() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("a sampled function of half a billion samples", coloured("[/Separation/X/DeviceRGB 6 0 R]", "0.5",
+                stream("/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1]/Size[500000000]/BitsPerSample 8", "x")));
+        files.put("a sampled function of 28 inputs", coloured("[/DeviceN[" + "/a".repeat(28) + "]/DeviceRGB 6 0 R]", "0.5 ".repeat(28),
+                stream("/FunctionType 0/Domain[" + "0 1 ".repeat(28) + "]/Range[0 1 0 1 0 1]/Size[" + "2 ".repeat(28) + "]/BitsPerSample 8", "x")));
+        files.put("a function that is a program of megabytes", coloured("[/Separation/X/DeviceRGB 6 0 R]", "0.5",
+                stream("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", "{" + "{}".repeat(8 * MB) + "}")));
+        files.put("a colour of a million inks", coloured("[/Indexed[/DeviceN 6 0 R/DeviceRGB 7 0 R]255(abc)]", "0",
+                "[" + "/a ".repeat(MB / 8) + "]", "<</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0]/C1[1 1 1]>>"));
+        files.put("a profile of a billion components", coloured("[/ICCBased 6 0 R]", "0", stream("/N 1000000000", "x")));
+        return files;
+    }
+
+    private static String mesh(int type) {
+        return stream("/ShadingType " + type + "/ColorSpace/DeviceGray/BitsPerCoordinate 1/BitsPerComponent 1/BitsPerFlag 2/VerticesPerRow 2"
+                + "/Decode[0 200 0 200 0 1]", "\25\0*".repeat(8 * MB));
+    }
+
+    private static byte[] coloured(String space, String colour, String... objects) {
+        return resources("/ColorSpace<</C " + space + ">>", "/C cs " + colour + " scn 0 0 100 100 re f ", objects);
+    }
+
+    /**
+     * A page with these resources, drawn before its text; the objects are 6, 7, …
+     */
+    private static byte[] resources(String resources, String content, String... objects) {
+        return file("", false, Stream.concat(Stream.of(CATALOG, PAGES, page(resources), stream("", content + HI), FONT), Stream.of(objects))
+                .toArray(String[]::new));
+    }
+
+    private static byte[] annotations(String annotation) {
+        return file("", false, CATALOG, PAGES, page("").replace("/Contents", "/Annots[6 0 R]/Contents"), stream("", HI), FONT, annotation);
+    }
+
+    /**
+     * A page with this font many times over, each an object of its own; 6 is what
+     * they share.
+     */
+    private static byte[] fonts(int count, String font, String shared) {
+        String names = IntStream.range(0, count).mapToObj(i -> "/F" + i + " " + (7 + i) + " 0 R").collect(Collectors.joining());
+        String content = IntStream.range(0, count).mapToObj(i -> "q BT /F" + i + " 12 Tf (hi) Tj ET ").collect(Collectors.joining());
+        return file("", false, Stream.concat(Stream.of(CATALOG, PAGES, page("").replace("/F 5 0 R", names), stream("", content), FONT, shared),
+                Stream.generate(() -> font).limit(count)).toArray(String[]::new));
     }
 
     /** A PDF whose page has this content, compressed. */
@@ -81,12 +167,24 @@ public final class HostilePdfs {
     }
 
     static byte[] trueType(int characterMaps) {
+        return trueType(characterMaps, 1, 65_500);
+    }
+
+    /**
+     * Its character maps are all the same one, of this many ranges: one after the
+     * other if they all fit, else the same again.
+     */
+    static byte[] trueType(int characterMaps, int ranges, int codes) {
         int glyphs = 65_535;
-        ByteBuffer map = ByteBuffer.allocate(4 + 8 * characterMaps + 28).putShort((short) 0).putShort((short) characterMaps);
+        ByteBuffer map = ByteBuffer.allocate(4 + 8 * characterMaps + 16 + 12 * ranges).putShort((short) 0).putShort((short) characterMaps);
         for (int i = 0; i < characterMaps; i++) {
             map.putShort((short) 3).putShort((short) 10).putInt(4 + 8 * characterMaps);
         }
-        map.putShort((short) 12).putShort((short) 0).putInt(28).putInt(0).putInt(1).putInt(0x10000).putInt(0x10000 + 65_500).putInt(0);
+        map.putShort((short) 12).putShort((short) 0).putInt(16 + 12 * ranges).putInt(0).putInt(ranges);
+        for (int i = 0; i < ranges; i++) {
+            int first = ranges <= 17 ? i * (codes + 1) : 0;
+            map.putInt(first + (ranges == 1 ? 0x10000 : 0)).putInt(Math.min(0x10FFFF, first + codes - 1 + (ranges == 1 ? 0x10000 : 0))).putInt(0);
+        }
         ByteBuffer head = ByteBuffer.allocate(54).putInt(0x10000).putInt(0).putInt(0).putInt(0x5F0F3CF5).putShort((short) 0).putShort((short) 1000);
         ByteBuffer metrics = ByteBuffer.allocate(36).putInt(0x10000).putShort(34, (short) 1);
         ByteBuffer most = ByteBuffer.allocate(32).putInt(0x10000).putShort((short) glyphs);
@@ -111,24 +209,51 @@ public final class HostilePdfs {
                 stream("/Length1 " + program.length(), program));
     }
 
+    /**
+     * A Type 1 font without widths, so that its glyphs are measured: each of these
+     * subroutines calls the next one twice.
+     */
+    static byte[] subroutines(int count) {
+        StringBuilder subroutines = new StringBuilder("/Subrs " + (count + 1) + " array\n");
+        for (int i = 0; i <= count; i++) {
+            String call = (char) (i + 1 + 139) + "\n";
+            String program = encrypted("\0\0\0\0" + (i < count ? call + call : "\u00bd\u00bd\5".repeat(20)) + "\13", 4_330);
+            subroutines.append("dup ").append(i).append(' ').append(program.length()).append(" RD ").append(program).append(" NP\n");
+        }
+        // hsbw, a move, the first subroutine, closepath and endchar
+        String glyph = encrypted("\0\0\0\0\u008b\u00ef\15\u008b\u008b\25\u008b\n\11\16", 4_330);
+        String glyphs = Stream.of(".notdef", "h", "i").map(name -> "/" + name + " " + glyph.length() + " RD " + glyph + " ND\n")
+                .collect(Collectors.joining());
+        return type1(subroutines + "ND\n2 index /CharStrings 3 dict dup begin\n" + glyphs + "end\nend\nreadonly put\n", "");
+    }
+
     static byte[] type1(String subroutines) {
+        return type1(subroutines + "dup 0 1 RD a NP\nND\n2 index /CharStrings 1 dict dup begin\n/.notdef 5 RD aaaaa ND\nend\nend\nreadonly put\n",
+                "/FirstChar 0/LastChar 1/Widths[1 1]");
+    }
+
+    private static String encrypted(String plain, int start) {
+        byte[] bytes = latin1(plain);
+        int key = start;
+        for (int i = 0; i < bytes.length; i++) {
+            int cipher = (bytes[i] ^ key >> 8) & 0xFF;
+            bytes[i] = (byte) cipher;
+            key = (cipher + key) * 52_845 + 22_719 & 0xFFFF;
+        }
+        return new String(bytes, StandardCharsets.ISO_8859_1);
+    }
+
+    private static byte[] type1(String programs, String widths) {
         String clear = "%!PS-AdobeFont-1.0: ABC 1.0\n12 dict begin\n/FontInfo 1 dict dup begin\nend readonly def\n/FontName /ABC def\n"
                 + "/PaintType 0 def\n/FontType 1 def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding StandardEncoding def\n"
                 + "/FontBBox {0 0 1 1} readonly def\ncurrentdict end\ncurrentfile eexec\n";
-        byte[] secret = latin1("\0\0\0\0dup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {def} def\n"
-                + "/NP {put} def\n/BlueValues [] def\n/password 5839 def\n" + subroutines + "dup 0 1 RD a NP\nND\n"
-                + "2 index /CharStrings 1 dict dup begin\n/.notdef 5 RD aaaaa ND\nend\nend\nreadonly put\n");
-        int key = 55_665;
-        for (int i = 0; i < secret.length; i++) {
-            int cipher = (secret[i] ^ key >> 8) & 0xFF;
-            secret[i] = (byte) cipher;
-            key = (cipher + key) * 52_845 + 22_719 & 0xFFFF;
-        }
+        String secret = encrypted("\0\0\0\0dup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n"
+                + "/ND {def} def\n/NP {put} def\n/BlueValues [] def\n/password 5839 def\n" + programs, 55_665);
         return file("", false, CATALOG, PAGES, page(""), stream("", HI),
-                "<</Type/Font/Subtype/Type1/BaseFont/ABC/FirstChar 0/LastChar 1/Widths[1 1]"
-                        + "/FontDescriptor<</Type/FontDescriptor/FontName/ABC/Flags 4/FontBBox[0 0 1 1]/FontFile 6 0 R>>>>",
-                stream("/Length1 " + clear.length() + "/Length2 " + secret.length + "/Length3 0",
-                        clear + new String(secret, StandardCharsets.ISO_8859_1)));
+                "<</Type/Font/Subtype/Type1/BaseFont/ABC" + widths
+                        + "/FontDescriptor<</Type/FontDescriptor/FontName/ABC/Flags 32/FontBBox[0 0 1 1]/FontFile 6 0 R>>>>",
+                stream("/Length1 " + clear.length() + "/Length2 " + secret.length() + "/Length3 0",
+                        clear + secret));
     }
 
     static byte[] cidFont(String widths, String characterMap, String... more) {

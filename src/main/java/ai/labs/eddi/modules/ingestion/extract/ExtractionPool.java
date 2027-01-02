@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.engine.org.OrgPropagation;
+import org.jboss.logging.MDC;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -21,7 +22,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
-import org.jboss.logging.MDC;
 
 /**
  * The threads an uploaded or listed file is parsed on: a small, fixed number of
@@ -155,10 +155,37 @@ public final class ExtractionPool {
         }
     }
 
-    /** The user the current thread's log context names, if any. */
+    /** Set where work is handed to a thread the log context does not reach. */
+    private static final ThreadLocal<String> USER = new ThreadLocal<>();
+
+    /**
+     * Whose turn the current thread works on, if it is known: the log context says
+     * it on the turn's own thread, {@link #carryUser} on those it hands work to.
+     */
     public static String currentUser() {
-        Object user = MDC.get("userId");
+        Object user = USER.get() == null ? MDC.get("userId") : USER.get();
         return user == null ? null : user.toString();
+    }
+
+    /** {@code work}, which knows the user of this thread on any other. */
+    public static <T> Callable<T> carryUser(Callable<T> work) {
+        String user = currentUser();
+        if (user == null) {
+            return work;
+        }
+        return () -> {
+            String before = USER.get();
+            USER.set(user);
+            try {
+                return work.call();
+            } finally {
+                if (before == null) {
+                    USER.remove();
+                } else {
+                    USER.set(before);
+                }
+            }
+        };
     }
 
     private synchronized void enter(String user, long end) {
