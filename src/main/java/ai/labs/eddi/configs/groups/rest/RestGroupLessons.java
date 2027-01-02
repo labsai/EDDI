@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -175,7 +176,8 @@ public class RestGroupLessons implements IRestGroupLessons {
             // A reschedule replaces the schedule, and the taint is sticky across it as
             // across any edit (RestScheduleStore.updateSchedule): read before the
             // delete, so a failed read leaves the old schedule in place.
-            String storedOrigin = scheduleStore.readScheduleByName(name).map(stored -> TurnOrigin.fromMetadata(stored.getMetadata())).orElse(null);
+            Optional<ScheduleConfiguration> replaced = scheduleStore.readScheduleByName(name);
+            String storedOrigin = replaced.map(stored -> TurnOrigin.fromMetadata(stored.getMetadata())).orElse(null);
             scheduleStore.deleteSchedulesByName(name);
 
             String principal = principal();
@@ -191,9 +193,14 @@ public class RestGroupLessons implements IRestGroupLessons {
             schedule.setCreatedAt(Instant.now());
             // Tainted when a mail-started turn schedules it, or scheduled the one it
             // replaces (email plan v3 §5.3).
-            schedule.setMetadata(TurnOrigin.stampMetadata(Map.of(LessonConsolidationService.METADATA_TYPE_KEY,
-                    LessonConsolidationService.METADATA_TYPE_CONSOLIDATION, LessonConsolidationService.METADATA_GROUP_ID_KEY, groupId),
-                    TurnOrigin.combine(storedOrigin, TurnOrigin.current())));
+            Map<String, Object> metadata = Map.of(LessonConsolidationService.METADATA_TYPE_KEY,
+                    LessonConsolidationService.METADATA_TYPE_CONSOLIDATION, LessonConsolidationService.METADATA_GROUP_ID_KEY, groupId);
+            // Replacing somebody's schedule is an edit of it, not a booking: a mail's turn
+            // may not remove it afterwards either.
+            metadata = replaced.isPresent()
+                    ? TurnOrigin.keepBooked(metadata, replaced.get().getMetadata())
+                    : TurnOrigin.stampBooked(metadata, TurnOrigin.current());
+            schedule.setMetadata(TurnOrigin.stampMetadata(metadata, TurnOrigin.combine(storedOrigin, TurnOrigin.current())));
             String id = scheduleStore.createSchedule(schedule);
             return Response.status(Response.Status.CREATED)
                     .entity(Map.of("scheduleId", id, "cronExpression", schedule.getCronExpression(), "timeZone",
@@ -216,6 +223,11 @@ public class RestGroupLessons implements IRestGroupLessons {
     public Response unschedule(String groupId) {
         try {
             requireGroupAccess(groupId, AccessLevel.EDIT);
+            if (TurnOrigin.current() != null && scheduleStore.readScheduleByName(SCHEDULE_NAME_PREFIX + groupId)
+                    .filter(stored -> !TurnOrigin.mayStopSchedule(stored.getMetadata())).isPresent()) {
+                return Response.status(Response.Status.FORBIDDEN)
+                        .entity(Map.of("error", EscalationGuard.SCHEDULE_REFUSAL, "errorCode", "EMAIL_ORIGIN")).build();
+            }
             int removed = scheduleStore.deleteSchedulesByName(SCHEDULE_NAME_PREFIX + groupId);
             return removed > 0 ? Response.noContent().build() : error(Response.Status.NOT_FOUND, "No consolidation schedule exists for this group");
         } catch (IResourceStore.ResourceNotFoundException e) {

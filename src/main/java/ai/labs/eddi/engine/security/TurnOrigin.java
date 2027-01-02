@@ -59,6 +59,13 @@ public final class TurnOrigin {
     public static final String CONTEXT_KEY = "turnOrigin";
 
     /**
+     * The metadata key of a schedule that a tainted turn <em>created</em>, next to
+     * {@link #CONTEXT_KEY}, which a schedule also gets when a tainted turn only
+     * touches it. Decides {@link #mayStopSchedule}.
+     */
+    public static final String BOOKED_KEY = "turnOriginBooked";
+
+    /**
      * The request header every outbound request of a tainted turn carries the taint
      * in — httpcalls, {@code OutboundHttp}, MCP, A2A, the internal loopback — to
      * EDDI's own API and to third-party APIs alike. It tells a third party no more
@@ -389,6 +396,49 @@ public final class TurnOrigin {
         Map<String, Object> stamped = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
         stamped.put(CONTEXT_KEY, origin);
         return stamped;
+    }
+
+    /**
+     * The metadata of a schedule being <em>created</em>: {@link #stampMetadata},
+     * and {@link #BOOKED_KEY} when {@code origin} is a taint. A {@code BOOKED_KEY}
+     * the metadata brings is dropped otherwise: only EDDI writes it.
+     */
+    public static Map<String, Object> stampBooked(Map<String, Object> metadata, String origin) {
+        Map<String, Object> stamped = stampMetadata(keepBooked(metadata, null), origin);
+        if (origin != null) {
+            stamped.put(BOOKED_KEY, origin);
+        }
+        return stamped;
+    }
+
+    /**
+     * The metadata an edit of a schedule writes: {@code edited} with the
+     * {@link #BOOKED_KEY} of {@code stored}, or without one when it has none.
+     */
+    public static Map<String, Object> keepBooked(Map<String, Object> edited, Map<String, Object> stored) {
+        Object booked = stored == null ? null : stored.get(BOOKED_KEY);
+        if (booked == null && (edited == null || !edited.containsKey(BOOKED_KEY))) {
+            return edited;
+        }
+        Map<String, Object> kept = edited == null ? new LinkedHashMap<>() : new LinkedHashMap<>(edited);
+        if (booked == null) {
+            kept.remove(BOOKED_KEY);
+        } else {
+            kept.put(BOOKED_KEY, booked);
+        }
+        return kept;
+    }
+
+    /**
+     * Whether the work on this thread may delete or stop a schedule with this
+     * stored metadata: always, unless a mail started it — then only a schedule that
+     * a mail booked. {@link #CONTEXT_KEY} does not answer that: a tainted turn that
+     * merely edits, fires or enables somebody's schedule taints it, and could stop
+     * it in a second request.
+     */
+    public static boolean mayStopSchedule(Map<String, Object> stored) {
+        Object booked = stored == null ? null : stored.get(BOOKED_KEY);
+        return current() == null || booked != null && normalise(String.valueOf(booked)) != null;
     }
 
     /**

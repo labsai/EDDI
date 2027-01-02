@@ -30,6 +30,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
@@ -2991,6 +2992,84 @@ class RestScheduleStoreTest {
 
         assertEquals(403, rest.resetPersistentConversation("r-3").getStatus());
         verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+    }
+
+    /**
+     * The taint makes what a schedule starts harmless; a schedule that is gone
+     * starts nothing. So a mail may stop only what a mail booked.
+     */
+    @Test
+    void mailTurn_mayNotDeleteOrDisableAScheduleNoMailBooked() throws Exception {
+        asAdmin("root");
+        var stored = makeCronSchedule("m-1");
+        when(scheduleStore.readSchedule("m-1")).thenReturn(stored);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEmailOriginRefusal(rest.deleteSchedule("m-1"));
+            assertEmailOriginRefusal(rest.disableSchedule("m-1"));
+        }
+        verify(scheduleStore, never()).deleteSchedule(any());
+
+        assertEquals(204, rest.deleteSchedule("m-1").getStatus(), "anybody else's turn is not affected");
+    }
+
+    /**
+     * Firing, enabling or editing taints a schedule. Were that enough, the second
+     * request could delete it.
+     */
+    @Test
+    void mailTurn_cannotTaintAScheduleFirstAndStopItThen() throws Exception {
+        asAdmin("root");
+        var stored = makeCronSchedule("m-2");
+        stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
+        when(scheduleStore.readSchedule("m-2")).thenReturn(stored);
+        var body = makeCronSchedule("m-2");
+        body.setEnabled(false);
+        body.setMetadata(new HashMap<>(Map.of(TurnOrigin.BOOKED_KEY, TurnOrigin.EMAIL)));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEmailOriginRefusal(rest.deleteSchedule("m-2"));
+            assertEquals(200, rest.updateSchedule("m-2", body).getStatus());
+        }
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("m-2"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey(TurnOrigin.BOOKED_KEY), "an edit cannot claim the booking");
+        assertTrue(written.getValue().isEnabled(), "and a PUT never disables");
+    }
+
+    @Test
+    void mailTurn_mayCancelTheScheduleItBooked() throws Exception {
+        asAdmin("root");
+        when(scheduleStore.createSchedule(any())).thenReturn("m-3");
+        var booked = makeCronSchedule(null);
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(201, rest.createSchedule(booked).getStatus());
+            when(scheduleStore.readSchedule("m-3")).thenReturn(booked);
+
+            assertEquals(204, rest.deleteSchedule("m-3").getStatus());
+        }
+        verify(scheduleStore).deleteSchedule("m-3");
+    }
+
+    @Test
+    void mailTurn_mayNotTouchAnApprovalTimeoutWhoeverBookedIt() throws Exception {
+        asAdmin("root");
+        var timeout = makeCronSchedule("m-4");
+        timeout.setMetadata(new HashMap<>(Map.of("hitlType", "hitl_timeout", TurnOrigin.BOOKED_KEY, TurnOrigin.EMAIL)));
+        when(scheduleStore.readSchedule("m-4")).thenReturn(timeout);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEmailOriginRefusal(rest.deleteSchedule("m-4"));
+            assertEmailOriginRefusal(rest.disableSchedule("m-4"));
+            assertEmailOriginRefusal(rest.updateSchedule("m-4", makeCronSchedule("m-4")));
+        }
+        verify(scheduleStore, never()).updateSchedule(any(), any());
+    }
+
+    private static void assertEmailOriginRefusal(Response response) {
+        assertEquals(403, response.getStatus());
+        assertEquals("EMAIL_ORIGIN", ((Map<?, ?>) response.getEntity()).get("errorCode"));
     }
 
     @Test

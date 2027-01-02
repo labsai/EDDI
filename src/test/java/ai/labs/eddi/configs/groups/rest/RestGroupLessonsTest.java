@@ -228,6 +228,21 @@ class RestGroupLessonsTest {
     }
 
     @Test
+    void aMailsTurnUnschedulesOnlyWhatAMailBooked() throws Exception {
+        var theirs = new ScheduleConfiguration();
+        var booked = new ScheduleConfiguration();
+        booked.setMetadata(TurnOrigin.stampBooked(null, TurnOrigin.EMAIL));
+        when(schedules.readScheduleByName(anyString())).thenReturn(Optional.of(theirs), Optional.of(booked));
+        when(schedules.deleteSchedulesByName(anyString())).thenReturn(1);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(403, rest.unschedule(GROUP).getStatus());
+            verify(schedules, never()).deleteSchedulesByName(anyString());
+            assertEquals(204, rest.unschedule(GROUP).getStatus());
+        }
+    }
+
+    @Test
     void unschedulingIs404WhenThereIsNone() throws Exception {
         when(schedules.deleteSchedulesByName(anyString())).thenReturn(0, 1);
         assertEquals(404, rest.unschedule(GROUP).getStatus());

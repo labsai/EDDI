@@ -971,12 +971,27 @@ node runs 6.8, and take them out of use before a rollback.
 
 ### Email-started turns are refused more administration endpoints
 
-*Affects agents an email integration reaches, when an HTTP call or MCP tool of theirs administers this deployment.* A
-turn a mail started can no longer change quotas, model prices, team budget transfers, cost counters or Discord commands
-at all, and needs a person's [approval](email-integration.md#a-mail-cannot-change-its-own-rules) for the other
-administration endpoints (branding, cluster, alert rules, GDPR, prompt snippets, a resource's name and description, …).
-Saving an email integration is refused when a target agent holds one of the newly guarded tools or calls by name. The
-check looks at the path, not the host, so a call to another system with the same path is refused at runtime too.
+*Affects agents an email integration reaches, when an HTTP call or MCP tool of theirs administers this deployment.* For
+a turn a mail started there are now [two classes of refused calls](email-integration.md#a-mail-cannot-change-its-own-rules):
+
+- **Never:** quotas, model prices, team budget transfers, cost counters, Discord commands, the state reset, health
+  report links.
+- **Only when a person approved that call:** other administration (branding, cluster, alert rules, GDPR, prompt
+  snippets, a resource's name and description, a team library's settings, …), and exporting or deleting a user's data.
+
+A mail can also no longer delete or stop a schedule, team cadence or lesson consolidation that no mail booked, nor
+change an approval timeout. A check-back that a mail booked before this upgrade can no longer be cancelled by a mail's
+HTTP call; cancel it in the Manager.
+
+What to expect:
+
+- Existing integrations keep running, and only the single call is refused. They also stay editable: saving inspects
+  only the targets that the save adds or repoints.
+- Adding a target whose agent holds a call or tool of the **never** class by name is refused. If the call plainly goes
+  to another host, saving only warns, but the call is still refused at runtime for a mail's turn.
+- To keep an approval-class call working, put the tool behind a tool approval (`hitlConfig.toolApprovals`). That works
+  only for calls the model makes as tools. An HTTP or MCP call that a behavior rule triggers has no approval gate, so it
+  is always refused. Move such a call, and every never-class call, to an agent no mail reaches.
 
 ### A2A: Agent Cards of unpublished agents are no longer public
 

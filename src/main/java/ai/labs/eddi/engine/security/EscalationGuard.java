@@ -168,7 +168,7 @@ public final class EscalationGuard {
             // profile, an alert taken off the list, a user's data erased
             "upgrade_conversations", "update_agent_health_profile", "acknowledge_alert_event", "delete_user_data",
             // any named user's data handed over whole, and memories deleted for good
-            "export_user_data", "delete_user_memory", "delete_all_user_memories",
+            "export_user_data", "delete_user_memory", "delete_all_user_memories", "delete_group_conversation",
             // dynamic agents (CreateSubAgentTool, TeardownAgentTool): a created agent is
             // deployed, and a retained one outlives the discussion
             "createsubagent", "retainagent");
@@ -237,10 +237,35 @@ public final class EscalationGuard {
             List.of("admin", "gdpr", "**"),
             List.of("admin", "gdpr-subject", "**"),
             List.of("conversationstore", "conversations", "$"),
+            List.of("userconversationstore", "**"),
+            List.of("usermemorystore", "memories", "slack", "**"),
             List.of("conversationstore", "conversations", "end", "$"),
             List.of("conversationstore", "conversations", "end-inactive", "$"),
-            List.of("userconversationstore", "**"),
-            List.of("usermemorystore", "memories", "slack", "**"));
+            // a team library's settings, and moving a document into another team's library,
+            // which changes who can read it
+            List.of("documentlibrary", "teams", "**"),
+            List.of("documentlibrary", "documents", "*", "space", "$"));
+
+    /**
+     * {@code DELETE}s under the rule of {@link #CONFIG_PATHS}, for paths whose
+     * other methods stay reachable: one user's memories, properties, conversation
+     * or group discussion deleted for good. They are open to {@code eddi-user} for
+     * their own data, but an administrator's credential reaches everybody's.
+     */
+    public static final List<List<String>> CONFIG_DELETES = List.of(
+            List.of("usermemorystore", "**"),
+            List.of("propertiesstore", "**"),
+            List.of("conversationstore", "**"),
+            List.of("groups", "*", "conversations", "*", "$"));
+
+    /**
+     * Reads under the rule of {@link #CONFIG_PATHS}: the export of everything
+     * stored about one user. Every other read is left alone, because it gives the
+     * turn what the credential may see anyway, a piece at a time; this one hands a
+     * mail's turn a person's whole record in one answer.
+     */
+    public static final List<List<String>> CONFIG_READS = List.of(
+            List.of("admin", "gdpr", "*", "export", "**"));
 
     /** Methods that cannot change anything; never refused. */
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
@@ -259,6 +284,13 @@ public final class EscalationGuard {
     public static final String CONFIG_REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started may "
             + "not change agent configuration, prompts, triggers, deployments or administration settings unless a person approves that call. Gate the tool with a "
             + "tool approval (hitlConfig.toolApprovals), or make the change in the Manager.";
+
+    /**
+     * The refusal a tainted turn gets for deleting or stopping a schedule that no
+     * mail booked ({@link TurnOrigin#mayStopSchedule}).
+     */
+    public static final String SCHEDULE_REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started "
+            + "may not delete or stop a schedule that no email booked, nor change an approval timeout.";
 
     private EscalationGuard() {
     }
@@ -344,10 +376,13 @@ public final class EscalationGuard {
 
     /**
      * Whether a request with this method to this raw path writes configuration
-     * ({@link #CONFIG_PATHS}).
+     * ({@link #CONFIG_PATHS}), or is one of the {@link #CONFIG_DELETES} or
+     * {@link #CONFIG_READS}.
      */
     public static boolean isConfigRequest(String method, String rawPath) {
-        return isWrite(method) && matchesAny(CONFIG_PATHS, rawPath);
+        return isWrite(method) && matchesAny(CONFIG_PATHS, rawPath)
+                || (method == null || "DELETE".equalsIgnoreCase(method.trim())) && matchesAny(CONFIG_DELETES, rawPath)
+                || matchesAny(CONFIG_READS, rawPath);
     }
 
     private static boolean matchesToolName(String toolName, Set<String> names) {
@@ -433,16 +468,22 @@ public final class EscalationGuard {
     }
 
     /**
-     * The path's segments as a server would route them: percent-decoded until
-     * stable, backslashes read as slashes, matrix parameters ({@code ;x=y}) and
-     * empty or {@code .} segments dropped, {@code ..} applied, lower case.
+     * The path's segments as a server would route them: matrix parameters
+     * ({@code ;x=y}) cut off before anything is decoded, so a slash encoded inside
+     * one starts no segment; then percent-decoded until stable, backslashes read as
+     * slashes, empty or {@code .} segments dropped, {@code ..} applied, lower case.
      */
     static List<String> normalisedSegments(String rawPath) {
         List<String> segments = new ArrayList<>();
         if (rawPath == null || rawPath.isEmpty()) {
             return segments;
         }
-        String path = rawPath;
+        StringBuilder cut = new StringBuilder();
+        for (String raw : rawPath.replace('\\', '/').split("/")) {
+            int matrix = raw.indexOf(';');
+            cut.append('/').append(matrix >= 0 ? raw.substring(0, matrix) : raw);
+        }
+        String path = cut.toString();
         for (int i = 0; i < 3 && path.indexOf('%') >= 0; i++) {
             String decoded;
             try {

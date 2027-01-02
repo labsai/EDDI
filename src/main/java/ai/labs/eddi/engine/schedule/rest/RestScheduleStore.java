@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -328,7 +329,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // The origin taint (email plan v3 §5.3): a schedule a mail-started turn
             // creates — over httpcalls, MCP or the loopback — fires tainted. Added to
             // what the body says, never taken away by it.
-            schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.current()));
+            schedule.setMetadata(TurnOrigin.stampBooked(schedule.getMetadata(), TurnOrigin.current()));
             // ... and it fires under the email gate of the turn that created it, so the
             // mail cannot book work that later runs ungated. A gate the body names is
             // dropped (only EDDI writes one), and a tainted schedule whose turn's gate
@@ -423,6 +424,11 @@ public class RestScheduleStore implements IRestScheduleStore {
             Response systemGuard = rejectSystemSchedule(stored, "update");
             if (systemGuard != null) {
                 return systemGuard;
+            }
+
+            Response originGuard = rejectEmailOriginStop(stored, "update");
+            if (originGuard != null) {
+                return originGuard;
             }
 
             Response guard = requireAdminForHitl(stored, "update");
@@ -525,6 +531,8 @@ public class RestScheduleStore implements IRestScheduleStore {
             // an untainted conversation start.
             schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(),
                     TurnOrigin.combine(TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null), TurnOrigin.current())));
+            // Whether a mail booked it is decided once, when it is created.
+            schedule.setMetadata(TurnOrigin.keepBooked(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
             // The email gate a check-back carries is as sticky as the origin it travels
             // with.
             schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
@@ -1439,6 +1447,26 @@ public class RestScheduleStore implements IRestScheduleStore {
                 .build();
     }
 
+    /**
+     * Refuses a turn an email started to delete or disable a schedule no email
+     * booked, and to change an approval timeout at all: the taint makes what a
+     * schedule starts harmless, but a schedule that is gone starts nothing. An edit
+     * of any other schedule stays possible and taints it ({@link #updateSchedule});
+     * a {@code PUT} never changes {@code enabled}.
+     */
+    private static Response rejectEmailOriginStop(ScheduleConfiguration stored, String operation) {
+        boolean stops = "delete".equals(operation) || "disable".equals(operation);
+        boolean refused = isHitlSchedule(stored)
+                ? TurnOrigin.current() != null
+                : stops && stored != null && !TurnOrigin.mayStopSchedule(stored.getMetadata());
+        if (!refused) {
+            return null;
+        }
+        LOGGER.warnf("Refused an email-started turn to %s schedule %s", sanitize(operation), sanitize(stored.getName()));
+        return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(Map.of("error", EscalationGuard.SCHEDULE_REFUSAL, "errorCode", "EMAIL_ORIGIN")).build();
+    }
+
     /** What a stored system schedule is for, as the refusal tells the caller. */
     static String systemSchedulePurpose(ScheduleConfiguration stored) {
         return purposeOf(systemNameOf(stored));
@@ -1793,6 +1821,10 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (systemGuard != null) {
                 return systemGuard;
             }
+        }
+        Response originGuard = rejectEmailOriginStop(stored, operation);
+        if (originGuard != null) {
+            return originGuard;
         }
         boolean checkpoint = AuditCheckpointSchedules.isCheckpoint(stored.getMetadata());
         boolean libraryReaper = DocumentLibrarySchedules.isReaper(stored.getMetadata());
