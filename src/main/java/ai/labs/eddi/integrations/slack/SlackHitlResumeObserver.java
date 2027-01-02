@@ -238,15 +238,17 @@ public class SlackHitlResumeObserver {
     }
 
     /**
-     * Render a {@code slack:U123} decidedBy as a Slack mention {@code <@U123>};
-     * otherwise return it escaped ({@link SlackMrkdwn}) — it is a principal name
-     * from the identity provider, not EDDI's text, and a {@code <!channel>} in it
-     * must not broadcast. A {@code slack:} id that is not a Slack user id is
-     * escaped the same way rather than wrapped into a control sequence.
+     * Render a {@code slack:T1:U123} (or, without a workspace, {@code slack:U123})
+     * decidedBy as a Slack mention {@code <@U123>}; otherwise return it escaped
+     * ({@link SlackMrkdwn}) — it is a principal name from the identity provider,
+     * not EDDI's text, and a {@code <!channel>} in it must not broadcast. A
+     * {@code slack:} id that is not a Slack user id is escaped the same way rather
+     * than wrapped into a control sequence.
      */
     static String slackMention(String decidedBy) {
         if (decidedBy.startsWith("slack:")) {
-            String userId = decidedBy.substring("slack:".length());
+            String team = teamOf(decidedBy);
+            String userId = decidedBy.substring("slack:".length() + (team == null ? 0 : team.length() + 1));
             if (SLACK_USER_ID.matcher(userId).matches()) {
                 return "<@" + userId + ">";
             }

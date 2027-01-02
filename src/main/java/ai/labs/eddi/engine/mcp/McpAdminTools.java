@@ -149,12 +149,18 @@ public class McpAdminTools {
     public String deployAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number to deploy (required)") Integer version,
                               @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
-                                       defaultValue = "production") String environment) {
+                                       defaultValue = "production") String environment,
+                              @ToolArg(description = "Put the agent's legacy Slack connectors (its deprecated 'channels') into service? (default: false) "
+                                      + "Production only. Takes an eddi-admin. Set it only when the user asked for exactly this: whoever knows "
+                                      + "a connector's signing secret can write as any user of its Slack workspace", required = false,
+                                       defaultValue = "false") Boolean approveChannels) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("deploy_agent"));
         try {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
-            Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
+            Response response = Boolean.TRUE.equals(approveChannels)
+                    ? agentAdmin.deployAgent(env, agentId, ver, true, true, true)
+                    : agentAdmin.deployAgent(env, agentId, ver, true, true);
             int httpStatus = response != null ? response.getStatus() : 0;
             // A refusal is a coded error payload, as in undeploy_agent: otherwise the
             // "deployed" envelope would be recorded in the audit ledger as a 200.

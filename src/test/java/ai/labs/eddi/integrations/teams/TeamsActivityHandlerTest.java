@@ -98,7 +98,7 @@ class TeamsActivityHandlerTest {
         IDocumentDescriptorStore descriptorStore = mock(IDocumentDescriptorStore.class);
         when(descriptorStore.readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean())).thenReturn(descriptors);
         IDeploymentStatusReader agentAdmin = mock(IDeploymentStatusReader.class);
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, ChannelTarget> locks = mock(ICache.class);
         Map<String, ChannelTarget> lockMap = new ConcurrentHashMap<>();

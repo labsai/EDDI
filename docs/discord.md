@@ -100,8 +100,10 @@ arguments), the timeout, and three buttons — **Approve**, **Reject** and **Rev
 modal with approve/reject, a reason and, when the paused answer may be edited, the edited answer, in
 one form. The card follows the same rules as Slack's and Teams':
 
-- Only the Discord users in `platformConfig.hitlApproverUserIds` can decide. Without that list the
-  card has no buttons; decide in the Manager, Workforce, Slack, REST or MCP. Someone else's click is
+- Only the Discord users in `platformConfig.hitlApproverUserIds` can decide, and with workspaces enforced
+  only when the integration's owner may **edit** the agent
+  ([Channel approver lists](hitl.md#channel-approver-lists)); this is checked again at the click. Without
+  that list, or that right, the card has no buttons; decide in the Manager, Workforce, Slack, REST or MCP. Someone else's click is
   answered privately and changes nothing.
 - One card per pause. It is recorded for its pause before it is posted (in the approval-record store
   Slack uses, under `discord|<integration name>`), so a retried turn does not post a second one; a
@@ -207,7 +209,7 @@ On the Manager's **Channels** page choose **Discord**, or `POST /channelstore/ch
 | `allowedGuildIds` | yes | The servers whose commands are answered, comma-separated. **Fails closed**: every other server is refused, so a stranger who adds your bot cannot spend your agent's budget |
 | `channelId` | yes | The text channel this integration answers in (and the threads it starts there). One integration per channel; several integrations may share one application |
 | `commandName` | no | The slash command, lower-case, 1–32 characters. Default `eddi` |
-| `hitlApproverUserIds` | no | The Discord user ids (comma-separated) who may decide on [approval cards](#approvals-hitl). Without it a card has no buttons |
+| `hitlApproverUserIds` | no | The Discord user ids (comma-separated) who may decide on [approval cards](#approvals-hitl). Without it, or when the integration's owner may not edit the agent, a card has no buttons |
 | `mode` | no | `interactions` (the default). `gateway` is refused until D3 exists |
 
 Observe-mode targets are refused for Discord: watching unaddressed messages needs the Gateway.

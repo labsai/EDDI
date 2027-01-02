@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -153,6 +154,17 @@ public class UpgradeExecutor {
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may write an agent's legacy {@code channels[]}. Null when built outside
+     * the container; the agent store checks it again on the write.
+     */
+    private LegacyChannelAuthorPolicy legacyChannelAuthorPolicy;
+
+    @Inject
+    void useLegacyChannelAuthorPolicy(LegacyChannelAuthorPolicy policy) {
+        this.legacyChannelAuthorPolicy = policy;
     }
 
     /**
@@ -2470,15 +2482,16 @@ public class UpgradeExecutor {
 
     /**
      * Refuses, before anything is written, agent settings this run would adopt that
-     * the caller may not author ({@link LlmProviderAuthorPolicy}). The agent is
-     * written last, after every snippet, extension and workflow, so a refusal there
-     * left those behind, referenced by nothing, on every retry.
-     * {@link #updateAgentConfig} checks again through the agent store on what it
-     * actually writes. A target that cannot be read here is checked with no stored
-     * version to carry settings over from.
+     * the caller may not author ({@link LlmProviderAuthorPolicy},
+     * {@link LegacyChannelAuthorPolicy}). The agent is written last, after every
+     * snippet, extension and workflow, so a refusal there left those behind,
+     * referenced by nothing, on every retry. {@link #updateAgentConfig} checks
+     * again through the agent store on what it actually writes. A target that
+     * cannot be read here is checked with no stored version to carry settings over
+     * from.
      */
     private void requireMayAdoptAgentSettings(ImportPreview preview, Set<String> selectedSourceIds, String agentId) {
-        if (llmProviderAuthorPolicy == null) {
+        if (llmProviderAuthorPolicy == null && legacyChannelAuthorPolicy == null) {
             return;
         }
         ResourceDiff agentDiff = preview.resources().stream().filter(diff -> "agent".equals(diff.resourceType())).findFirst()
@@ -2535,7 +2548,12 @@ public class UpgradeExecutor {
             settings.setIdentity(current.getIdentity());
             settings.setWorkflows(current.getWorkflows());
         }
-        llmProviderAuthorPolicy.requireMayAuthor(settings, current, "agent");
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(settings, current, "agent");
+        }
+        if (legacyChannelAuthorPolicy != null) {
+            legacyChannelAuthorPolicy.requireMayAuthor(settings, current);
+        }
     }
 
     /**

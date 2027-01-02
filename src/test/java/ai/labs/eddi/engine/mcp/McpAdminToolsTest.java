@@ -111,7 +111,7 @@ class McpAdminToolsTest {
         when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 1, true, true)).thenReturn(Response.ok().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deployed\"}");
 
-        String result = tools.deployAgent(AGENT_ID, 1, "production");
+        String result = tools.deployAgent(AGENT_ID, 1, "production", null);
 
         assertNotNull(result);
         verify(agentAdmin).deployAgent(Environment.production, AGENT_ID, 1, true, true);
@@ -123,7 +123,7 @@ class McpAdminToolsTest {
         when(agentAdmin.deployAgent(any(), any(), anyInt(), anyBoolean(), anyBoolean()))
                 .thenReturn(Response.ok(Map.of("status", "READY", "error", "not recorded")).build());
 
-        tools.deployAgent(AGENT_ID, 1, "production");
+        tools.deployAgent(AGENT_ID, 1, "production", null);
         tools.updateAgent(AGENT_ID, 1, null, null, true, "production");
 
         var results = ArgumentCaptor.forClass(Object.class);
@@ -138,7 +138,12 @@ class McpAdminToolsTest {
         when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 2, true, true)).thenReturn(Response.ok().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deployed\"}");
 
-        tools.deployAgent(AGENT_ID, 2, null);
+        tools.deployAgent(AGENT_ID, 2, null, null);
+        verify(agentAdmin, never()).deployAgent(any(), any(), any(), any(), any(), any());
+        // Legacy Slack connectors are approved only when asked for.
+        when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 2, true, true, true)).thenReturn(Response.ok().build());
+        tools.deployAgent(AGENT_ID, 2, null, true);
+        verify(agentAdmin).deployAgent(Environment.production, AGENT_ID, 2, true, true, true);
 
         verify(agentAdmin).deployAgent(Environment.production, AGENT_ID, 2, true, true);
     }
@@ -147,7 +152,7 @@ class McpAdminToolsTest {
     void deployAgent_handlesException() {
         when(agentAdmin.deployAgent(any(), any(), anyInt(), anyBoolean(), anyBoolean())).thenThrow(new RuntimeException("Deploy failed"));
 
-        String result = tools.deployAgent(AGENT_ID, 1, null);
+        String result = tools.deployAgent(AGENT_ID, 1, null, null);
 
         assertTrue(result.contains("error"));
         assertTrue(result.contains("Failed to deploy agent"));
@@ -159,7 +164,7 @@ class McpAdminToolsTest {
         when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 7, true, true))
                 .thenReturn(Response.status(status).entity("refused for this test").build());
 
-        String result = tools.deployAgent(AGENT_ID, 7, "production");
+        String result = tools.deployAgent(AGENT_ID, 7, "production", null);
 
         assertTrue(McpErrorResultInterceptor.isErrorPayload(result), result);
         assertTrue(result.contains("\"errorCode\":\"" + code + "\""), result);
@@ -728,7 +733,7 @@ class McpAdminToolsTest {
         when(agentAdmin.deployAgent(any(), any(), anyInt(), anyBoolean(), anyBoolean())).thenReturn(Response.ok().build());
         when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deployed\"}");
 
-        tools.deployAgent(AGENT_ID, null, "production");
+        tools.deployAgent(AGENT_ID, null, "production", null);
 
         verify(agentAdmin).deployAgent(any(), eq(AGENT_ID), eq(1), eq(true), eq(true));
     }

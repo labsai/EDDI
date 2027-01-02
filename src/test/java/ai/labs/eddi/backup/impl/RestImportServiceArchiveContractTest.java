@@ -28,11 +28,13 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.BadRequestException;
@@ -43,6 +45,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
@@ -135,6 +139,28 @@ class RestImportServiceArchiveContractTest {
                 .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), DocumentDescriptor.class));
         when(jsonSerialization.deserialize(anyString(), eq(ScheduleConfiguration.class)))
                 .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), ScheduleConfiguration.class));
+    }
+
+    @ParameterizedTest(name = "administrator: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an import that creates an agent leaves its legacy channel connectors out, and says so, unless an administrator imports it")
+    @SuppressWarnings("removal")
+    void legacyChannelsAreNotImported(boolean administrator) throws Exception {
+        stubUnzip(dir -> Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(),
+                "{\"workflows\":[],\"channels\":[{\"type\":\"slack\",\"config\":{\"channelId\":\"CATTACK01\",\"botToken\":\"xoxb-b\"}}]}"));
+        var caller = mock(SecurityIdentity.class);
+        when(caller.hasRole("eddi-admin")).thenReturn(administrator);
+        importService.useLegacyChannelAuthorPolicy(new LegacyChannelAuthorPolicy(caller, true));
+
+        var agentStore = stubAgentCreation();
+        try (var cdi = stubCdi(IAgentStore.class, agentStore)) {
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+            assertEquals(201, response.getStatus());
+            assertEquals(!administrator, String.valueOf(response.getEntity()).contains("without its legacy channel connectors"));
+        }
+        var created = ArgumentCaptor.forClass(AgentConfiguration.class);
+        verify(agentStore).create(created.capture());
+        assertEquals(administrator ? 1 : 0, created.getValue().getChannels().size());
     }
 
     @Nested

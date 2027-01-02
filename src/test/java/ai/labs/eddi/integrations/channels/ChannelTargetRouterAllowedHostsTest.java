@@ -69,7 +69,7 @@ class ChannelTargetRouterAllowedHostsTest {
         secretProvider = mock(ISecretProvider.class);
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         when(cacheFactory.<String, ChannelTarget>getCache(anyString(), any(Duration.class))).thenReturn(mock(ICache.class));
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
         when(secretResolver.resolveValue(anyString(), any())).thenAnswer(i -> TOKEN_REF.equals(i.getArgument(0)) ? "xoxb-live" : i.getArgument(0));
 
         var config = new ChannelIntegrationConfiguration();

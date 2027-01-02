@@ -201,6 +201,10 @@ You can:
   Its \`notices\`: DEPLOY_NOT_PERMITTED (the deployer lacks a connection or
   space the agent names) and PERSONAL_ACCOUNTS_NEED_APPROVAL (an administrator
   approves it; a human's call). Docs "connections".
+  A deploy's \`warnings\` may say a legacy Slack connector is not served
+  (LEGACY_CHANNEL_NOT_APPROVED). Set \`approveChannels\` only when an
+  administrator asks for exactly that, never to clear the warning: it is
+  permanent. Docs "slack-integration".
   Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
   CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
   DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
@@ -407,10 +411,9 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
      or restart); retrying lands on another node.
   4. "The database is busy: no connection was free in time ...": a turn or a
      conversation start waited longer than the database connection pool
-     allows (MongoDB \`eddi.mongodb.max-wait-time-ms\`, default 10 s, or
-     \`waitQueueTimeoutMS\` in the connection string; PostgreSQL's pool
+     allows (MongoDB \`eddi.mongodb.max-wait-time-ms\`; PostgreSQL's pool
      acquisition timeout). The node is overloaded at the database — see Sizing
-     below. Older engine versions answered this with HTTP 500.
+     below.
   A node an administrator DRAINED from the Cluster screen answers differently:
   HTTP 409 with \`Retry-After\` ("Conversation is processing another turn"),
   not 503. That is not a capacity limit; retrying reaches an undrained node.
@@ -460,52 +463,39 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
      advising a retry; an HTTP call or other side effect may already have
      happened.
   So with the default setting a 408 means the turn did NOT run, unless it had
-  already started — then look before retrying. The next message on the
-  conversation runs normally either way.
+  already started — then look before retrying.
 - Either \`caller_timed_out\` counter rising means the node takes longer to
   START a turn than its callers wait: it is overloaded. Raising
   \`agentTimeoutInSeconds\` only makes users wait longer for the same outcome.
   Add nodes, or lower \`eddi.conversation.max-in-flight-turns\` so excess turns
-  get a fast 503 with \`Retry-After\` instead of a 60-second wait ending in a
-  408. Flat counters do NOT prove the node is healthy: a turn that waited in
+  get a fast 503. Flat counters do NOT prove the node is healthy: a turn that waited in
   its queue until just before the deadline, then started, gets its 408 during
-  even a short model or tool call and is counted by neither. So compare how
-  long turns wait before they start with how long they run once started:
-  long runs point to a slow model provider or tool, long waits to overload.
+  even a short model or tool call and is counted by neither. Compare the
+  wait before turns start with their run time: long runs mean a slow model
+  provider or tool, long waits overload.
 - \`eddi.conversation.max-in-flight-turns\` (default \`auto\`) counts turns
-  queued or executing on ONE node. Turns run on virtual threads, so memory, not
-  threads, decides how many fit: \`auto\` is (max heap − 256 MB) ÷
+  queued or executing on ONE node. \`auto\` is (max heap − 256 MB) ÷
   \`eddi.conversation.in-flight-turn-memory-mb\` (default 2 MB per turn), never
   below 32 — about 128 at a 512 MB heap, ~1400 at 3 GB. A number sets it;
   \`0\` or negative disables it. The node logs the value it resolved at startup
   ("Conversation turns in flight per node: ...").
-- A turn holds its place until it has been persisted, which is after its caller
-  already has the answer, so a client that sends its next turn immediately can
-  be refused at a limit equal to the number of active users. Recommend 10–20 %
-  headroom above the conversations expected to be active at once.
+- Recommend a limit 10–20 % above the conversations expected to be active at
+  once: a turn holds its place until it is persisted, after its answer.
 - The numbers are Prometheus meters at \`/q/metrics\`, which you CANNOT read —
   say so and tell the admin what to look at: \`eddi_conversation_max_in_flight_turns\`
   (the resolved limit), \`eddi_turn_rejected_total{reason="in_flight_limit"}\`
   (refusals), and the alert \`EddiTurnCapacityReached\` (refusals for 5 minutes).
-  The engine's full-metrics Grafana dashboard plots both. \`/q/metrics\` is served on
-  two threads of its own (\`eddi.metrics.dedicated-scrape-threads\`, default
-  \`true\`), so it keeps answering while the node is saturated; on older
-  versions the graphs went blank exactly during an overload.
+  The engine's full-metrics Grafana dashboard plots both.
 - What to do about sustained refusals, in this order: check how long turns take
-  (a slow LLM provider keeps turns in flight longer, and fills the limit at the
-  same arrival rate); add replicas (cluster mode, docs page "clustering"); or
-  give the node more heap — \`auto\` follows it. Raise a fixed limit only
-  together with the heap, since every in-flight turn holds its conversation
-  memory; raising it alone trades a 503 for an out-of-memory crash. Raise
-  \`in-flight-turn-memory-mb\` for agents with large RAG contexts or tool
-  results.
+  (a slow LLM provider fills the limit); add replicas; or give the node more
+  heap — \`auto\` follows it. Raise a fixed limit only together with the heap:
+  alone it trades a 503 for an out-of-memory crash.
 - Sizing: memory decides how many turns a node runs at once, but the database
   is usually the first bottleneck. Keep its connection pool in step with the
-  limit — MongoDB \`maxPoolSize\` in the connection string (driver default 100),
-  PostgreSQL \`quarkus.datasource.jdbc.max-size\` (default 50) — and remember
-  every replica shares the same database. Docs: "configuration-reference"
-  (each setting), "metrics" (the meters), "clustering" (scaling out),
-  "kubernetes" (deployment).`;
+  limit — MongoDB \`maxPoolSize\` in the connection string,
+  PostgreSQL \`quarkus.datasource.jdbc.max-size\` — and remember
+  every replica shares the same database. Docs: "configuration-reference",
+  "metrics", "clustering", "kubernetes".`;
 
 const BODY_CAPACITY_COORDINATOR = `- The coordinator status tool shows this node's \`activeConversations\` (compare
   it with \`eddi.coordinator.max-active-conversations\`) and per-conversation
@@ -514,16 +504,14 @@ const BODY_CAPACITY_COORDINATOR = `- The coordinator status tool shows this node
 
 const BODY_CAPACITY_LOGS = `- The platform logs show refusals too. A refused message to an existing
   conversation (say or rerun) is a WARN "Turn rejected for conversation <id>:"
-  followed by the refusal message, so the logs tell you which limit refused it
-  and for which conversation. A refused NEW conversation under the coordinator
+  followed by the refusal message. A refused NEW conversation under the coordinator
   cap is a WARN "Coordinator capacity exceeded". A conversation START refused
   by the in-flight limit is logged only at DEBUG, so no log line does not mean
   no refusal. A database pool-wait refusal is a WARN "Turn refused for
   conversation <id>: no database connection ..." (or "Conversation start
   refused for agent <id>: ..."). A 408, whether answered at once or for a
   queued turn that was then dropped, is logged only at DEBUG, so the logs do
-  not show those. The startup line with the resolved limit and heap may still
-  be there too.`;
+  not show those.`;
 
 function buildCapacitySection(endpoints: readonly string[]): string {
   const lines = [BODY_CAPACITY];
@@ -1838,7 +1826,8 @@ your tool schemas do not cover it, not as a routine first step:
   categories, reason codes and the decision audit: docs "hitl-review-and-audit".
 - Who may decide a tool call: hitlConfig.toolApprovals.deciders OWNER_OR_ROLE
   (default: the conversation's owner, an eddi-admin or an eddi-approver) or
-  ROLE_ONLY (admins, approvers and the Slack approver list only; the owner
+  ROLE_ONLY (admins, approvers and an entitled Slack or Discord approver list
+  only; the owner
   still sees the pending approval but gets 403 deciding it — recommend it for
   tools with real-world side effects). allowArgumentAmendments false makes
   amendedArguments a 400; requirePauseId true (or deployment-wide
@@ -1851,6 +1840,10 @@ your tool schemas do not cover it, not as a routine first step:
   approval-status first. Earned-autonomy apply, dismiss and lift need
   eddi-admin or eddi-editor (an approver alone gets 403). Docs "hitl" (Who May
   Decide).
+- "The approval card has no buttons although approvers are listed": with
+  workspaces enforced a Slack or Discord approver list counts only when the
+  integration's owner holds EDIT on the agent (or group), or the agent names it
+  in hitlConfig.notify.slack. Docs "hitl" (Channel approver lists).
 - Plan binding: every pause carries a planHash over exactly what it would let
   run; approval-status reports it next to pauseId. A decision that sends a
   different one is 409 "planHash does not match" (MCP PLAN_CHANGED): nothing

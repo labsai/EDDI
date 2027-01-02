@@ -10,11 +10,14 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.hitl.model.HitlNotifyConfig;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
+import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.List;
 import java.util.Optional;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -59,7 +62,7 @@ public class SlackNotifyAccess {
     }
 
     /** The integration an author named, or {@code null}. */
-    static String namedIntegration(HitlNotifyConfig notify) {
+    public static String namedIntegration(HitlNotifyConfig notify) {
         if (notify == null || notify.getSlack() == null) {
             return null;
         }
@@ -106,6 +109,30 @@ public class SlackNotifyAccess {
                     e.getMessage());
             return false;
         }
-        return guard.principalMayUse(integrationId.get(), owner);
+        return guard.principalMayUse(integrationId.get(), owner) || mayUseThroughATeam(integrationId.get(), owner);
+    }
+
+    /**
+     * The teams of an agent's owner. Field-injected so the constructor keeps its
+     * shape; null in hand-built tests, where no team share counts.
+     */
+    @Inject
+    UserDirectory userDirectory;
+
+    /**
+     * Whether a share with a team counts, which the save accepts too: the teams the
+     * owner's last sign-in listed.
+     */
+    private boolean mayUseThroughATeam(String integrationId, String owner) {
+        if (userDirectory == null || owner == null) {
+            return false;
+        }
+        try {
+            List<String> teams = userDirectory.findForAccessCheck(owner).map(DirectoryUser::teams).orElse(List.of());
+            return !teams.isEmpty() && guard.principalMayUse(integrationId, owner, teams, false);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the teams of an agent's owner for the Slack notify access check: %s", e.getMessage());
+            return false;
+        }
     }
 }

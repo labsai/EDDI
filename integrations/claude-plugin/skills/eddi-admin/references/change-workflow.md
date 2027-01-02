@@ -77,7 +77,8 @@ cannot tell, explain both outcomes and let the user choose.
 `deploy_agent` with the new `version` and `environment` `production`, after saying which
 version is going live and what changed. Relay any `warnings` in the answer of
 `deploy_agent`, then check with `get_deployment_status`, which does not repeat them: the agent is deployed, but something in it will not work yet, such as a personal
-knowledge base whose owner has to approve the agent first.
+knowledge base whose owner has to approve the agent first. Set `approveChannels` only when the user, an
+administrator, asks to put the agent's legacy Slack connectors into service, never just to clear a warning.
 
 ## 6. Old versions
 

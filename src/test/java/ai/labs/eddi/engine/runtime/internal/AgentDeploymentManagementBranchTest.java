@@ -218,6 +218,17 @@ class AgentDeploymentManagementBranchTest {
         }
 
         @Test
+        @DisplayName("a connector migration that could not decide everything runs again from the sweep when it is due")
+        void connectorMigrationIsRetried() {
+            when(channelConnectorMigration.isRetryDue()).thenReturn(false, true, false);
+            management.checkDeployments();
+            verify(channelConnectorMigration, never()).runIfNeeded();
+            management.checkDeployments();
+            management.checkDeployments();
+            verify(channelConnectorMigration, times(1)).runIfNeeded();
+        }
+
+        @Test
         @DisplayName("document migrations parked at startup run once, before the sweep that first sees the rename complete reports ready")
         void deferredDocumentMigrationsRunWhenTheSweepSeesTheRenameComplete() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);

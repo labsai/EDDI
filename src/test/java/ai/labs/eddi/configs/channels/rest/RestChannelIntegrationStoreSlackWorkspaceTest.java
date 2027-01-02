@@ -7,15 +7,19 @@ package ai.labs.eddi.configs.channels.rest;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore.LegacyConnector;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -26,6 +30,7 @@ import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -53,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -594,6 +601,209 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         assertDoesNotThrow(() -> sut.createChannel(
                 signedWith(slack("other", "COTHER01", "TOTHER01", "${vault:other-bot}"), "${vault:other/victim-signing}")));
         verify(channelStore).create(any());
+    }
+
+    private static ChannelIntegrationConfiguration approvedBy(String approver, String agentId) {
+        var config = slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}");
+        var settings = config.getPlatformConfig();
+        settings.put("hitlApproverUserIds", approver);
+        config.setPlatformConfig(settings);
+        config.getTargets().get(0).setTargetId(agentId);
+        return config;
+    }
+
+    private static ChannelIntegrationConfiguration with(ChannelIntegrationConfiguration config, String key, String value) {
+        var settings = config.getPlatformConfig();
+        settings.put(key, value);
+        config.setPlatformConfig(settings);
+        return config;
+    }
+
+    /** The integration is Alice's; the caller is a co-editor of it. */
+    private void savedBy(String caller, ChannelIntegrationConfiguration stored) throws Exception {
+        sut.approverAuthority = mock(ChannelApproverAuthority.class);
+        when(accessGuard.ownerOf(MALLORY_ID)).thenReturn("alice");
+        when(accessGuard.callerSpaces()).thenReturn(CallerSpaces.of(caller, Set.of()));
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(stored);
+    }
+
+    private void refusedAsNotTheOwner(ChannelIntegrationConfiguration config) throws Exception {
+        assertThrows(ForbiddenException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, config));
+        verify(channelStore, never()).update(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a co-editor cannot change the approver list, whatever the targets are: agents it decides for need not be among them")
+    void coEditorCannotChangeTheApproverList() throws Exception {
+        savedBy("carol", approvedBy("U0OWNER", "agent-p"));
+        // (a) the agent of a card already posted is taken out of the targets.
+        refusedAsNotTheOwner(approvedBy("U0CAROL", "carols-agent"));
+        // (b) an agent that only names the integration was never a target.
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(approvedBy("U0OWNER", "carols-agent"));
+        refusedAsNotTheOwner(approvedBy("U0OWNER,U0CAROL", "carols-agent"));
+        // Nor plant one where there is none, for the day the owner may edit the agent.
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}"));
+        refusedAsNotTheOwner(approvedBy("U0CAROL", "carols-agent"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"signingSecret,carols-own-secret", "botToken,xoxb-carol", "teamId,TCAROL001"})
+    @DisplayName("nor the app that vouches for the approvers, while there is a list")
+    void coEditorCannotReplaceTheApp(String key, String value) throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        savedBy("carol", approvedBy("U0OWNER", "agent-p"));
+        refusedAsNotTheOwner(with(approvedBy("U0OWNER", "agent-p"), key, value));
+    }
+
+    @Test
+    @DisplayName("the owner may change the list; a co-editor may change everything else")
+    void ownerChangesTheList() throws Exception {
+        savedBy("alice", approvedBy("U0OWNER", "agent-p"));
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0OTHER", "agent-p")));
+
+        savedBy("carol", approvedBy("U0OWNER,U0OTHER", "agent-p"));
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null,
+                with(approvedBy("U0OTHER, U0OWNER", "agent-p"), "hitlApprovalChannel", "CAPPROVE1")));
+    }
+
+    @Test
+    @DisplayName("the deployment default's list decides for every agent that names none: administrators only, not even its owner")
+    void defaultIntegrationIsTheAdministrators() throws Exception {
+        savedBy("alice", approvedBy("U0OWNER", "agent-p"));
+        when(sut.approverAuthority.isDeploymentDefault(any())).thenReturn(true);
+        refusedAsNotTheOwner(approvedBy("U0ALICE", "agent-p"));
+
+        when(accessGuard.seesEverything()).thenReturn(true);
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0ALICE", "agent-p")));
+    }
+
+    @Test
+    @DisplayName("a co-editor cannot add a target the list would decide for with the owner's right")
+    void addedTarget() throws Exception {
+        savedBy("carol", approvedBy("U0OWNER", "carols-agent"));
+        when(sut.approverAuthority.ownerMayEdit(MALLORY_ID, "agent-p")).thenReturn(true);
+        refusedAsNotTheOwner(approvedBy("U0OWNER", "agent-p"));
+
+        when(accessGuard.hasAccess("agent-p", AccessLevel.EDIT)).thenReturn(true);
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0OWNER", "agent-p")));
+    }
+
+    @Test
+    @DisplayName("a name that appoints approvers cannot be taken, by create, rename or duplicate; keeping it is fine")
+    void reservedNames() throws Exception {
+        savedBy("alice", slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}"));
+        when(sut.approverAuthority.isNamedByOthers("ops-slack")).thenReturn(true);
+
+        assertThrows(ForbiddenException.class, () -> sut.createChannel(slack("ops-slack", "COPS00001", "TOPS00001", "${vault:ops-bot}")));
+        refusedAsNotTheOwner(slack("ops-slack", "CSALES01", "TSALES01", "${vault:sales-bot}"));
+        when(sut.approverAuthority.isNamedByOthers("sales (copy)")).thenReturn(true);
+        assertThrows(ForbiddenException.class, () -> sut.duplicateChannel(MALLORY_ID, 1));
+        when(sut.approverAuthority.isNamedByOthers("free")).thenThrow(new IllegalStateException("store down"));
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("free", "CFREE0001", "TFREE0001", "${vault:free-bot}")));
+        verify(channelStore, never()).create(any());
+
+        savedBy("alice", slack("ops-slack", "COPS00001", "TOPS00001", "${vault:ops-bot}"));
+        when(sut.approverAuthority.isNamedByOthers("ops-slack")).thenReturn(true);
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, slack("ops-slack", "COPS00002", "TOPS00001", "${vault:ops-bot}")));
+    }
+
+    @Test
+    @DisplayName("a secret restricted to particular agents is checked when a save introduces it, not when it was there before")
+    void restrictedSecretsAreCheckedWhenIntroduced() throws Exception {
+        sut.spaceReferenceGuard = mock(SpaceReferenceGuard.class);
+        doThrow(new ForbiddenException("restricted")).when(sut.spaceReferenceGuard)
+                .requireNoAgentRestrictedSecrets(argThat(references -> String.valueOf(references).contains("corp-bot")), any());
+
+        assertThrows(ForbiddenException.class, () -> sut.createChannel(slack("mine", "CMINE0001", "TMINE0001", "${vault:corp-bot}")));
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("mine", "CMINE0001", "TMINE0001", "${vault:my-bot}"));
+        assertThrows(ForbiddenException.class,
+                () -> sut.updateChannel(MALLORY_ID, 1, null, slack("mine", "CMINE0001", "TMINE0001", "${vault:corp-bot}")));
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("mine", "CMINE0001", "TMINE0001", "${vault:corp-bot}"));
+        assertThrows(ForbiddenException.class, () -> sut.duplicateChannel(MALLORY_ID, 1));
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, slack("mine", "CMINE0002", "TMINE0001", "${eddivault:corp-bot}")));
+    }
+
+    /**
+     * The other direction, for the startup migration: whom a connector shares its
+     * Slack identity with although its owner may not edit it.
+     */
+    @Nested
+    @DisplayName("a legacy connector compared with the integrations and the other connectors")
+    class LegacyConnectorConflict {
+
+        private static final String AGENT_ID = "ffeeddccbbaa998877665544";
+        private static final String OTHER_AGENT_ID = "ffeeddccbbaa998877665533";
+
+        private final Set<String> editable = new HashSet<>();
+        private final List<LegacyConnector> others = new ArrayList<>();
+
+        @BeforeEach
+        void setUp() {
+            slackSays(Map.of("xoxb-b", "TVICTIM01", "xoxb-legacy", "TVICTIM01", "xoxb-elsewhere", "TELSE0001"));
+        }
+
+        private LegacyConnector connector(String agentId, String channelId, String botToken, String signingSecret) {
+            return new LegacyConnector(agentId, Map.of("channelId", channelId, "botToken", botToken, "signingSecret", signingSecret));
+        }
+
+        private String conflict(String channelId, String botToken, String signingSecret) {
+            var mine = connector(AGENT_ID, channelId, botToken, signingSecret);
+            others.add(mine);
+            return sut.legacyConnectorConflict(mine, others, editable::contains).orElse("");
+        }
+
+        @Test
+        @DisplayName("an integration's workspace, references and channel, unless the owner may edit it")
+        void integration() {
+            assertTrue(conflict("CATTACK01", "xoxb-b", "s").contains(VICTIM_ID), "its own app in the same workspace");
+            assertTrue(conflict("CATTACK01", "${vault:slack-bot-token}", "s").contains(VICTIM_ID));
+            assertTrue(conflict("CATTACK01", "xoxb-elsewhere", "${eddivault:default/victim-signing}").contains(VICTIM_ID));
+            assertTrue(conflict("CVICTIM01", "xoxb-elsewhere", "s").contains(VICTIM_ID));
+            assertEquals("", conflict("CATTACK01", "xoxb-elsewhere", "s"));
+            assertEquals("", conflict("CATTACK01", "xoxb-revoked", "s"), "a token Slack refuses serves no workspace");
+
+            editable.add(VICTIM_ID);
+            assertEquals("", conflict("CVICTIM01", "${vault:slack-bot-token}", "${vault:victim-signing}"));
+        }
+
+        @Test
+        @DisplayName("another agent's connector counts the same way; the agent's own do not")
+        void connector() {
+            editable.add(VICTIM_ID);
+            others.add(connector(OTHER_AGENT_ID, "CLEGACY01", "xoxb-legacy", "${vault:legacy-signing}"));
+            assertTrue(conflict("CLEGACY01", "xoxb-elsewhere", "s").contains(OTHER_AGENT_ID));
+            assertTrue(conflict("CATTACK01", "xoxb-elsewhere", "${vault:legacy-signing}").contains(OTHER_AGENT_ID));
+            assertTrue(conflict("CATTACK01", "xoxb-b", "s").contains(OTHER_AGENT_ID));
+            editable.add(OTHER_AGENT_ID);
+            assertEquals("", conflict("CATTACK01", "xoxb-b", "s"));
+        }
+
+        @Test
+        @DisplayName("when Slack does not answer there is no answer")
+        void slackUnavailable() {
+            Map<String, String> unanswered = new HashMap<>();
+            unanswered.put("xoxb-b", null);
+            slackSays(unanswered);
+            assertThrows(ServiceUnavailableException.class, () -> conflict("CATTACK01", "xoxb-b", "s"));
+        }
+
+    }
+
+    @Test
+    @DisplayName("a channel an unapproved legacy connector names is refused to everybody but an administrator; a served one to both")
+    void channelOfAnUnapprovedConnector() throws Exception {
+        var router = mock(ChannelTargetRouter.class);
+        when(router.isServedByLegacyConnector("slack", "CHELD0001")).thenReturn(true);
+        sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, router);
+        var wanted = slack("corp two", "CHELD0001", "TVICTIM01", "${vault:corp-two}");
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        assertThrows(BadRequestException.class, () -> sut.createChannel(wanted));
+
+        when(accessGuard.isAdmin()).thenReturn(true);
+        when(accessGuard.seesEverything()).thenReturn(true);
+        assertEquals(201, sut.createChannel(wanted).getStatus());
+        when(router.isServedByApprovedLegacyConnector("slack", "CHELD0001")).thenReturn(true);
+        assertThrows(BadRequestException.class, () -> sut.createChannel(wanted));
     }
 
     /**

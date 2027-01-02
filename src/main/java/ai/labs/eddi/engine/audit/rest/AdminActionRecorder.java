@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -215,6 +216,25 @@ public class AdminActionRecorder {
         submit(LEFT_BEHIND_METHOD, resource, 200, auditLedger -> path.toString(), null, null, null);
     }
 
+    /** The method recorded for a legacy channel connector put into service. */
+    public static final String CHANNEL_APPROVED_METHOD = "CHANNEL-APPROVED";
+
+    /**
+     * Records that an administrator put a legacy channel connector of an agent into
+     * service, as {@value #CHANNEL_APPROVED_METHOD}
+     * {@code /administration/production/deploy/<agent>/<version>/<channel>}: the
+     * deploy request's own record leaves its query string out, and with it the
+     * approval. Never the connector's settings.
+     *
+     * @param actor
+     *            the {@link #caller()} of that request; the approval is recorded
+     *            after the deployment, on a thread that has none
+     */
+    public void recordChannelApproval(String actor, String agentId, Integer version, String channelId, String resource) {
+        submit(CHANNEL_APPROVED_METHOD, resource, 200, auditLedger -> "/administration/production/deploy/" + pathSegment(agentId) + "/" + version
+                + "/" + pathSegment(channelId), null, null, null, () -> actor);
+    }
+
     static String pathSegment(String id) {
         // "%" first, so an id that already contains "%2F" cannot pass for one that
         // contained a "/" (the recorded segment stays unambiguous).
@@ -224,6 +244,11 @@ public class AdminActionRecorder {
 
     private void submit(String method, String resource, int status, Function<AuditLedgerService, String> recordedPath, String resultUri,
                         String changesetId, String note) {
+        submit(method, resource, status, recordedPath, resultUri, changesetId, note, this::caller);
+    }
+
+    private void submit(String method, String resource, int status, Function<AuditLedgerService, String> recordedPath, String resultUri,
+                        String changesetId, String note, Supplier<String> actor) {
         if (!enabled) {
             return;
         }
@@ -238,7 +263,8 @@ public class AdminActionRecorder {
             // The digest binds the note to its changeset; a note with no changeset has
             // no change-log rows to be checked against.
             String noteDigest = changesetId == null ? null : auditLedger.noteDigest(note, changesetId);
-            auditLedger.submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor(), resultUri, changesetId, noteDigest));
+            auditLedger
+                    .submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor.get(), resultUri, changesetId, noteDigest));
         } catch (Exception e) {
             // Recording an action must never change its outcome. Neither the path
             // (it can hold the raw id this record pseudonymises) nor the caller's
@@ -353,7 +379,10 @@ public class AdminActionRecorder {
                 0, 0, input, output, null, null, List.of("ADMIN_" + method), 0.0, Instant.now(), null, null);
     }
 
-    private String actor() {
+    /**
+     * The principal a record of the current request names, or {@code anonymous}.
+     */
+    public String caller() {
         try {
             if (identity.isResolvable()) {
                 SecurityIdentity current = identity.get();

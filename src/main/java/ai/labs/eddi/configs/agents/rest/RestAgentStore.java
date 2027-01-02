@@ -42,6 +42,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -373,6 +374,12 @@ public class RestAgentStore implements IRestAgentStore {
      * when this returns, the new version is stored; when it throws, it is not.
      */
     private Response checkAndStore(String id, Integer version, AgentConfiguration agentConfiguration, boolean compatible) {
+        if (LegacyChannelAuthorPolicy.carriesMarker(agentConfiguration)) {
+            // A legacy connector as an editor reads it: put the credentials back they
+            // cannot see. Access first, so that what follows answers nobody else.
+            restVersionInfo.requireEditAccess(id);
+            LegacyChannelAuthorPolicy.restoreHidden(agentConfiguration, storedVersion(id, restVersionInfo.validateParameters(id, version)));
+        }
         checkCredentials(agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
         HealthConfigValidator.validate(agentConfiguration);
@@ -417,6 +424,7 @@ public class RestAgentStore implements IRestAgentStore {
         requireWorkflowsExist(agentConfiguration);
         // The version the carry-over check reads (stored) is the version updated.
         requireMayAuthorProvider(agentConfiguration, stored);
+        requireMayAuthorChannels(agentConfiguration, stored);
         return updateWithCompatibility(id, resolvedVersion, agentConfiguration, compatible);
     }
 
@@ -860,6 +868,25 @@ public class RestAgentStore implements IRestAgentStore {
     LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     /**
+     * Only an administrator may add or change a legacy {@code channels[]} entry.
+     */
+    private void requireMayAuthorChannels(AgentConfiguration candidate, AgentConfiguration stored) {
+        if (legacyChannelAuthorPolicy != null) {
+            legacyChannelAuthorPolicy.requireMayAuthor(candidate, stored);
+        }
+    }
+
+    /** Field-injected for the same reason. */
+    @Inject
+    LegacyChannelAuthorPolicy legacyChannelAuthorPolicy;
+
+    /**
+     * {@value #WARNINGS_HEADER} code of a duplicate made without the original's
+     * legacy channel connectors, which only an administrator may copy.
+     */
+    public static final String LEGACY_CHANNELS_NOT_COPIED = "LEGACY_CHANNELS_NOT_COPIED";
+
+    /**
      * As {@link #storedCurrentVersion}, for a version already resolved — so an
      * update takes its engine-owned fields from the same version it checks and
      * replaces.
@@ -885,6 +912,7 @@ public class RestAgentStore implements IRestAgentStore {
         HealthConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
         requireMayAuthorProvider(agentConfiguration, null);
+        requireMayAuthorChannels(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
         // can exist for an id that does not exist yet, so any key in the body is one
@@ -942,6 +970,8 @@ public class RestAgentStore implements IRestAgentStore {
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
             agentConfig.setDynamicOrigin(null);
+            // Nor, unless an administrator copies it, the original's channel.
+            boolean channelsDropped = legacyChannelAuthorPolicy != null && legacyChannelAuthorPolicy.dropFromCopy(agentConfig);
             // Nor the original's identity. Its private keys are in the vault under the
             // ORIGINAL's id, so the copy could never sign with them, and verifiers would
             // take the copy's public keys for the original's. The copy signs once an
@@ -970,8 +1000,9 @@ public class RestAgentStore implements IRestAgentStore {
             URI createdUri = RestUtilities.createURI(resourceURI, newAgentId.getId(), versionQueryParam, newAgentId.getVersion());
             createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, id, version, createdUri);
 
-            return Response.created(createdUri).location(createdUri)
-                    .header("X-Resource-URI", createdUri.toString()).build();
+            Response.ResponseBuilder created = Response.created(createdUri).location(createdUri)
+                    .header("X-Resource-URI", createdUri.toString());
+            return (channelsDropped ? created.header(WARNINGS_HEADER, LEGACY_CHANNELS_NOT_COPIED) : created).build();
         } catch (Exception e) {
             throw sneakyThrow(e);
         }

@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
@@ -111,6 +112,14 @@ public class SlackInteractivityHandler {
      */
     @Inject
     AgentConfigurationCache agentConfigurationCache;
+
+    /**
+     * Whether an integration's approver list may decide for an agent or group.
+     * Field-injected like the cache above; null in hand-built tests, where every
+     * list may.
+     */
+    @Inject
+    ChannelApproverAuthority approverAuthority;
 
     @Inject
     public SlackInteractivityHandler(ChannelTargetRouter channelTargetRouter,
@@ -205,10 +214,10 @@ public class SlackInteractivityHandler {
         }
         String planHash = parsed.value().planHash();
         if (parsed.value().isGroup()) {
-            resolveGroup(parsed.value().groupConversationId(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
+            resolveGroup(parsed.value().groupConversationId(), parsed.verdict(), parsed.slackUserId(), authorized.decidedBy(), pauseId, planHash,
                     auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         } else {
-            resolveConversation(parsed.value().subject(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
+            resolveConversation(parsed.value().subject(), parsed.verdict(), parsed.slackUserId(), authorized.decidedBy(), pauseId, planHash,
                     auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         }
     }
@@ -216,7 +225,8 @@ public class SlackInteractivityHandler {
     /**
      * An interaction that passed every check: who may act, on which card and pause.
      */
-    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId, SlackApprovalRecord card) {
+    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId, SlackApprovalRecord card,
+            String decidedBy) {
     }
 
     /**
@@ -320,9 +330,59 @@ public class SlackInteractivityHandler {
             }
             return null;
         }
+        // Asked again, not remembered from when the card was posted: the integration's
+        // owner may have lost the agent since. The card stays as it is, for a share
+        // that comes back.
+        if (!approversMayDecide(integration, parsed.value())) {
+            LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=the integration's owner may not edit "
+                    + "the agent or group, which does not name the integration either", sanitize(integration.getName()), sanitize(subject),
+                    sanitize(parsed.slackUserId()));
+            if (react) {
+                postInCardThread(auth, parsed.approvalChannelId(), parsed.messageTs(), "⚠️ " + ChannelApproverAuthority.NOT_ENTITLED_REFUSAL);
+            }
+            return null;
+        }
         // checkCard accepted, so one recorded card matches the presented id.
         SlackApprovalRecord card = recorded.stream().filter(r -> r.matchesCard(parsed.value().cardId())).findFirst().orElse(null);
-        return new Authorized(integration, auth, pauseId, card);
+        // A dry run (react is false) records nobody and must answer Slack at once.
+        return new Authorized(integration, auth, pauseId, card, react ? deciderId(parsed, botToken) : "slack:" + parsed.slackUserId());
+    }
+
+    /**
+     * Who the audit trail names: the clicker's EDDI id,
+     * {@code slack:<team>:<user>}, when they belong to the workspace Slack names
+     * for the integration's bot token. The payload's word alone is the signer's, so
+     * without that answer, or for a guest of another workspace, it is the user id
+     * without a workspace.
+     */
+    private String deciderId(ParsedAction parsed, String botToken) {
+        String claimed = parsed.slackUserTeamId();
+        if (workspaceVerifier != null && claimed != null && SlackUserIdentity.isValidSlackUserId(parsed.slackUserId())
+                && claimed.equals(workspaceVerifier.workspaceOf(botToken).team())) {
+            return SlackUserIdentity.eddiUserId(claimed, parsed.slackUserId());
+        }
+        return "slack:" + parsed.slackUserId();
+    }
+
+    /** Field-injected for the same reason; null in hand-built tests. */
+    @Inject
+    SlackWorkspaceVerifier workspaceVerifier;
+
+    private boolean approversMayDecide(ChannelIntegrationConfiguration integration, SlackHitlSupport.ActionValue value) {
+        if (approverAuthority == null) {
+            return true;
+        }
+        try {
+            if (value.isGroup()) {
+                GroupConversation gc = groupConversationService.readGroupConversation(value.groupConversationId());
+                return gc != null && approverAuthority.mayDecideForGroup(integration, gc.getGroupId());
+            }
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(value.subject());
+            return snapshot != null && approverAuthority.mayDecideForAgent(integration, snapshot.getAgentId(), snapshot.getAgentVersion());
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read %s to check who may decide it in Slack: %s", sanitize(value.subject()), e.getMessage());
+            return false;
+        }
     }
 
     // === 6.7 — edit and reject-with-reason modals (SlackHitlEditModal) ===
@@ -339,6 +399,7 @@ public class SlackInteractivityHandler {
                 LOGGER.infof("Slack HITL modal submission for %s not applied: %s", sanitize(conversationId), e.getMessage());
                 return;
             }
+            decision.setDecidedBy(authorized.decidedBy());
             decision.setPauseId(authorized.pauseId());
             decision.setPlanHash(parsed.value().planHash());
             resolveConversationDecision(conversationId, decision, parsed.slackUserId(), authorized.auth(), parsed.approvalChannelId(),
@@ -526,9 +587,9 @@ public class SlackInteractivityHandler {
         return channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, integrationName);
     }
 
-    private void resolveConversation(String conversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                                     String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
-        resolveConversationDecision(conversationId, buildDecision(verdict, slackUserId, pauseId, planHash), slackUserId, auth,
+    private void resolveConversation(String conversationId, HitlVerdict verdict, String slackUserId, String decidedBy, String pauseId,
+                                     String planHash, String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
+        resolveConversationDecision(conversationId, buildDecision(verdict, slackUserId, decidedBy, pauseId, planHash), slackUserId, auth,
                 approvalChannelId, messageTs, card);
     }
 
@@ -698,10 +759,10 @@ public class SlackInteractivityHandler {
         }
     }
 
-    private void resolveGroup(String groupConversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                              String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
+    private void resolveGroup(String groupConversationId, HitlVerdict verdict, String slackUserId, String decidedBy, String pauseId,
+                              String planHash, String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         var request = new GroupApprovalRequest();
-        request.setDecision(buildDecision(verdict, slackUserId, pauseId, planHash));
+        request.setDecision(buildDecision(verdict, slackUserId, decidedBy, pauseId, planHash));
         try {
             groupConversationService.resumeDiscussion(groupConversationId, request, null);
             finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, null, card);
@@ -795,17 +856,17 @@ public class SlackInteractivityHandler {
 
     /**
      * Build a decision. {@code decidedBy} is ALWAYS derived from the verified Slack
-     * user id ({@code slack:<userId>}) — never trusted from the payload. The
-     * decision is bound to {@code pauseId}, the pause its card was matched against,
-     * and to {@code planHash}, the plan the card was posted for (null on a card
-     * posted before plan hashing).
+     * user id ({@link #deciderId}) — never trusted from the payload. The decision
+     * is bound to {@code pauseId}, the pause its card was matched against, and to
+     * {@code planHash}, the plan the card was posted for (null on a card posted
+     * before plan hashing).
      */
-    private HitlDecision buildDecision(HitlVerdict verdict, String slackUserId, String pauseId, String planHash) {
+    private HitlDecision buildDecision(HitlVerdict verdict, String slackUserId, String decidedBy, String pauseId, String planHash) {
         var decision = new HitlDecision();
         decision.setVerdict(verdict);
         decision.setPauseId(pauseId);
         decision.setPlanHash(planHash);
-        decision.setDecidedBy("slack:" + slackUserId);
+        decision.setDecidedBy(decidedBy);
         decision.setNote("Decided via Slack by " + slackUserId);
         return decision;
     }

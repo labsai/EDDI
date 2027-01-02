@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -16,8 +18,21 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantChecker;
+import ai.labs.eddi.secrets.VaultGrantGate;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -122,6 +137,190 @@ class ChannelConnectorMigrationTest {
         var connector = createConnector("slack",
                 Map.of("channelId", channelId, "botToken", "xoxb-token", "signingSecret", "secret"));
         doReturn(createAgentConfig(List.of(connector))).when(agentStore).read(agentId, 1);
+    }
+
+    // ---- Who may keep what they had ----
+
+    private void served(String agentId, int version, Deployment.Environment environment, String channelId) throws Exception {
+        var info = createDeploymentInfo(agentId, version);
+        info.setEnvironment(environment);
+        recorded.add(info);
+        doReturn(createAgentConfig(List.of(createConnector("slack",
+                Map.of("channelId", channelId, "botToken", "${vault:bot}", "signingSecret", "secret"))))).when(agentStore).read(agentId, version);
+        stubAgentName(agentId, version, agentId);
+    }
+
+    private final List<DeploymentInfo> recorded = new ArrayList<>();
+
+    private List<ChannelIntegrationConfiguration> migrated() throws Exception {
+        doReturn(recorded).when(deploymentStore).readDeploymentInfos(deployed);
+        stubEmptyDescriptors();
+        stubCreateReturns(CHANNEL_ID, 1);
+        migration.runIfNeeded();
+        var created = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
+        verify(channelStore, atLeast(0)).create(created.capture());
+        return created.getAllValues();
+    }
+
+    @Test
+    @DisplayName("Only production's highest recorded version is migrated: not a test deployment, not an older version")
+    void onlyWhatProductionServed() throws Exception {
+        served(AGENT_ID, 1, Deployment.Environment.production, "C0OLD");
+        served(AGENT_ID, 2, Deployment.Environment.production, "C0NEW");
+        served(OTHER_AGENT_ID, 1, Deployment.Environment.test, "C0TEST");
+
+        var created = migrated();
+        assertEquals(List.of("C0NEW"), created.stream().map(c -> c.getPlatformConfig().get("channelId")).toList());
+    }
+
+    /** Alice's agent, Mallory's agent, and what each vault secret and token is. */
+    private static final String ALICE = AGENT_ID;
+    private static final String MALLORY = OTHER_AGENT_ID;
+
+    private final SlackWorkspaceVerifier slack = mock(SlackWorkspaceVerifier.class);
+    private final ISecretProvider vault = mock(ISecretProvider.class);
+    private final SecretResolver resolver = mock(SecretResolver.class);
+
+    /** Workspaces enforced, and the rule itself instead of a mock of it. */
+    @SuppressWarnings("unchecked")
+    private void enforced() throws Exception {
+        when(slack.workspaceOf(any())).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T0CORP001"));
+        when(resolver.resolveWithBinding(any(), any(), any())).thenReturn(new SecretResolver.BoundValue("xoxb-corp-resolved", null));
+        when(resolver.grantEnforcement()).thenReturn(VaultGrantGate.Mode.ENFORCE);
+        when(vault.isAvailable()).thenReturn(true);
+        when(vault.getStoredMetadata(any())).thenReturn(mock(SecretMetadata.class));
+        var rules = new RestChannelIntegrationStore(channelStore, descriptorStore, mock(ResourceAccessGuard.class), resolver);
+        var verifier = RestChannelIntegrationStore.class.getDeclaredField("slackWorkspaceVerifier");
+        verifier.setAccessible(true);
+        verifier.set(rules, slack);
+        migration.channelRules = mock(Instance.class);
+        when(migration.channelRules.get()).thenReturn(rules);
+        migration.workspaceSettings = mock(WorkspaceSettings.class);
+        when(migration.workspaceSettings.isEnforcing()).thenReturn(true);
+        migration.ownerRights = mock(ChannelApproverAuthority.class);
+        migration.approvals = new LegacyConnectorApprovals(migrationLogStore, vault, migration.workspaceSettings);
+        migration.secretResolver = resolver;
+    }
+
+    private void connector(String agentId, String channelId, String botToken, String signingSecret, long lastModified) throws Exception {
+        served(agentId, 1, Deployment.Environment.production, channelId);
+        doReturn(createAgentConfig(List.of(createConnector("slack",
+                Map.of("channelId", channelId, "botToken", botToken, "signingSecret", signingSecret))))).when(agentStore).read(agentId, 1);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setName(agentId);
+        descriptor.setLastModifiedOn(new Date(lastModified));
+        doReturn(descriptor).when(descriptorStore).readDescriptor(agentId, 1);
+    }
+
+    private List<String> migratedChannels() throws Exception {
+        return migrated().stream().map(c -> c.getPlatformConfig().get("channelId")).sorted().toList();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "own app in the corp workspace beside a vault-signed one  | xoxb-mallory      | mallorys-secret            | ${vault:corp-sign} | CALICE001",
+            "corp token by reference, own signing secret              | ${vault:corp-bot} | mallorys-secret            | ${vault:corp-sign} | CALICE001",
+            "signing secret in a space's vault                        | ${vault:corp-bot} | ${vault:space-x/mine}      | ${vault:corp-sign} | CALICE001",
+            "signing secret in a variable                             | ${vault:corp-bot} | ${vars:mine}               | ${vault:corp-sign} | CALICE001",
+            "two teams share one app through the vault                | ${vault:corp-bot} | ${vault:corp-sign}         | ${vault:corp-sign} | CALICE001 CMALLORY1",
+            "two teams share one app with literal signing secrets     | xoxb-corp         | corp-secret                | corp-secret        | ''",
+            "a token of a space secret, own workspace or dead         | ${vault:space-x/b} | mallorys-secret           | ${vault:corp-sign} | CALICE001",
+            "a token of a variable, own signing secret                | ${vars:bot}       | mallorys-secret            | ${vault:corp-sign} | CALICE001",
+            "a token of a space secret, administrator's signing one   | ${vault:space-x/b} | ${vault:other-sign}       | ${vault:corp-sign} | CALICE001 CMALLORY1"})
+    @DisplayName("who can know the signing secret decides what is converted")
+    void whoKnowsTheSigningSecret(String shape, String botToken, String signingSecret, String alicesSecret, String converted) throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "${vault:corp-bot}", alicesSecret, 1);
+        connector(MALLORY, "CMALLORY1", botToken, signingSecret, 2);
+
+        assertEquals(converted, String.join(" ", migratedChannels()));
+        verify(migrationLogStore).createMigrationLog(argThat(entry -> entry.getName().equals(MIGRATION_KEY)));
+    }
+
+    @Test
+    @DisplayName("a self-held connector that shares nothing is converted; so is one that shares with an agent its owner may edit")
+    void selfHeldWithoutAConflict() throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "xoxb-alice", "alices-secret", 1);
+        connector(MALLORY, "CMALLORY1", "xoxb-mallory", "mallorys-secret", 2);
+        when(slack.workspaceOf("xoxb-mallory"))
+                .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T0MALLORY"));
+        assertEquals(List.of("CALICE001", "CMALLORY1"), migratedChannels());
+    }
+
+    @Test
+    @DisplayName("a literal token Slack refuses is converted: it stays what it is, and the webhook answers 403 for it")
+    void deadLiteralToken() throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "${vault:corp-bot}", "${vault:corp-sign}", 1);
+        connector(MALLORY, "CMALLORY1", "xoxb-dead", "mallorys-secret", 2);
+        when(slack.workspaceOf("xoxb-dead")).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+        assertEquals(List.of("CALICE001", "CMALLORY1"), migratedChannels());
+    }
+
+    @Test
+    @DisplayName("a connector its author could move to another workspace is not converted alone either, nor when it is approved")
+    void movableConnector() throws Exception {
+        enforced();
+        connector(MALLORY, "CMALLORY1", "${vault:space-x/b}", "mallorys-secret", 1);
+        when(migrationLogStore.readMigrationLog(startsWith("legacy-channel-connector-approved:"))).thenReturn(new MigrationLog("approved"));
+        assertEquals(List.of(), migratedChannels());
+    }
+
+    @Test
+    @DisplayName("one channel, two owners: the one 6.7 served, the oldest modified, keeps it with its own credentials")
+    void channelStaysWithTheOneServedBefore() throws Exception {
+        enforced();
+        connector(ALICE, "CSHARED01", "${vault:corp-bot}", "${vault:corp-sign}", 2);
+        connector(MALLORY, "CSHARED01", "${vault:other-bot}", "${vault:other-sign}", 1);
+
+        var created = migrated();
+        assertEquals(1, created.size());
+        assertEquals("${vault:other-bot}", created.get(0).getPlatformConfig().get("botToken"));
+        assertEquals(List.of(MALLORY), created.get(0).getTargets().stream().map(ChannelTarget::getTargetId).toList());
+    }
+
+    @Test
+    @DisplayName("a migration log that cannot be read is tried again too, until the migration is done")
+    void unreadableLogRetries() {
+        when(migrationLogStore.readMigrationLog(MIGRATION_KEY)).thenThrow(new IllegalStateException("down"))
+                .thenReturn(new MigrationLog(MIGRATION_KEY));
+        assertThrows(IllegalStateException.class, () -> migration.runIfNeeded());
+        assertTrue(migration.retryAt <= System.currentTimeMillis() + ChannelConnectorMigration.RETRY_AFTER_MS);
+
+        migration.runIfNeeded();
+        assertEquals(Long.MAX_VALUE, migration.retryAt);
+    }
+
+    @Test
+    @DisplayName("when Slack does not answer, only a self-held connector waits, unserved, and the migration is due again")
+    void undecidedConnectorRetries() throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "${vault:corp-bot}", "${vault:corp-sign}", 1);
+        connector(MALLORY, "CMALLORY1", "xoxb-mallory", "mallorys-secret", 2);
+        when(slack.workspaceOf("xoxb-mallory")).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null));
+
+        assertEquals(List.of("CALICE001"), migratedChannels());
+        verify(migrationLogStore, never()).createMigrationLog(any());
+        assertFalse(migration.approvals.mayServe(MALLORY,
+                Map.of("channelId", "CMALLORY1", "botToken", "xoxb-mallory", "signingSecret", "mallorys-secret")));
+        assertFalse(migration.isRetryDue());
+        assertTrue(migration.retryAt <= System.currentTimeMillis() + ChannelConnectorMigration.RETRY_AFTER_MS);
+        migration.retryAt = 0;
+        assertTrue(migration.isRetryDue());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ENFORCE,0", "WARN,1", "OFF,1"})
+    @DisplayName("a secret the agent is not granted stops the conversion as the grant enforcement says")
+    void ungrantedSecret(VaultGrantGate.Mode mode, int converted) throws Exception {
+        enforced();
+        connector(ALICE, "CALICE001", "${vault:corp-bot}", "${vault:corp-sign}", 1);
+        when(resolver.grantEnforcement()).thenReturn(mode);
+        migration.vaultGrantChecker = mock(VaultGrantChecker.class);
+        when(migration.vaultGrantChecker.findAgentRestrictedReferences(any()))
+                .thenReturn(List.of(new VaultGrantChecker.RestrictedReference("${vault:corp-bot}", List.of(MALLORY), false)));
+        assertEquals(converted, migrated().size());
     }
 
     // ---- 1. Already migrated ----

@@ -83,6 +83,20 @@ class AdminActionRecorderTest {
     }
 
     @Test
+    @DisplayName("an approved legacy connector is recorded with the administrator of the request, agent, version and channel")
+    void recordsAChannelApproval() {
+        assertEquals("admin-ann", recorder.caller());
+        // Written after the deployment, where the request's identity is gone.
+        recorder.recordChannelApproval("admin-bob", "agent-1", 3, "C0CHANNEL1", "RestAgentAdministration#deployAgent");
+
+        AuditEntry entry = recorded();
+        assertEquals("admin-bob", entry.userId());
+        assertEquals(Map.of("method", "CHANNEL-APPROVED", "path", "/administration/production/deploy/agent-1/3/C0CHANNEL1", "resource",
+                "RestAgentAdministration#deployAgent"), entry.input());
+        assertEquals(List.of("ADMIN_CHANNEL-APPROVED"), entry.actions());
+    }
+
+    @Test
     @DisplayName("a configuration write links to the change log: the version it produced and its changeset")
     void aConfigurationWriteCarriesItsResultAndChangeset() {
         recorder.record("PUT", "/llmstore/llms/abc123", Map.of(), "RestLlmStore#updateLlm", 200, "eddi://ai.labs.llm/llmstore/llms/abc123?version=5",

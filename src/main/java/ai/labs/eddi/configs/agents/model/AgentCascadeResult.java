@@ -76,9 +76,12 @@ public record AgentCascadeResult(String agentId, int previousAgentVersion, int n
      *            the structured reason the deploy reported (for a missing vault
      *            grant: the secret names and the exact grant call), when it
      *            reported one
+     * @param warnings
+     *            what the deploy says will not work yet although the agent runs, or
+     *            {@code null}
      */
     public record Deployment(String environment, boolean redeployed, String status, String error, boolean previousVersionStillDeployed,
-            DeploymentFailure failure) {
+            DeploymentFailure failure, List<String> warnings) {
     }
 
     /**
@@ -118,6 +121,9 @@ public record AgentCascadeResult(String agentId, int previousAgentVersion, int n
             }
             if (deployment.error() != null) {
                 result.put("deployError", deployment.error());
+            }
+            if (deployment.warnings() != null) {
+                result.put("warnings", deployment.warnings());
             }
             DeploymentFailure failure = deployment.failure();
             if (failure != null) {

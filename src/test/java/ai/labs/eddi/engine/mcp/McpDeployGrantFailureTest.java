@@ -85,7 +85,7 @@ class McpDeployGrantFailureTest {
         body.put("failure", failure);
         when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 1, true, true)).thenReturn(Response.ok(body).build());
 
-        tools.deployAgent(AGENT_ID, 1, "production");
+        tools.deployAgent(AGENT_ID, 1, "production", null);
 
         @SuppressWarnings({"unchecked", "rawtypes"})
         ArgumentCaptor<Map<String, Object>> captor = (ArgumentCaptor) ArgumentCaptor.forClass(Map.class);

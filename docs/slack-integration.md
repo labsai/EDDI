@@ -122,6 +122,8 @@ Add a `ChannelConnector` to your agent configuration:
 
 > **Note**: When both a `ChannelIntegrationConfiguration` and a legacy `ChannelConnector` cover the same `channelId`, the new-style config always wins.
 
+> **Note**: With `authorization.enabled=true` only an `eddi-admin` may add, change or remove a connector; see [below](#rules-for-legacy-connectors).
+
 > **Note**: A `groupId` makes the channel a standing route into that group, so deploying the agent requires USE on the group, the same rule the channel API applies to a group target (403 otherwise).
 
 ### 6. Enable Direct Messages (App Home)
@@ -689,7 +691,10 @@ Data stored under the raw id keeps working, without a migration step:
 For **GDPR erasure or export** of a Slack user, address the namespaced id; until
 their legacy conversations have ended, also address the raw id. Group
 discussions started from Slack are owned by the namespaced id. The audit label
-`decidedBy: slack:<userId>` for Slack HITL decisions is unchanged.
+`decidedBy` of a Slack HITL decision is the namespaced id too, when Slack confirms
+the clicker's workspace for the integration's bot token; otherwise, and in
+entries written up to 6.7, it is `slack:<userId>`. An erasure or export of the
+namespaced id covers both forms.
 
 Slack HITL approval buttons are bound to the card they were posted on: each
 card's buttons carry a random card id that is recorded with the card, and a
@@ -828,6 +833,25 @@ Deprecated since 6.1.0; EDDI converts these into `ChannelIntegrationConfiguratio
   }
 }
 ```
+
+#### Rules for legacy connectors
+
+Whoever holds a connector's signing secret can sign events that name any user of its workspace, so connectors follow the rules of channel integrations, and stricter ones where they have no equivalent:
+
+- **Only an `eddi-admin` writes them** (with `authorization.enabled=true`). Anybody else who saves an agent whose `channels` differ from the stored version gets a `403`: REST create and update, a merge import, an upgrade or a sync. Unchanged connectors carry over, so an editor can still edit the rest of the agent; plaintext credentials they read as `<redacted: …>` are kept when `channels` comes back as it was read. A duplicate, and an import that creates an agent, comes out **without** the connectors (`X-Eddi-Warnings: LEGACY_CHANNELS_NOT_COPIED`, or a line in the import's `warnings`), unless an administrator makes it.
+- **Only an `eddi-admin` puts one into service.** The router serves a connector only after an administrator has approved exactly this connector, by deploying a version that has it to production with `approveChannels=true`: `POST /administration/production/deploy/{agentId}?version=N&approveChannels=true`, or the `approveChannels` argument of the MCP tool `deploy_agent`. The Manager cannot send it. The approval is recorded once the deployment has succeeded (`X-Eddi-Warnings: LEGACY_CHANNEL_APPROVED`) and is for this agent and these settings; a changed channel, token, signing secret or group needs a new one. Every other deployment goes through, an administrator's and the redeployment after saving a prompt included, but an unapproved connector stays silent and the response says so (`LEGACY_CHANNEL_NOT_APPROVED`). With `authorization.enabled=false` every production deployment approves. It makes no difference how a version comes into service: an older one after an undeploy, or one brought back for an open conversation, serves nothing that was not approved. An approval is not withdrawn, also not by taking the connector out of the agent: an approved older version still has it and can come back when the newer one is undeployed. To end a connector for good, rotate the signing secret in Slack; when the connector names it by a vault reference, revoke the bot token instead, since the reference follows the vault to the new secret. The audit ledger records each approval (`CHANNEL-APPROVED`): administrator, agent, version and channel.
+- **The bot token must not be movable.** Slack names an event's workspace by the bot token. So a connector whose signing secret its author may know **and** whose `botToken` is a reference they can rewrite (a space's secret, a `${vars:…}` variable, a key that agent setup or a conversation vaulted, a reference to nothing) is neither served nor converted, approved or not. Move the token to a secret an administrator stores in the shared vault, or create a channel integration with `platformConfig.teamId`, which is checked against the token at every event. A literal token is fine. Serving follows this rule whenever `authorization.enabled=true`, the startup migration only with workspaces enforced: without them it converts such a connector, while one approved later is refused.
+- **An unapproved connector still reserves** its channel and its Slack identity: a channel integration that uses them is refused to everybody but an administrator.
+- **The startup migration converts a connector whose author cannot forge events with it.** It looks at the highest version recorded as deployed to `production`. With workspaces enforced, what decides is who knows the **signing secret**:
+
+  | Signing secret | Converted? |
+  | --- | --- |
+  | One reference to a secret an administrator stored in the shared vault (`${vault:<key>}`) | yes, also when several teams share the Slack app |
+  | Anything else: a literal, a `${vars:…}` variable, a space's secret, a key that agent setup or a conversation vaulted, a reference to nothing | only if its bot token is a literal or an administrator's shared-vault secret, and it shares no Slack workspace, `botToken` or `signingSecret` reference or channel with an integration or agent its owner may not edit |
+
+  A connector that names a secret the agent is not [granted](secrets-vault.md#on-whose-behalf-a-secret-is-resolved) is not converted either, with `eddi.vault.grant-enforcement=enforce`. When two owners' connectors still claim one channel, the one that was served before keeps it. What is not converted is **not served**; an `ERROR` names the agent, its owner, the channel, the reason and what settles it. Usually an administrator deploys that version of the agent once with `approveChannels=true`. If Slack or the vault does not answer, the migration tries again every ten minutes.
+- **Only the version in service counts.** A connector is served from the agent's highest `READY` version in production. One on a version whose deployment failed or was refused is not. Its secrets are resolved with that agent's [vault grant](secrets-vault.md#on-whose-behalf-a-secret-is-resolved).
+- **One channel, one agent.** When the connectors of two deployed agents name the same `channelId`, the one this instance served first keeps the channel, and an instance that sees both before it served either serves neither and refuses the channel's events. So nobody silently takes a channel over, but who has it is not fixed: after a restart it can be either agent or none, depending on which was deployed first when the router looked, and two instances can differ. Both cases log an `ERROR` naming the agents and the channel.
 
 ---
 

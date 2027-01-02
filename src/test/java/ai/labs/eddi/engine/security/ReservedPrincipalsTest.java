@@ -57,6 +57,8 @@ class ReservedPrincipalsTest {
                     "a reviewers entry naming a role (EmailChannelSettings.REVIEWER_ROLE_PREFIX), matched against the caller's roles, never a principal"),
             Map.entry("owner:", "descriptor access token (Subjects.OWNER_TOKEN_PREFIX)"),
             Map.entry("space:", "descriptor access token (Subjects.SPACE_TOKEN_PREFIX)"),
+            Map.entry("legacy-channel-connector-approved:",
+                    "migration log key of an approved legacy connector (LegacyConnectorApprovals), followed by agent/digest; never a principal"),
             Map.entry("conversation:", "attachment lock key"),
             Map.entry("session:",
                     "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),

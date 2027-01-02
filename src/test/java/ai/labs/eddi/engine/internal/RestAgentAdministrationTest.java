@@ -6,10 +6,14 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
+import ai.labs.eddi.configs.migration.LegacyConnectorApprovals;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -27,6 +31,8 @@ import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import io.quarkus.security.ForbiddenException;
+import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.Response;
@@ -36,6 +42,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import java.util.ArrayList;
@@ -113,6 +120,144 @@ class RestAgentAdministrationTest {
 
             assertThrows(ForbiddenException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 1, true, false));
             verify(runtime, never()).submitCallable(any(Callable.class), any());
+        }
+
+        @SuppressWarnings("removal")
+        private AgentConfiguration withConnector(String channelId) {
+            var connector = new AgentConfiguration.ChannelConnector();
+            connector.setType(URI.create("slack"));
+            connector.setConfig(Map.of("channelId", channelId, "botToken", "xoxb-b", "signingSecret", "b-known-secret-0123456789"));
+            var config = new AgentConfiguration();
+            config.setChannels(List.of(connector));
+            return config;
+        }
+
+        @SuppressWarnings("unchecked")
+        private RestChannelIntegrationStore deployedBy(boolean administrator) {
+            var rules = mock(RestChannelIntegrationStore.class);
+            restAgentAdmin.channelIntegrations = mock(Instance.class);
+            when(restAgentAdmin.channelIntegrations.get()).thenReturn(rules);
+            var caller = mock(SecurityIdentity.class);
+            when(caller.hasRole("eddi-admin")).thenReturn(administrator);
+            restAgentAdmin.legacyConnectorApprovals = mock(LegacyConnectorApprovals.class);
+            restAgentAdmin.legacyChannelAuthorPolicy = new LegacyChannelAuthorPolicy(caller, true);
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
+            return rules;
+        }
+
+        /** Production deployment with the outcome {@code status}, waited for. */
+        private Response deployed(Deployment.Status status, boolean approveChannels) throws Exception {
+            when(runtime.submitCallable(any(Callable.class), any())).thenAnswer(inv -> {
+                var run = new FutureTask<>((Callable<?>) inv.getArgument(0));
+                run.run();
+                return run;
+            });
+            var agent = mock(IAgent.class);
+            when(agent.getDeploymentStatus()).thenReturn(status);
+            when(agentFactory.getAgent(Deployment.Environment.production, "agent-1", 1))
+                    .thenReturn(status == Deployment.Status.IN_PROGRESS ? agent : null, agent);
+            doAnswer(inv -> {
+                inv.getArgument(3, IAgentFactory.DeploymentProcess.class).completed(status);
+                return null;
+            }).when(agentFactory).deployAgent(any(), any(), any(), any());
+            return restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 1, true, true, approveChannels);
+        }
+
+        @Test
+        @DisplayName("a deployment approves no legacy Slack connector by itself, an administrator's neither, and says how to")
+        void noApprovalWithoutAsking() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("CATTACK01"));
+            for (boolean administrator : new boolean[]{true, false}) {
+                var rules = deployedBy(administrator);
+                // Only an administrator's request counts.
+                var response = deployed(Deployment.Status.READY, !administrator);
+                assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+                assertTrue(String.valueOf(((Map<?, ?>) response.getEntity()).get("warnings")).contains("approveChannels=true"));
+                verify(restAgentAdmin.legacyConnectorApprovals, never()).approve(any(), any());
+                // The migrated agent: its integration serves the channel.
+                when(rules.hasSlackIntegrationFor("CATTACK01")).thenReturn(true);
+                assertNull(deployed(Deployment.Status.READY, false).getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+            }
+        }
+
+        @Test
+        @DisplayName("an administrator who asks for it approves the connector, once the deployment has succeeded")
+        void approvalOnRequest() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("CATTACK01"));
+            var settings = withConnector("CATTACK01").getChannels().get(0).getConfig();
+            deployedBy(true);
+            var approvals = restAgentAdmin.legacyConnectorApprovals;
+
+            restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, false, true);
+            var adminActions = mock(AdminActionRecorder.class);
+            when(adminActions.caller()).thenReturn("admin-ann");
+            restAgentAdmin.adminActions = adminActions;
+            // IN_PROGRESS: somebody else is deploying this version, without asking.
+            for (var notInService : List.of(Deployment.Status.ERROR, Deployment.Status.IN_PROGRESS)) {
+                var response = deployed(notInService, true);
+                assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+                assertTrue(String.valueOf(((Map<?, ?>) response.getEntity()).get("warnings")).contains("again with approveChannels=true"));
+            }
+            verify(approvals, never()).approve(any(), any());
+            verify(adminActions, never()).recordChannelApproval(any(), any(), any(), any(), any());
+
+            when(approvals.approve("agent-1", settings)).thenReturn(true);
+            var response = deployed(Deployment.Status.READY, true);
+            verify(adminActions).recordChannelApproval("admin-ann", "agent-1", 1, "CATTACK01", "RestAgentAdministration#deployAgent");
+            assertEquals(RestAgentAdministration.LEGACY_CHANNEL_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+            verify(approvals).approve("agent-1", settings);
+
+            when(approvals.isApproved("agent-1", settings)).thenReturn(true);
+            assertNull(deployed(Deployment.Status.READY, true).getHeaderString(RestAgentAdministration.WARNINGS_HEADER), "said once");
+        }
+
+        @Test
+        @DisplayName("a deployment the quota refuses approves nothing")
+        void quotaRefusalApprovesNothing() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            deployedBy(true);
+            when(tenantQuotaService.reserveAgentSlot(any(), any())).thenThrow(new QuotaExceededException("full"));
+            assertThrows(QuotaExceededException.class, () -> deployed(Deployment.Status.READY, true));
+            verify(restAgentAdmin.legacyConnectorApprovals, never()).approve(any(), any());
+        }
+
+        @Test
+        @DisplayName("without authorization every production deployment approves")
+        void approvalWithoutAuthorization() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            deployedBy(false);
+            restAgentAdmin.legacyChannelAuthorPolicy = new LegacyChannelAuthorPolicy(null, false);
+            deployed(Deployment.Status.READY, false);
+            verify(restAgentAdmin.legacyConnectorApprovals).approve(eq("agent-1"), any());
+        }
+
+        @Test
+        @DisplayName("a connector whose author can change its bot token is not approved, and the answer names the way out")
+        void barredConnector() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            deployedBy(true);
+            when(restAgentAdmin.legacyConnectorApprovals.isBarred(any())).thenReturn(true);
+            var response = deployed(Deployment.Status.READY, true);
+            assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+            assertTrue(String.valueOf(((Map<?, ?>) response.getEntity()).get("warnings")).contains("platformConfig.teamId"));
+            verify(restAgentAdmin.legacyConnectorApprovals, never()).approve(any(), any());
+        }
+
+        @Test
+        @DisplayName("an approval that could not be read refuses the deployment: 503; one that could not be stored is said beside READY")
+        void approvalStoreFails() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            deployedBy(true);
+            var approvals = restAgentAdmin.legacyConnectorApprovals;
+            when(approvals.approve(any(), any())).thenThrow(new IllegalStateException("not stored"));
+            var response = deployed(Deployment.Status.READY, true);
+            var body = (Map<?, ?>) response.getEntity();
+            assertEquals("READY", body.get("status"));
+            assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+            assertTrue(String.valueOf(body.get("warnings")).contains("again with approveChannels=true"));
+
+            when(approvals.mayServe(any(), any())).thenThrow(new IllegalStateException("down"));
+            assertThrows(ServiceUnavailableException.class, () -> deployed(Deployment.Status.READY, false));
         }
 
         @Test
@@ -403,6 +548,33 @@ class RestAgentAdministrationTest {
             restAgentAdmin.getDeploymentStatuses(Deployment.Environment.production);
 
             verify(resourceAccessGuard).redactUnlessOwner(descriptor, AccessLevel.USE);
+        }
+
+        @Test
+        @DisplayName("the serving version is the highest READY one: a refused newer version neither counts nor hides it")
+        void servingDeployments() throws Exception {
+            var v1 = registered("agent-1", 1, Deployment.Status.READY);
+            var v2 = registered("agent-1", 2, Deployment.Status.READY);
+            var v3 = registered("agent-1", 3, Deployment.Status.ERROR);
+            var refused = registered("agent-2", 1, Deployment.Status.ERROR);
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(v3, v1, refused, v2));
+
+            var result = restAgentAdmin.readServingDeployments(Deployment.Environment.production);
+
+            assertEquals(1, result.size());
+            assertEquals("agent-1", result.get(0).getAgentId());
+            assertEquals(2, result.get(0).getAgentVersion());
+        }
+
+        private IAgent registered(String agentId, int version, Deployment.Status status) throws Exception {
+            var agent = mock(IAgent.class);
+            when(agent.getAgentId()).thenReturn(agentId);
+            when(agent.getAgentVersion()).thenReturn(version);
+            when(agent.getDeploymentStatus()).thenReturn(status);
+            var descriptor = new DocumentDescriptor();
+            descriptor.setLastModifiedOn(new Date(version));
+            when(documentDescriptorStore.readDescriptor(agentId, version)).thenReturn(descriptor);
+            return agent;
         }
 
         @Test

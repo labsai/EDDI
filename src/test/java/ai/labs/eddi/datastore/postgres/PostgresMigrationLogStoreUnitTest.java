@@ -69,11 +69,11 @@ class PostgresMigrationLogStoreUnitTest {
     }
 
     @Test
-    void readMigrationLog_sqlException_returnsNull() throws Exception {
+    void readMigrationLog_sqlException_throws() throws Exception {
         when(preparedStatement.executeQuery()).thenThrow(new SQLException("error"));
 
-        // Should not throw, logs error and returns null
-        assertNull(store.readMigrationLog("fail"));
+        // "No such entry" would be a guess: a completed migration would run again.
+        assertThrows(IllegalStateException.class, () -> store.readMigrationLog("fail"));
     }
 
     // ─── createMigrationLog ───

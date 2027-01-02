@@ -28,6 +28,7 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -129,6 +130,22 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("legacy channel connectors that differ from the target's are refused up front as well")
+    void changedLegacyChannelsAreRefusedUpFront() throws Exception {
+        var adopted = new AgentConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(adopted);
+        var channels = mock(LegacyChannelAuthorPolicy.class);
+        executor.useLegacyChannelAuthorPolicy(channels);
+        doThrow(forbidden()).when(channels).requireMayAuthor(same(adopted), any());
+        givenAgent();
+        givenPreview(List.of(agentUpdate()));
+        var source = source(List.of());
+
+        assertThrows(ForbiddenException.class, () -> withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+        verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
     }
 
     @Test

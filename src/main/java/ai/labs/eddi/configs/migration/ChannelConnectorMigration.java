@@ -14,6 +14,8 @@ import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore.LegacyConnector;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -23,9 +25,16 @@ import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantChecker;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -37,6 +46,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.util.*;
 import java.util.Locale;
+import java.util.stream.Stream;
 
 /**
  * One-shot startup migration: converts legacy {@link ChannelConnector} entries
@@ -64,6 +74,16 @@ import java.util.Locale;
  * reads them, and removing them would need a scan of the raw collection for
  * nothing a user can reach.
  *
+ * <h3>Who may keep what they had</h3> A connector could be deployed without the
+ * identity rules of the channel API, so converting it blindly would launder a
+ * Slack identity its owner may not use into a supported integration. Only what
+ * production served is converted: the highest version recorded as deployed
+ * there. A connector whose author may know its signing secret and that shares
+ * its Slack identity with something its agent's owner may not edit, or that
+ * names a secret its agent is not granted, is not converted. Once the migration
+ * is complete the router serves no connector without an administrator's
+ * approval ({@link LegacyConnectorApprovals}), so neither is it served.
+ *
  * @since 6.1.0
  */
 @ApplicationScoped
@@ -74,7 +94,7 @@ public class ChannelConnectorMigration {
      * {@code -v2}: the first run, recorded as
      * {@code channel-connector-migration-complete}, wrote no descriptors.
      */
-    private static final String MIGRATION_KEY = "channel-connector-migration-v2-complete";
+    static final String MIGRATION_KEY = "channel-connector-migration-v2-complete";
 
     /**
      * Trigger keywords reserved by the router — migration must not generate these.
@@ -117,7 +137,11 @@ public class ChannelConnectorMigration {
      * {@code AgentDeploymentManagement.autoDeployAgents()}.
      */
     public void runIfNeeded() {
+        // Due again however this run ends, a log that cannot be read included, unless
+        // it is done.
+        retryAt = System.currentTimeMillis() + RETRY_AFTER_MS;
         if (migrationLogStore.readMigrationLog(MIGRATION_KEY) != null) {
+            retryAt = NO_RETRY;
             LOGGER.debug("Channel connector migration already applied — skipping");
             return;
         }
@@ -136,15 +160,29 @@ public class ChannelConnectorMigration {
 
             if (failed > 0) {
                 LOGGER.errorf("Channel connector migration had %d failure(s) — "
-                        + "will retry on next startup. Check WARN logs above for details.", failed);
+                        + "will retry in a few minutes. Check the log lines above for details.", failed);
                 return; // Don't set flag so it retries
             }
         } catch (Exception e) {
-            LOGGER.error("Channel connector migration failed — will retry on next startup", e);
+            LOGGER.error("Channel connector migration failed — will retry in a few minutes", e);
             return; // Don't set flag so it retries
         }
 
         migrationLogStore.createMigrationLog(new MigrationLog(MIGRATION_KEY));
+        retryAt = NO_RETRY;
+    }
+
+    private static final long NO_RETRY = Long.MAX_VALUE;
+    static final long RETRY_AFTER_MS = 10 * 60_000L;
+    /** When a run of this node that did not complete is due again. */
+    volatile long retryAt = NO_RETRY;
+
+    /**
+     * Whether the last run on this node left something undecided and is due again.
+     * Asked by the deployment sweep, which then runs it under the cluster lease.
+     */
+    public boolean isRetryDue() {
+        return System.currentTimeMillis() >= retryAt;
     }
 
     private int[] migrateConnectors() {
@@ -158,10 +196,7 @@ public class ChannelConnectorMigration {
             LOGGER.warn("Failed to read deployment infos for channel migration", e);
             throw new RuntimeException("Cannot read deployment infos", e);
         }
-        for (var status : statuses) {
-            if (status.getAgentId() == null || status.getAgentVersion() == null) {
-                continue;
-            }
+        for (var status : servedInProduction(statuses)) {
             String agentId = status.getAgentId();
             AgentConfiguration agentConfig;
             try {
@@ -187,7 +222,7 @@ public class ChannelConnectorMigration {
                 String channelType = connector.getType().toString().toLowerCase(Locale.ROOT);
                 String groupKey = channelType + ":" + channelId;
                 channelGroups.computeIfAbsent(groupKey, k -> new ArrayList<>())
-                        .add(new ConnectorEntry(connector, agentId, channelType, agentDescriptor));
+                        .add(new ConnectorEntry(connector, agentId, status.getAgentVersion(), channelType, agentDescriptor));
             }
         }
 
@@ -199,6 +234,8 @@ public class ChannelConnectorMigration {
         int created = 0;
         int skipped = 0;
         int failed = 0;
+        List<LegacyConnector> connectors = channelGroups.values().stream().flatMap(List::stream).filter(entry -> "slack".equals(entry.channelType()))
+                .map(entry -> new LegacyConnector(entry.agentId(), entry.connector().getConfig())).toList();
         for (var entry : channelGroups.entrySet()) {
             // Skip if a config for this channelType:channelId already exists
             if (existingKeys.contains(entry.getKey())) {
@@ -206,9 +243,46 @@ public class ChannelConnectorMigration {
                 LOGGER.debugf("  Skipping %s — config already exists", entry.getKey());
                 continue;
             }
-            var entries = entry.getValue();
-            // Sort for deterministic default target
-            entries.sort(Comparator.comparing(ConnectorEntry::agentId));
+            var entries = new ArrayList<ConnectorEntry>();
+            boolean undecided = false;
+            for (ConnectorEntry candidate : entry.getValue()) {
+                try {
+                    Optional<Refusal> refusal = refusalOf(candidate, connectors);
+                    if (refusal.isEmpty()) {
+                        entries.add(candidate);
+                    } else {
+                        logNotMigrated(candidate, entry.getKey(), refusal.get().why(), refusal.get().remedy());
+                    }
+                } catch (RuntimeException e) {
+                    undecided = true;
+                    LOGGER.errorf("  It could not be checked whether the legacy channel connector of agent %s for %s may be migrated - not "
+                            + "migrated, it is tried again in a few minutes. Until then it is served only if its signing secret is a secret of "
+                            + "the shared vault: %s", sanitize(candidate.agentId()), sanitize(entry.getKey()), sanitize(e.getMessage()));
+                }
+            }
+            if (undecided) {
+                failed++;
+                continue;
+            }
+            // The one 6.7 served comes first and gives the integration its
+            // credentials, its default target and its owner: the router of 6.7 listed
+            // the agents by the last modification of the deployed version and the
+            // oldest one won. The server stamps that time, so an author can lose the
+            // channel by it but not take it. The id only breaks a tie.
+            entries.sort(Comparator.comparingLong(ConnectorEntry::lastModified).thenComparing(ConnectorEntry::agentId));
+            for (var others = entries.listIterator(Math.min(1, entries.size())); others.hasNext();) {
+                ConnectorEntry other = others.next();
+                if (enforcing() && !(ownerRights.ownerMayEdit(other.agentId(), entries.get(0).agentId())
+                        && ownerRights.ownerMayEdit(entries.get(0).agentId(), other.agentId()))) {
+                    others.remove();
+                    logNotMigrated(other, entry.getKey(), "names the channel that agent " + entries.get(0).agentId()
+                            + " of another owner had before", "add the agent as a target of the channel's integration, or give that integration up");
+                }
+            }
+            if (entries.isEmpty()) {
+                skipped++;
+                continue;
+            }
 
             // Warn on credential divergence across agents sharing the same channel
             warnOnCredentialDivergence(entry.getKey(), entries);
@@ -282,7 +356,10 @@ public class ChannelConnectorMigration {
                 descriptorStore.createDescriptor(createdId.getId(), createdId.getVersion(),
                         channelDescriptor(createdId, config, first.agentDescriptor()), ChangeKind.CREATE);
                 created++;
-                LOGGER.infof("  Migrated channel %s:%s (%d targets)", channelType, channelId, targets.size());
+                // WARN: the one place that says which integrations nobody created by hand.
+                LOGGER.warnf("  Migrated channel %s:%s (%d targets) to channel integration %s '%s', owned by %s - check that its owner may serve "
+                        + "this Slack workspace", sanitize(channelType), sanitize(channelId), targets.size(), createdId.getId(),
+                        sanitize(config.getName()), ownerOf(first));
             } catch (Exception e) {
                 // Without its descriptor the config is invisible to the router and to the
                 // duplicate check, so the next run would create it again: undo it instead.
@@ -293,6 +370,128 @@ public class ChannelConnectorMigration {
         }
 
         return new int[]{created, failed, skipped};
+    }
+
+    /**
+     * What the router served: the highest version of each agent recorded as
+     * deployed to production. A row without an environment is an old production
+     * one.
+     */
+    private static Collection<DeploymentInfo> servedInProduction(List<DeploymentInfo> recorded) {
+        Map<String, DeploymentInfo> served = new LinkedHashMap<>();
+        for (DeploymentInfo info : recorded) {
+            if (info.getAgentId() != null && info.getAgentVersion() != null
+                    && (info.getEnvironment() == null || info.getEnvironment() == Deployment.Environment.production)) {
+                served.merge(info.getAgentId(), info, (a, b) -> a.getAgentVersion() >= b.getAgentVersion() ? a : b);
+            }
+        }
+        return served.values();
+    }
+
+    private static void logNotMigrated(ConnectorEntry entry, String channel, String why, String what) {
+        String owner = ownerOf(entry);
+        LOGGER.errorf("  The legacy channel connector of agent %s (owned by %s) for %s is NOT migrated and not served: it %s. To settle it, %s, or "
+                + "create a channel integration with platformConfig.teamId for the channel", sanitize(entry.agentId()), owner, sanitize(channel),
+                sanitize(why), sanitize(what));
+    }
+
+    private static String ownerOf(ConnectorEntry entry) {
+        return entry.agentDescriptor() == null || entry.agentDescriptor().getOwnerId() == null
+                ? "nobody"
+                : "'" + sanitize(entry.agentDescriptor().getOwnerId()) + "'";
+    }
+
+    /** Field-injected so the constructors keep their shape; null in tests. */
+    @Inject
+    LegacyConnectorApprovals approvals;
+
+    @Inject
+    ChannelApproverAuthority ownerRights;
+
+    @Inject
+    WorkspaceSettings workspaceSettings;
+
+    @Inject
+    VaultGrantChecker vaultGrantChecker;
+
+    @Inject
+    SecretResolver secretResolver;
+
+    /** Looked up late: it reaches the deployments through the channel router. */
+    @Inject
+    Instance<RestChannelIntegrationStore> channelRules;
+
+    private boolean enforcing() {
+        return workspaceSettings != null && workspaceSettings.isEnforcing();
+    }
+
+    /**
+     * Why {@code entry} must not become an integration, or empty when it may.
+     * <p>
+     * What decides is who knows the signing secret, since whoever does can name any
+     * user of the workspace. A connector whose signing secret only administrators
+     * know is converted: its author cannot forge anything with it, and sharing one
+     * Slack app through the vault is no conflict. Any other one is refused when its
+     * author could still move it to another workspace, approved or not, or when it
+     * shares a Slack identity with something its owner may not edit.
+     *
+     * @throws RuntimeException
+     *             when that cannot be told right now
+     */
+    private Optional<Refusal> refusalOf(ConnectorEntry entry, List<LegacyConnector> connectors) {
+        Map<String, String> settings = entry.connector().getConfig();
+        boolean judged = enforcing() && "slack".equals(entry.channelType());
+        if (judged && approvals.canChangeWorkspace(settings)) {
+            return Optional.of(new Refusal("has a signing secret its author may know and a bot token whose value its author can change, and with "
+                    + "it the Slack workspace",
+                    "move the bot token to a secret an administrator stores in the shared vault and have an "
+                            + "administrator deploy the agent with approveChannels=true"));
+        }
+        if (approvals != null && approvals.isApproved(entry.agentId(), settings)) {
+            return Optional.empty();
+        }
+        Optional<String> ungranted = ungrantedSecretOf(entry.agentId(), settings);
+        String deploy = "deploy version " + entry.agentVersion() + " of the agent as an administrator with approveChannels=true to put the "
+                + "connector into service";
+        if (ungranted.isPresent() || !judged || approvals.signedByAdministratorsSecret(settings)) {
+            return ungranted.map(why -> new Refusal(why, deploy));
+        }
+        return channelRules.get()
+                .legacyConnectorConflict(new LegacyConnector(entry.agentId(), settings), connectors,
+                        otherId -> ownerRights.ownerMayEdit(entry.agentId(), otherId))
+                .map(other -> new Refusal("has a signing secret its author may know and shares its Slack identity with " + other
+                        + ", which the owner of the agent may not edit", deploy));
+    }
+
+    /** Why a connector is not migrated, and what settles it. */
+    private record Refusal(String why, String remedy) {
+    }
+
+    /**
+     * The integration's secrets are resolved outside the agent grants, so a secret
+     * the agent is not granted must not get there by the conversion. Follows
+     * {@code eddi.vault.grant-enforcement}, as what served the connector did.
+     */
+    private Optional<String> ungrantedSecretOf(String agentId, Map<String, String> settings) {
+        var mode = secretResolver == null ? VaultGrantGate.Mode.ENFORCE : secretResolver.grantEnforcement();
+        if (vaultGrantChecker == null || mode == VaultGrantGate.Mode.OFF) {
+            return Optional.empty();
+        }
+        List<String> credentials = Stream.of("botToken", "signingSecret").map(settings::get).filter(Objects::nonNull).toList();
+        for (var restricted : vaultGrantChecker.findAgentRestrictedReferences(credentials)) {
+            if (!restricted.unverifiable() && restricted.grantedAgents().contains(agentId)) {
+                continue;
+            }
+            if (mode == VaultGrantGate.Mode.WARN) {
+                LOGGER.warnf("  Agent %s is not granted a vault secret its legacy channel connector names: %s. Migrated anyway "
+                        + "(eddi.vault.grant-enforcement=warn)", sanitize(agentId), sanitize(restricted.reference()));
+            } else if (restricted.unverifiable()) {
+                throw new IllegalStateException("the grant of a secret it names could not be read");
+            } else {
+                return Optional.of("names the vault secret " + restricted.reference() + ", which the agent is not granted");
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -314,8 +513,15 @@ public class ChannelConnectorMigration {
                 + "it was declared but routes nothing until its channelType is corrected (PUT /channelstore/channels/{id}).";
     }
 
-    private record ConnectorEntry(ChannelConnector connector, String agentId,
+    private record ConnectorEntry(ChannelConnector connector, String agentId, Integer agentVersion,
             String channelType, DocumentDescriptor agentDescriptor) {
+
+        /** When the deployed version was last modified; unknown counts as latest. */
+        long lastModified() {
+            return agentDescriptor == null || agentDescriptor.getLastModifiedOn() == null
+                    ? Long.MAX_VALUE
+                    : agentDescriptor.getLastModifiedOn().getTime();
+        }
 
         /** The agent's display name, or {@code null} when it has none. */
         String agentName() {

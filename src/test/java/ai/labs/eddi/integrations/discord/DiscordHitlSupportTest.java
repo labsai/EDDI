@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
@@ -215,6 +216,26 @@ class DiscordHitlSupportTest {
             assertEquals(64, response.path("data").path("flags").asInt());
             assertEquals(DiscordHitlSupport.NOT_AN_APPROVER, response.path("data").path("content").asText());
             verifyNoResume();
+        }
+
+        @Test
+        @DisplayName("a list that may not (any more) decide for the agent is refused, privately, and nothing resumes")
+        void notEntitled() throws Exception {
+            var snapshot = paused();
+            snapshot.setAgentId("agent-p");
+            snapshot.setAgentVersion(3);
+            when(conversations.getConversationMemorySnapshot(CONV)).thenReturn(snapshot);
+            hitl.approverAuthority = mock(ChannelApproverAuthority.class);
+
+            JsonNode response = handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            assertEquals(4, response.path("type").asInt());
+            assertEquals(ChannelApproverAuthority.NOT_ENTITLED_REFUSAL, response.path("data").path("content").asText());
+            assertEquals(4, handle(click(DiscordHitlCards.REVIEW, APPROVER)).path("type").asInt(), "no modal either");
+            verifyNoResume();
+
+            when(hitl.approverAuthority.mayDecideForAgent(integration, "agent-p", 3)).thenReturn(true);
+            assertEquals(7, handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("type").asInt());
+            resumedDecision();
         }
 
         @Test
@@ -621,6 +642,21 @@ class DiscordHitlSupportTest {
             verify(records).deleteCard("discord|dev", CONV, PAUSE_EPOCH, cardId.getValue());
             verify(records, never()).delete(anyString(), anyString(), anyString());
             assertEquals(0, count("card_posted"));
+        }
+
+        @Test
+        @DisplayName("a list that may not decide for the agent: a card without buttons that says so")
+        @SuppressWarnings("unchecked")
+        void notEntitledNoButtons() {
+            hitl.approverAuthority = mock(ChannelApproverAuthority.class);
+            when(records.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+            when(api.createMessage(eq(integration), eq(THREAD), any(Map.class))).thenReturn(ok);
+            hitl.notifyApprovers(integration, THREAD, CONV, "agent-1", paused());
+            var body = ArgumentCaptor.forClass(Map.class);
+            verify(api).createMessage(eq(integration), eq(THREAD), body.capture());
+            JsonNode card = mapper.valueToTree(body.getValue());
+            assertTrue(card.path("components").isEmpty());
+            assertTrue(card.path("content").asText().contains(ChannelApproverAuthority.NOT_ENTITLED_NOTE), card.toString());
         }
 
         @Test

@@ -66,7 +66,9 @@ public class PostgresMigrationLogStore implements IMigrationLogStore {
                 }
             }
         } catch (SQLException e) {
-            LOGGER.error("Failed to read migration log for name=" + name, e);
+            // Not null: "no such entry" makes a migration run again, and a caller that
+            // relies on an entry decide on a guess. MongoDB's store throws too.
+            throw new IllegalStateException("Failed to read migration log for name=" + name, e);
         }
         return null;
     }

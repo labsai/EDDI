@@ -61,7 +61,7 @@ class ChannelTargetRouterBranchCoverageTest {
         // Stub stores to return empty so refresh works without errors
         when(descriptorStore.readDescriptors(anyString(), anyString(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(List.of());
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
 
         router = new ChannelTargetRouter(channelStore, descriptorStore,
                 agentAdmin, agentStore, secretResolver, mock(VaultHostAllowlist.class), cacheFactory);

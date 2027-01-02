@@ -132,8 +132,10 @@ public class ErasedSubjects {
      * over REST:
      * <ul>
      * <li>the MCP tools record {@code mcp:<principal>};</li>
-     * <li>the Slack cards record {@code slack:<slackUserId>}, without the workspace
-     * that the user's EDDI id {@code slack:<team>:<slackUserId>} carries.</li>
+     * <li>the Slack cards recorded {@code slack:<slackUserId>} up to 6.7, without
+     * the workspace that the user's EDDI id {@code slack:<team>:<slackUserId>}
+     * carries, and still do when Slack does not confirm the clicker's
+     * workspace.</li>
      * </ul>
      * Empty for a null or blank id.
      */

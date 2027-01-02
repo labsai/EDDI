@@ -1,0 +1,4 @@
+Knows why a Slack or Discord approval card has no buttons although approvers are
+listed: the integration's owner may not edit the agent, and the agent does not
+name the integration. Knows that a deploy may warn about a legacy Slack connector
+that is not served, and sets `approveChannels` only when an administrator asks for it.

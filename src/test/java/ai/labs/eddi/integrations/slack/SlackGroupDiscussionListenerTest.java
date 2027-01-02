@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
 import java.io.IOException;
@@ -413,6 +414,22 @@ class SlackGroupDiscussionListenerTest {
         String posted = blocksCaptor.getValue().toString();
         assertFalse(posted.contains("\"actions\"") || posted.contains("type=actions"), posted);
         assertTrue(posted.contains(SlackHitlSupport.UNKNOWN_GROUP_PAUSE_NOTE), posted);
+    }
+
+    @Test
+    void onHitlPause_approversNotEntitled_noButtonsAndSaysSo() {
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", new InMemorySlackApprovalRecordStore());
+        withHitl.setApproversEntitled(() -> false);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase", Instant.ofEpochMilli(7_000L)));
+
+        var blocksCaptor = ArgumentCaptor.forClass(List.class);
+        verify(slackApi).postBlocksMessage(eq(AUTH_TOKEN), eq("C_APPROVAL"), isNull(), blocksCaptor.capture(), anyString());
+        String posted = blocksCaptor.getValue().toString();
+        assertFalse(posted.contains("type=actions"), posted);
+        assertTrue(posted.contains(ChannelApproverAuthority.NOT_ENTITLED_NOTE), posted);
     }
 
     @Test
