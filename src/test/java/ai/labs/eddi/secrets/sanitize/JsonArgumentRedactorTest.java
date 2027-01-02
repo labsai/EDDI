@@ -189,4 +189,23 @@ class JsonArgumentRedactorTest {
         assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
         assertEquals(redacted, JsonArgumentRedactor.redactBody(json.replace('\'', '"')));
     }
+
+    @Test
+    @DisplayName("an argument that is itself JSON is read decoded: an escaped name or value in it hides nothing")
+    void encodedDocument() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String inner = "{\"pass\\u0077ord\":\"correct-horse-9\",\"k\":\"sk-\\u0061aaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"city\":\"Vienna\"}";
+        String nested = mapper.writeValueAsString(mapper.createObjectNode().put("body", inner));
+        for (String argument : List.of(inner, nested)) {
+            String arguments = mapper.writeValueAsString(mapper.createObjectNode().put("body", argument));
+            for (String shown : List.of(JsonArgumentRedactor.redactArguments(arguments), JsonArgumentRedactor.redactArgumentsForRecord(arguments),
+                    JsonArgumentRedactor.redactBody(arguments), JsonArgumentRedactor.redactBodyForRecord(arguments))) {
+                assertFalse(shown.contains("correct-horse-9") || shown.contains("aaaaaaaa"), shown);
+                assertTrue(shown.contains("Vienna"), shown);
+                assertEquals(shown, JsonArgumentRedactor.redactArguments(shown), "a second pass changes nothing");
+            }
+        }
+        String harmless = mapper.writeValueAsString(mapper.createObjectNode().put("body", "{ \"city\" : \"Vi\\u0065nna\" }"));
+        assertEquals(harmless, JsonArgumentRedactor.redactArguments(harmless), "returned as it is when there is nothing to mask");
+    }
 }
