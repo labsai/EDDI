@@ -294,12 +294,16 @@ class A2AToolsProvider implements ToolSourceProvider {
             if (resolved == null || !A2AFileArguments.carriesFiles(call.arguments())) {
                 return resolved;
             }
-            List<String> fields = new ArrayList<>(List.of("a2a-files", String.valueOf(resolved.fingerprint())));
             try {
-                fields.addAll(egressGate.filesNamed(memory, A2AFileArguments.names(call.arguments())));
+                return pinned(resolved, egressGate.filesNamed(memory, A2AFileArguments.names(call.arguments())));
             } catch (IllegalArgumentException e) {
-                fields.add("unreadable");
+                return pinned(resolved, List.of("unreadable"));
             }
+        }
+
+        private static ResolvedRequest pinned(ResolvedRequest resolved, List<String> files) {
+            List<String> fields = new ArrayList<>(List.of("a2a-files", String.valueOf(resolved.fingerprint())));
+            fields.addAll(files);
             return new ResolvedRequest(resolved.method(), resolved.uri(), resolved.queryParams(), resolved.headers(), resolved.body(),
                     LibraryToolsProvider.fingerprint(fields.toArray(String[]::new)));
         }
@@ -310,19 +314,24 @@ class A2AToolsProvider implements ToolSourceProvider {
         }
 
         /**
-         * Whether the files the approver was asked about are still the ones those names
-         * stand for. The approver cannot amend such a call: the approval is mandatory,
-         * and amended arguments are refused before the pause is used up
+         * Whether the files in {@code loaded} are the ones the approver was asked
+         * about. The names are looked up once more, and that one answer has to match
+         * both the approval and the files whose bytes are held: a name that stood for
+         * another file only while the bytes were read, or for none when the approval
+         * was given, sends nothing. The approver cannot amend such a call: the approval
+         * is mandatory, and amended arguments are refused before the pause is used up
          * ({@link MandatoryApproverCheck#refuseAmendments}).
          */
-        boolean stillApproved(ToolExecutionRequest call) {
+        boolean stillApproved(ToolExecutionRequest call, EgressGate.Outcome loaded) {
             ApprovedCallScope.ApprovedCall approved = ApprovedCallScope.approvedCall(memory.getConversationId());
             if (approved == null || approved.requestFingerprint() == null) {
                 return false;
             }
             try {
-                ResolvedRequest now = resolve(call.toBuilder().arguments(approved.approvedArguments()).build());
-                return now != null && approved.requestFingerprint().equals(now.fingerprint());
+                ResolvedRequest now = request.resolve(call.toBuilder().arguments(approved.approvedArguments()).build());
+                List<String> files = egressGate.filesNamed(memory, A2AFileArguments.names(approved.approvedArguments()));
+                return now != null && approved.requestFingerprint().equals(pinned(now, files).fingerprint())
+                        && EgressGate.holdsExactly(loaded, files);
             } catch (LifecycleException | RuntimeException e) {
                 return false;
             }
@@ -353,8 +362,8 @@ class A2AToolsProvider implements ToolSourceProvider {
             if (!outcome.cleared()) {
                 return "Error: no files were sent and the message was not delivered — " + outcome.refusalText();
             }
-            // After the bytes were read: a file swapped before that shows here.
-            if (!pinning.stillApproved(request)) {
+            // After the bytes were read, and against the very files they came from.
+            if (!pinning.stillApproved(request, outcome)) {
                 return "Error: " + REFUSED_CHANGED + ".";
             }
             A2AToolProviderManager.FileCallResult result = a2aToolProviderManager.executeWithFiles(peer, message, outcome.files());

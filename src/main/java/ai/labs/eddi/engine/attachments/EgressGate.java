@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * <em>The</em> one place that decides whether files of a conversation may leave
@@ -472,6 +473,16 @@ public class EgressGate {
                     e.getClass().getSimpleName());
             return unknown;
         }
+    }
+
+    /**
+     * Whether the files of {@code outcome}, whose bytes are already loaded, are
+     * exactly the files in {@code references} ({@link #filesNamed}). A name that
+     * stood for no single file matches nothing.
+     */
+    public static boolean holdsExactly(Outcome outcome, List<String> references) {
+        Set<String> loaded = outcome.files().stream().map(f -> f.selector().storageRef()).collect(Collectors.toSet());
+        return !loaded.isEmpty() && loaded.equals(Set.copyOf(references));
     }
 
     /**

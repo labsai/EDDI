@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -57,6 +58,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -349,6 +351,65 @@ class A2AToolsProviderFilesTest {
 
             assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
             verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("a file that had the approved name only while the bytes were read is not sent")
+        void swappedOnlyWhileReadIsNotSent() throws Exception {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            String pinned = pinOf(request);
+            swapReport();
+            var reading = afterReading(() -> {
+                store.delete(OTHER_PDF, CONV);
+                store.put(PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+            });
+
+            String reply = approved(request, pinned, false, () -> executor(new A2AToolsProvider(manager, reading)).execute(request, CONV));
+
+            assertEquals(pinned, pinOf(request), "the approved file has its name back when the names are looked up again");
+            assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("a name that stood for no file when it was approved sends nothing, even if it stands for none again")
+        void unknownWhenApprovedIsNotSent() throws Exception {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            store.delete(PDF, CONV);
+            String pinned = pinOf(request);
+            store.put(OTHER_PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+            var reading = afterReading(() -> store.delete(OTHER_PDF, CONV));
+
+            String reply = approved(request, pinned, false, () -> executor(new A2AToolsProvider(manager, reading)).execute(request, CONV));
+
+            assertEquals(pinned, pinOf(request));
+            assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("the same file named twice is one file, and is sent")
+        void sameFileNamedTwiceIsSent() {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\",\"report.pdf\"]}");
+
+            assertEquals("peer reply", approved(request, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV)));
+
+            verify(manager).countOutboundFiles(1);
+        }
+
+        /** A gate whose store changes right after it handed out a file's bytes. */
+        private EgressGate afterReading(Executable change) throws Exception {
+            InMemoryAttachmentStore changing = spy(store);
+            doAnswer(load -> {
+                Object bytes = load.callRealMethod();
+                try {
+                    change.execute();
+                } catch (Throwable e) {
+                    throw new AssertionError(e);
+                }
+                return bytes;
+            }).when(changing).load(anyString(), anyString());
+            return new EgressGate(changing, null, null, true);
         }
 
         @Test
