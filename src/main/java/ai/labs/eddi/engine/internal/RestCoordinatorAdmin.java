@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.org.PlatformPlane;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -58,11 +59,7 @@ public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
 
     /** Connected SSE clients for broadcast */
     private final Set<SseEventSink> sseClients = ConcurrentHashMap.newKeySet();
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "coordinator-sse-poller");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("coordinator-sse-poller"));
 
     private volatile boolean pollerStarted = false;
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
@@ -253,11 +254,7 @@ public class SchedulePollerService {
         startupDeploymentDeadline = Instant.now().plus(startupDeploymentWait);
         fireSlots = new Semaphore(Math.max(1, maxConcurrentFires));
         fireWorkers = Executors.newVirtualThreadPerTaskExecutor();
-        ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1, runnable -> {
-            Thread thread = new Thread(runnable, "schedule-fire-watchdog");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1, PoolThreads.named("schedule-fire-watchdog"));
         watchdog.setRemoveOnCancelPolicy(true);
         fireWatchdog = watchdog;
 

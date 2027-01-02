@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.model.LogEntry;
 import io.quarkus.runtime.Startup;
@@ -170,11 +171,7 @@ public class BoundedLogStore {
 
         // Start async DB writer if enabled
         if (dbEnabled) {
-            dbWriter = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "log-db-writer");
-                t.setDaemon(true);
-                return t;
-            });
+            dbWriter = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("log-db-writer"));
             dbWriter.scheduleAtFixedRate(this::flushToDb, dbFlushIntervalSeconds, dbFlushIntervalSeconds, TimeUnit.SECONDS);
             log.infov("BoundedLogStore: DB persistence enabled (flush every {0}s, min level: {1})", dbFlushIntervalSeconds, dbPersistMinLevel);
         } else {
@@ -265,7 +262,7 @@ public class BoundedLogStore {
             // could end a record, exactly as LogRecordRedactor would have. The ring
             // buffer is read back through the admin log API and the SSE live tail,
             // so a forged boundary kept here forges an entry there too.
-            message = LogRecordRedactor.rewrite(message);
+            message = LogRecordRedactor.rewriterFor(record).apply(message);
         }
         if (message.isEmpty() && !hasException)
             return;
@@ -311,7 +308,9 @@ public class BoundedLogStore {
         }
 
         // Redacted and escaped by the same rule as the message; see LogExceptionText.
-        String exception = renderException ? LogExceptionText.render(record.getThrown(), exceptionMaxFrames) : exceptionText;
+        String exception = renderException
+                ? LogExceptionText.render(record.getThrown(), exceptionMaxFrames, LogRecordRedactor.rewriterFor(record))
+                : exceptionText;
 
         LogEntry entry = new LogEntry(record.getMillis(), record.getLevel().getName(), loggerName, message, environment, agentId, agentVersion,
                 conversationId, userId, instanceIdProducer.getInstanceId(), exception);

@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets;
 
 import java.util.ArrayList;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import ai.labs.eddi.engine.cluster.events.RecordingEventBus;
@@ -33,6 +34,49 @@ class SecretResolverTest {
         when(secretProvider.isAvailable()).thenReturn(true);
         resolver = new SecretResolver(secretProvider, meterRegistry, 5, 100);
         resolver.init(); // Initialize the Caffeine cache (@PostConstruct)
+    }
+
+    @Test
+    @DisplayName("every plaintext handed out is scrubbed from log text, from the cache or the vault, alone or inside a value")
+    void resolvedPlaintextsAreRemembered() throws Exception {
+        String opaque = "opaque" + "7Qz".repeat(6);
+        when(secretProvider.resolve(new SecretReference("default", "opaque-key"))).thenReturn(opaque);
+        for (boolean bound : new boolean[]{false, true}) {
+            resolver.resolvedCredentials = null;
+            resolver.resolveValue("${vault:opaque-key}", SecretAccess.outsideAgentGrants("test")); // fills the cache
+            var credentials = new ResolvedCredentials();
+            resolver.resolvedCredentials = credentials;
+            if (bound) {
+                resolver.resolveWithBinding("${vault:opaque-key}", SecretAccess.outsideAgentGrants("test"));
+            } else {
+                resolver.resolveValue("key ${vault:opaque-key}", SecretAccess.outsideAgentGrants("test"));
+            }
+
+            assertEquals("echo <REDACTED>", credentials.scrubberForOutput(null, null).apply("echo " + opaque));
+            assertEquals("echo " + opaque, credentials.scrub("echo " + opaque), "the error digests keep to the credentials of model clients");
+        }
+    }
+
+    @Test
+    @DisplayName("a user's own secret is scrubbed from the records of that conversation only")
+    void userSecretsStayWithTheirConversation() throws Exception {
+        String value = "opaque" + "7Qz".repeat(6);
+        String slot = AutoVaultedSecrets.newSlotName("agent1", "alice", "apiKey");
+        when(secretProvider.resolve(new SecretReference("default", slot))).thenReturn(value);
+        var credentials = new ResolvedCredentials();
+        resolver.resolvedCredentials = credentials;
+        MDC.put("conversationId", "conv-a");
+        try {
+            resolver.resolveValue("${vault:" + slot + "}", SecretAccess.outsideAgentGrants("test"));
+        } finally {
+            MDC.clear();
+        }
+
+        assertEquals("<REDACTED>", credentials.scrubberForOutput(null, "conv-a").apply(value));
+        assertEquals(value, credentials.scrubberForOutput(null, "conv-b").apply(value));
+        assertEquals(value, credentials.scrubberForOutput(null, null).apply(value));
+        credentials.forget(ResolvedCredentials.ownerOf("${vault:" + slot + "}"));
+        assertEquals(value, credentials.scrubberForOutput(null, "conv-a").apply(value), "its deletion ends that");
     }
 
     @Test
@@ -241,6 +285,24 @@ class SecretResolverTest {
 
             bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("all", true));
             assertEquals(3, listened.size());
+        }
+
+        @Test
+        @DisplayName("a secret deleted on another node is no longer scrubbed from the log here; a rotated one still is")
+        void remoteDeletionEndsTheLogScrub() {
+            var bus = new RecordingEventBus();
+            var clustered = new SecretResolver(mock(ISecretProvider.class), new SimpleMeterRegistry(), 5, 100);
+            var credentials = new ResolvedCredentials();
+            clustered.clusterEvents = bus;
+            clustered.resolvedCredentials = credentials;
+            clustered.init();
+            credentials.rememberConfigured("old-value-1", ResolvedCredentials.ownerOf(new SecretReference("t1", "openai")));
+
+            bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("tenantId", "t1", "keyName", "openai"));
+            assertEquals("<REDACTED>", credentials.scrubberForOutput(null, null).apply("old-value-1"));
+
+            bus.deliver(ClusterEvent.SECRET_CHANGED, Map.of("tenantId", "t1", "keyName", "openai", "deleted", true));
+            assertEquals("old-value-1", credentials.scrubberForOutput(null, null).apply("old-value-1"));
         }
     }
 

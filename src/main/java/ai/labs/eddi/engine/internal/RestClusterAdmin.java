@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.api.IRestClusterAdmin;
 import ai.labs.eddi.engine.cluster.admin.ClusterActivityLog;
 import ai.labs.eddi.engine.cluster.admin.ClusterAdminService;
@@ -67,11 +68,7 @@ public class RestClusterAdmin implements IRestClusterAdmin {
     private final SecurityIdentity identity;
     private final Map<SseEventSink, Consumer<ActivityEvent>> streams = new ConcurrentHashMap<>();
     private final Map<SseEventSink, Long> expiries = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService pinger = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "cluster-activity-sse-ping");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledExecutorService pinger = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("cluster-activity-sse-ping"));
     private volatile Sse pingSse;
 
     /** Writes a stream's response head on the request thread. */

@@ -70,6 +70,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -236,6 +237,29 @@ class ConversationHitlResumeRestartRaceTest {
         verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.IN_PROGRESS), any());
         verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.IN_PROGRESS));
         assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "the claim mark is gone once the resume has finished");
+    }
+
+    @Test
+    @DisplayName("the resumed turn logs under its conversation's ids, and leaves none behind")
+    void resumedTurnHasALoggingContext() throws Exception {
+        Map<String, String> ids = Map.of("conversationId", CONVERSATION_ID);
+        doReturn(ids).when(contextLogger).createLoggingContext(any(), any(), eq(CONVERSATION_ID), any());
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
+                ConversationState.IN_PROGRESS);
+        doReturn(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT)).when(conversationMemoryStore)
+                .loadConversationMemorySnapshot(CONVERSATION_ID);
+        IAgent agent = mock(IAgent.class);
+        IConversation conversation = mock(IConversation.class);
+        doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+        doReturn(conversation).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), null);
+        runSubmittedResume();
+
+        var order = inOrder(contextLogger, conversation);
+        order.verify(contextLogger).setLoggingContext(ids);
+        order.verify(conversation).resume(any(HitlDecision.class));
+        order.verify(contextLogger).clearLoggingContext();
     }
 
     @Test

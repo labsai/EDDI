@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -33,6 +35,14 @@ public class LogBufferErasureParticipant implements UserErasureParticipant {
         this.pseudonymizer = pseudonymizer;
     }
 
+    /**
+     * What the log scrub still holds of the user: their OAuth tokens, and what
+     * their conversations supplied. Field-injected; null in tests built with
+     * {@code new}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
     @Override
     public String erasureStepName() {
         return "logBuffer";
@@ -47,12 +57,14 @@ public class LogBufferErasureParticipant implements UserErasureParticipant {
         if (userId == null) {
             return 0;
         }
+        ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOfUser(KvKeys.sha256(userId)));
         logStore.markUserErased(userId, pseudonymizer.pseudonymFor(userId));
         return 0;
     }
 
     @Override
     public int stopInFlightWorkByHash(String userIdHash) {
+        ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOfUser(userIdHash));
         logStore.markUserErasedHash(userIdHash);
         return 0;
     }

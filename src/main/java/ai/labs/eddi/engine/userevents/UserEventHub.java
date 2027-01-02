@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.userevents;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -152,19 +153,12 @@ public class UserEventHub {
         this.accessGuard = accessGuard;
         this.meterRegistry = meterRegistry;
         this.clock = clock;
-        this.dispatcher = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(Math.max(1, dispatchQueueSize)), r -> {
-            Thread t = new Thread(r, "eddi-user-events");
-            t.setDaemon(true);
-            return t;
-        });
+        this.dispatcher = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(Math.max(1, dispatchQueueSize)),
+                PoolThreads.named("eddi-user-events"));
         Gauge.builder(METER_CONNECTIONS, total, AtomicInteger::get).description("Open GET /me/events streams on this node")
                 .register(meterRegistry);
         if (scheduleHeartbeat && enabled) {
-            this.heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "eddi-user-events-heartbeat");
-                t.setDaemon(true);
-                return t;
-            });
+            this.heartbeat = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("eddi-user-events-heartbeat"));
             long period = this.heartbeatInterval.toMillis();
             heartbeat.scheduleAtFixedRate(this::heartbeat, period, period, TimeUnit.MILLISECONDS);
         } else {

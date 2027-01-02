@@ -59,12 +59,14 @@ class OrgHandOffGuardTest {
     private static final Path MAIN = Path.of("src", "main", "java");
 
     /**
-     * Thread hand-offs: executors, async futures, Mutiny threading, raw threads,
-     * and the work that runs after a resource method returned
-     * ({@code StreamingOutput} bodies, {@code SseEventSink} writes; plan §6.2).
+     * Thread hand-offs: executors, async futures, Mutiny threading, raw threads and
+     * the pools made with {@code PoolThreads}, and the work that runs after a
+     * resource method returned ({@code StreamingOutput} bodies,
+     * {@code SseEventSink} writes; plan §6.2).
      */
     private static final Pattern RAW_ASYNC = Pattern.compile("Executors\\.new|newVirtualThread|ManagedExecutor|supplyAsync\\(|runAsync\\("
             + "|then(Apply|Accept|Compose|Run|Combine)Async|(whenComplete|handle|exceptionally)Async|emitOn\\(|runSubscriptionOn\\("
+            + "|PoolThreads\\.(named|numbered|virtual)\\("
             + "|Thread\\.ofVirtual|Thread\\.ofPlatform|Thread\\.startVirtualThread|new Thread\\(|ForkJoinPool|parallelStream\\(|executeBlocking\\("
             + "|\\.orTimeout\\(|completeOnTimeout\\(|delayedExecutor\\("
             + "|(?i:executor|scheduler|pool)\\w*(\\(\\))?\\.(execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay)\\("

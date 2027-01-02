@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.util.List;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.connections.ConnectionException;
 import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import dev.langchain4j.mcp.client.McpException;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.ExecutionException;
@@ -91,5 +94,21 @@ class ToolExecutionServiceMcpErrorTest {
                 new RuntimeException(new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, "origin https://internal.example")));
         assertFalse(other.contains("internal.example"), other);
         assertTrue(other.contains("reference"), other);
+    }
+
+    @Test
+    @DisplayName("the model's copy does not confirm a guess of a secret resolved elsewhere on the node")
+    void remoteErrorTextIsNoOracle() {
+        String model = "opaque" + "7Qz".repeat(6);
+        String other = "guessed" + "8Kv".repeat(6);
+        var credentials = new ResolvedCredentials();
+        credentials.record(List.of(model));
+        credentials.rememberConfigured(other, null);
+        credentials.activate();
+        try {
+            assertEquals("<REDACTED> " + other, ToolExecutionService.remoteErrorText(model + " " + other));
+        } finally {
+            ResolvedCredentials.deactivate();
+        }
     }
 }

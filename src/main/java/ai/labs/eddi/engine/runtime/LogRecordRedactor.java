@@ -4,24 +4,32 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.LogSanitizer;
+import org.jboss.logging.MDC;
 import org.jboss.logmanager.ExtLogRecord;
 
 import java.text.MessageFormat;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.logging.LogRecord;
 
 /**
  * Rewrites a {@link LogRecord} in place, so what reaches container stdout is
  * what reaches the ring buffer.
  * <p>
- * Two rules are applied, in one pass over the record and one walk of its
- * throwable graph. First {@link SecretRedactionFilter} replaces credential
- * material. Then {@link LogSanitizer#escapeRecordBoundaries} escapes every
- * character that could end a log record, which is what stops an
- * attacker-controlled CR/LF from forging one (CWE-117).
+ * Three rules are applied, in one pass over the record and one walk of its
+ * throwable graph. First {@link ResolvedCredentials} removes, by value, the
+ * credentials EDDI itself resolved: a provider may quote a key that looks like
+ * nothing in particular. Then {@link SecretRedactionFilter} replaces whatever
+ * has the shape of a credential. Then
+ * {@link LogSanitizer#escapeRecordBoundaries} escapes every character that
+ * could end a log record, which is what stops an attacker-controlled CR/LF from
+ * forging one (CWE-117).
  * <p>
  * The boundary rule belongs HERE rather than at the 400-odd call sites that
  * pass a throwable, because those call sites cannot reach it: a call site can
@@ -54,7 +62,7 @@ import java.util.logging.LogRecord;
 public final class LogRecordRedactor {
 
     /** Stands in for a message that could not even be scanned. */
-    private static final String REDACTION_FAILED = "<REDACTED: log redaction failed>";
+    static final String REDACTION_FAILED = "<REDACTED: log redaction failed>";
 
     private LogRecordRedactor() {
     }
@@ -73,7 +81,25 @@ public final class LogRecordRedactor {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        return LogSanitizer.escapeRecordBoundaries(SecretRedactionFilter.redact(text));
+        return rewriter(null, null).apply(text);
+    }
+
+    /**
+     * {@link #rewrite} for the texts of {@code record}: also removes the
+     * credentials pinned to its throwable, and those of the conversation that
+     * logged it. By value first, so neither a pattern nor an escape can cut a value
+     * in two before it is looked for. Take it before the throwable is replaced by a
+     * redacted copy, which has no pins.
+     */
+    static UnaryOperator<String> rewriterFor(LogRecord record) {
+        Object conversation = record instanceof ExtLogRecord extRecord ? extRecord.getMdc("conversationId") : MDC.get("conversationId");
+        return rewriter(record.getThrown(), conversation == null ? null : conversation.toString());
+    }
+
+    /** {@link #rewriterFor} without a record: for a throwable on its own. */
+    static UnaryOperator<String> rewriter(Throwable thrown, String conversationId) {
+        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(thrown, conversationId);
+        return text -> LogSanitizer.escapeRecordBoundaries(SecretRedactionFilter.redact(byValue.apply(text)));
     }
 
     /**
@@ -123,15 +149,49 @@ public final class LogRecordRedactor {
         if (record == null) {
             return new Redaction(null, false);
         }
+        UnaryOperator<String> rewriter = rewriterFor(record);
         String formatted = formatMessage(record);
-        String rewritten = rewrite(formatted);
+        String rewritten = formatted == null || formatted.isEmpty() ? formatted : rewriter.apply(formatted);
         boolean messageModified = rewritten != null && !rewritten.equals(formatted);
         if (messageModified) {
             setMessage(record, rewritten);
             record.setParameters(null);
         }
-        boolean modified = rewriteThrown(record) || messageModified;
-        return new Redaction(reusableMessage(record, rewritten, messageModified), modified);
+        boolean thrownModified = rewriteThrown(record, rewriter);
+        boolean mdcModified = scrubMdc(record);
+        return new Redaction(reusableMessage(record, rewritten, messageModified), messageModified || thrownModified || mdcModified);
+    }
+
+    /**
+     * The MDC keys {@link BoundedLogStore} reads: a record is found, filtered and
+     * erased by them, so they stay as they are. An editor can make somebody's user
+     * id a credential, and the lines of that user would be lost to all three.
+     */
+    private static final Set<String> LOG_IDS = Set.of("environment", "agentId", "agentVersion", "conversationId", "userId");
+
+    /**
+     * Removes resolved credentials from the record's other MDC values, by value
+     * only.
+     */
+    private static boolean scrubMdc(LogRecord record) {
+        if (!(record instanceof ExtLogRecord extRecord)) {
+            return false;
+        }
+        Map<String, String> mdc = extRecord.getMdcCopy();
+        if (mdc == null || mdc.isEmpty()) {
+            return false;
+        }
+        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(null, mdc.get("conversationId"));
+        boolean modified = false;
+        for (Map.Entry<String, String> entry : mdc.entrySet()) {
+            String value = entry.getValue();
+            String scrubbed = value == null || LOG_IDS.contains(entry.getKey()) ? null : byValue.apply(value);
+            if (scrubbed != null && !scrubbed.equals(value)) {
+                extRecord.putMdc(entry.getKey(), scrubbed);
+                modified = true;
+            }
+        }
+        return modified;
     }
 
     /**
@@ -154,12 +214,13 @@ public final class LogRecordRedactor {
         if (record == null) {
             return;
         }
+        Throwable thrown = safeThrowable(record);
         String message = safeMessage(record);
         if (message != null) {
             setMessage(record, message);
         }
         record.setParameters(null);
-        record.setThrown(safeThrowable(record.getThrown()));
+        record.setThrown(thrown);
     }
 
     /**
@@ -169,20 +230,21 @@ public final class LogRecordRedactor {
     private static String safeMessage(LogRecord record) {
         try {
             String raw = record.getMessage();
-            return raw == null ? null : rewrite(raw);
-        } catch (Exception _) {
+            return raw == null ? null : rewriterFor(record).apply(raw);
+        } catch (Exception | StackOverflowError _) {
             return REDACTION_FAILED;
         }
     }
 
     /** A printable stand-in for a throwable nothing has vouched for. */
-    private static Throwable safeThrowable(Throwable thrown) {
+    private static Throwable safeThrowable(LogRecord record) {
+        Throwable thrown = record.getThrown();
         if (thrown == null) {
             return null;
         }
         try {
-            return RedactedThrowable.of(thrown, LogRecordRedactor::rewrite);
-        } catch (Exception _) {
+            return RedactedThrowable.of(thrown, rewriterFor(record));
+        } catch (Exception | StackOverflowError _) {
             // No copy could be produced, so nothing about this throwable is known
             // to be safe to print. A dropped stack trace costs diagnostics; a
             // printed credential cannot be taken back.
@@ -251,18 +313,19 @@ public final class LogRecordRedactor {
      * credential the URL in it carried and without the CR/LF that would have ended
      * the record two characters into an attacker's payload.
      */
-    private static boolean rewriteThrown(LogRecord record) {
+    private static boolean rewriteThrown(LogRecord record, UnaryOperator<String> rewriter) {
         Throwable thrown = record.getThrown();
-        if (thrown == null || !needsRewrite(thrown)) {
+        if (thrown == null || !needsRewrite(thrown, rewriter)) {
             return false;
         }
-        record.setThrown(RedactedThrowable.of(thrown, LogRecordRedactor::rewrite));
+        record.setThrown(RedactedThrowable.of(thrown, rewriter));
         return true;
     }
 
     /**
-     * Whether any message in the throwable's graph changes under
-     * {@link #rewrite(String)}.
+     * Whether any message in the throwable's graph changes under {@code rewriter}.
+     * A type that renders itself in its own way is judged on that text as well: it
+     * is what a stack trace prints.
      * <p>
      * The graph, not the cause chain: {@link Throwable#getSuppressed()} is printed
      * by {@code printStackTrace} exactly like a cause, so a secret — or a forged
@@ -271,7 +334,7 @@ public final class LogRecordRedactor {
      * is precisely where a suppressed exception carrying the resolved URL comes
      * from.
      */
-    private static boolean needsRewrite(Throwable thrown) {
+    private static boolean needsRewrite(Throwable thrown, UnaryOperator<String> rewriter) {
         // Bounded: a self-referential or pathologically deep graph must not turn a
         // log line into a hang. Java's own printStackTrace bounds itself the same
         // way, by tracking what it has already seen.
@@ -285,7 +348,12 @@ public final class LogRecordRedactor {
                 continue;
             }
             String message = current.getMessage();
-            if (message != null && !rewrite(message).equals(message)) {
+            if (message != null && !rewriter.apply(message).equals(message)) {
+                return true;
+            }
+            String printed = current.toString();
+            String usual = message == null ? current.getClass().getName() : current.getClass().getName() + ": " + message;
+            if (printed != null && !printed.equals(usual) && !rewriter.apply(printed).equals(printed)) {
                 return true;
             }
             if (current.getCause() != null) {

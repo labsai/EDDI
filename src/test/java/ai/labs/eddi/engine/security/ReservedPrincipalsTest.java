@@ -49,6 +49,8 @@ class ReservedPrincipalsTest {
                     "log de-duplication key of the vault's grant check (VaultGrantGuard), followed by tenant/key; never a principal"),
             Map.entry("unchecked:",
                     "log de-duplication key of the vault's grant check (VaultGrantGuard), followed by a reason; never a principal"),
+            Map.entry("secret:",
+                    "owner key of a resolved value in the log scrub (ResolvedCredentials.ownerOf), followed by tenant/key; never a principal"),
             Map.entry("g1:", "version marker of a vault grant tag (VaultGrantBinding.PREFIX), followed by an HMAC; never a principal"),
             Map.entry("self-test:", "email self-test token hash used as a ledger sourceRef (EmailSelfTest), not a principal"),
             Map.entry("user:", "grant subject / attachment lock key (Subjects.USER_PREFIX encodes the principal)"),

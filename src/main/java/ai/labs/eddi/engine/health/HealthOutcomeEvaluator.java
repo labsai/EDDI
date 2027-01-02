@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.Admission;
@@ -311,11 +312,8 @@ public class HealthOutcomeEvaluator {
      * what it refuses, where a discarding policy lost it without a trace.
      */
     static ThreadPoolExecutor newRatingExecutor(int queueSize) {
-        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queueSize), r -> {
-            Thread thread = new Thread(r, "health-outcome-ratings");
-            thread.setDaemon(true);
-            return thread;
-        });
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queueSize),
+                PoolThreads.named("health-outcome-ratings"));
     }
 
     HealthOutcomeEvaluator(IHealthTurnStore turnStore, IHealthOutcomeStore outcomeStore, HealthConfigPolicy configPolicy,
@@ -428,8 +426,7 @@ public class HealthOutcomeEvaluator {
 
     /** Starts {@code task} on a new daemon thread. */
     private static Thread daemon(String name, Runnable task) {
-        Thread thread = new Thread(task, name);
-        thread.setDaemon(true);
+        Thread thread = PoolThreads.named(name).newThread(task);
         thread.start();
         return thread;
     }

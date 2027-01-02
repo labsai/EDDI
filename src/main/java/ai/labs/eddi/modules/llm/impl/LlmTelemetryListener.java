@@ -5,7 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.model.ModelProvider;
 import dev.langchain4j.model.chat.listener.ChatModelErrorContext;
 import dev.langchain4j.model.chat.listener.ChatModelListener;
@@ -285,7 +285,7 @@ public class LlmTelemetryListener implements ChatModelListener {
                 // the message AND the stack trace (every cause's message included), so
                 // the exception event is written by hand: type plus redacted, capped
                 // text. The full error stays in the application log.
-                String errorText = error != null ? safeErrorText(error.getMessage()) : UNKNOWN;
+                String errorText = error != null ? safeErrorText(error, error.getMessage()) : UNKNOWN;
                 span.setStatus(StatusCode.ERROR, errorText);
                 if (error != null) {
                     span.addEvent("exception", Attributes.of(
@@ -421,11 +421,11 @@ public class LlmTelemetryListener implements ChatModelListener {
     }
 
     /** Provider error text fit for a span: secret-redacted and capped. */
-    static String safeErrorText(String message) {
+    static String safeErrorText(Throwable error, String message) {
         if (message == null) {
             return UNKNOWN;
         }
-        String redacted = SecretRedactionFilter.redact(message);
+        String redacted = ResolvedCredentials.redactFailure(error, message);
         return redacted.length() > MAX_ERROR_TEXT_LENGTH ? redacted.substring(0, MAX_ERROR_TEXT_LENGTH) + "…" : redacted;
     }
 

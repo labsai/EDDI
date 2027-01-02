@@ -1302,7 +1302,7 @@ class ConversationHitlService {
                 }
             };
 
-            Callable<Void> resumeCallable = () -> {
+            Callable<Void> resumedTurn = () -> {
                 // #3: a cancel or a terminal end may have landed between the CAS
                 // and this execution (flag on the registered memory, or DB-only in
                 // the tiny pre-registration window). Abort without persisting —
@@ -1393,6 +1393,17 @@ class ConversationHitlService {
                     }
                 }
                 return null;
+            };
+
+            // Everything the resumed turn logs carries the conversation's ids, as a say
+            // turn's lines do; a user's own secret resolved in it is scrubbed by them.
+            Callable<Void> resumeCallable = () -> {
+                contextLogger.setLoggingContext(loggingContext);
+                try {
+                    return resumedTurn.call();
+                } finally {
+                    contextLogger.clearLoggingContext();
+                }
             };
 
             // #2: persistence lives in onComplete — BaseRuntime routes callables

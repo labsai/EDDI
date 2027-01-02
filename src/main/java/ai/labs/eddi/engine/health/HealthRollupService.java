@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.health.model.HealthDirtyDay;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import jakarta.annotation.PreDestroy;
@@ -504,11 +505,7 @@ public class HealthRollupService {
                 return 0;
             }
             if (evaluationExecutor == null) {
-                evaluationExecutor = Executors.newSingleThreadExecutor(runnable -> {
-                    Thread thread = new Thread(runnable, "health-outcome-evaluation");
-                    thread.setDaemon(true);
-                    return thread;
-                });
+                evaluationExecutor = Executors.newSingleThreadExecutor(PoolThreads.named("health-outcome-evaluation"));
             }
             try {
                 running = evaluationExecutor.submit(() -> evaluator.run(deadline));

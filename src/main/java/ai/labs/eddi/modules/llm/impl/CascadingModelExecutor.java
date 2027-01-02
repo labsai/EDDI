@@ -36,6 +36,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.JudgeModelConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.apicalls.impl.ConfigReferenceGuard;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.exception.AuthenticationException;
@@ -829,7 +830,8 @@ class CascadingModelExecutor {
                     // pre-carry behaviour, and say so in the trace and the log.
                     LOGGER.warnf("Cascade step %d (%s) rejected the tool exchange carried from earlier steps (%s); retrying the step "
                             + "without it — its tools may run again", i, modelType, describeFailure(carriedRejected));
-                    stepTrace.put("carriedToolExchangeRejected", describeFailure(carriedRejected));
+                    stepTrace.put("carriedToolExchangeRejected",
+                            ResolvedCredentials.redactFailure(carriedRejected, describeFailure(carriedRejected)));
                     increment("eddi.llm.cascade.step.errors", "provider", modelType, "type", "carried_exchange_rejected");
                     totals.toolCostUsd += stepToolCostSince(agentOrchestrator, memory, toolCostBeforeStep);
                     toolCostBeforeStep = conversationToolCost(agentOrchestrator, memory);
@@ -1121,7 +1123,9 @@ class CascadingModelExecutor {
                     ticket.release();
                 }
                 String errorType = failure.isRetryable() ? "retryable_error" : "error";
-                String failureDescription = describeFailure(e);
+                // Kept in the step trace and, without this exception as its cause, in the
+                // error of a cascade that ran out of steps: scrubbed while e is at hand.
+                String failureDescription = ResolvedCredentials.redactFailure(e, describeFailure(e));
                 stepTrace.put("status", errorType);
                 stepTrace.put("error", failureDescription);
                 stepTrace.put("durationMs", durationMs);

@@ -10,12 +10,14 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -111,6 +113,15 @@ public class ConnectionResolver {
      */
     @Inject
     ConnectionsConfig connectionsConfig;
+
+    /**
+     * Told the credentials built here that no vault secret spells out — OAuth
+     * tokens, {@code Basic} blobs, caller-supplied values — so log records can be
+     * scrubbed of them by value. Field-injected for the same reason; null without a
+     * container.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
 
     /**
      * Decides whether the agent and workflow running on this thread may act with a
@@ -1648,7 +1659,12 @@ public class ConnectionResolver {
                     requireMintedWithPinnedCredential(connection, token);
                 }
                 requireMintingCredentialStillGranted(connection, access, token == null ? null : token.credentialBinding());
-                return token == null ? null : token.value();
+                if (token == null) {
+                    return null;
+                }
+                ResolvedCredentials.rememberConfigured(resolvedCredentials, token.value(),
+                        principal == null ? null : ResolvedCredentials.ownerOfUser(KvKeys.sha256(principal)));
+                return token.value();
             } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
                 if (attempt >= TOKEN_ATTEMPTS) {
                     throw e;
@@ -1916,6 +1932,7 @@ public class ConnectionResolver {
                             + "POST /agents/{conversationId}/resume that releases an approved tool call, because the credential is "
                             + "never stored and does not survive the pause.");
         }
+        ResolvedCredentials.rememberForTurn(resolvedCredentials, value, null);
         return new ResolvedCredential(connection.getStaticAuth().getHeaderName(), value);
     }
 
@@ -1948,6 +1965,8 @@ public class ConnectionResolver {
                 expansion.of(staticAuth.getPasswordRef()), connection.getName(), "password", targetUrl, access);
         String encoded = Base64.getEncoder()
                 .encodeToString((staticAuth.getUsername() + ":" + password).getBytes(StandardCharsets.UTF_8));
+        ResolvedCredentials.rememberConfigured(resolvedCredentials, encoded,
+                ResolvedCredentials.ownerOf(expansion.of(staticAuth.getPasswordRef())));
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.model.LogEntry;
@@ -323,8 +324,16 @@ class BoundedLogStoreTest {
             when(pseudonymizer.pseudonymFor("alice")).thenReturn("gdpr-erased:k1:abc");
             var participant = new LogBufferErasureParticipant(store, pseudonymizer);
             store.publish(entryOf("alice", "INFO"));
+            var credentials = new ResolvedCredentials();
+            participant.resolvedCredentials = credentials;
+            credentials.rememberConfigured("alice-token-1", ResolvedCredentials.ownerOfUser(KvKeys.sha256("alice")));
+            credentials.rememberConfigured("bob-token-22", ResolvedCredentials.ownerOfUser(KvKeys.sha256("bob")));
 
             assertEquals(0, participant.stopInFlightWork("alice"), "no work is signalled");
+            assertEquals("alice-token-1 <REDACTED>", credentials.scrubberForOutput(null, null).apply("alice-token-1 bob-token-22"),
+                    "the erased user's tokens are not kept for the log scrub");
+            participant.stopInFlightWorkByHash(KvKeys.sha256("bob"));
+            assertEquals("bob-token-22", credentials.scrubberForOutput(null, null).apply("bob-token-22"), "nor after an erasure on another node");
             assertEquals("logBuffer", participant.erasureStepName());
             assertEquals("gdpr-erased:k1:abc", store.getEntries(null, null, null, 10).getFirst().userId());
         }

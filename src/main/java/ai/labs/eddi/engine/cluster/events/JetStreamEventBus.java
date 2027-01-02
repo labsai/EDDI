@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.cluster.events;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.cluster.ClusterMessageSigner;
 import ai.labs.eddi.engine.cluster.ClusterStartable;
 import ai.labs.eddi.engine.cluster.ClusterSubjects;
@@ -191,11 +192,7 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     }
 
     private static ThreadPoolExecutor lane(String name) {
-        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(LANE_CAPACITY), r -> {
-            Thread t = new Thread(r, name);
-            t.setDaemon(true);
-            return t;
-        });
+        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(LANE_CAPACITY), PoolThreads.named(name));
     }
 
     @Override

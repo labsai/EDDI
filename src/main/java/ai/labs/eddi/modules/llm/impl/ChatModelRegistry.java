@@ -385,6 +385,17 @@ public class ChatModelRegistry {
         } else if (model instanceof ObservableStreamingChatModel observable) {
             observable.pinFailuresTo(resolvedCredentials, held);
         }
+        rememberUsersOwnSecrets(model);
+    }
+
+    /**
+     * A user's own secret the model was built with is scrubbed from the log of the
+     * conversation using the model, also when the model came from the cache.
+     */
+    private void rememberUsersOwnSecrets(Object model) {
+        if (resolvedCredentials != null) {
+            resolvedCredentials.rememberHeldForTurn(model);
+        }
     }
 
     /**
@@ -496,6 +507,7 @@ public class ChatModelRegistry {
 
         ChatModel cached = modelCache.get(cacheKey);
         if (cached != null) {
+            rememberUsersOwnSecrets(cached);
             return cached;
         }
 
@@ -606,6 +618,7 @@ public class ChatModelRegistry {
 
         StreamingChatModel cached = streamingModelCache.get(cacheKey);
         if (cached != null) {
+            rememberUsersOwnSecrets(cached);
             return cached;
         }
 

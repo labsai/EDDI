@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
@@ -160,6 +161,40 @@ class CascadingModelExecutorErrorPathTest {
             assertEquals("error", failedStep.get("status"));
             assertTrue(String.valueOf(failedStep.get("error")).contains("provider exploded"),
                     "the trace should preserve the provider's message for diagnosis");
+        }
+
+        @Test
+        @DisplayName("a credential the provider quotes reaches neither the step trace nor the aggregated error")
+        void quotedCredential_isScrubbed() throws Exception {
+            String opaque = "opaque" + "7Qz".repeat(6);
+            var credentials = new ResolvedCredentials();
+            credentials.record(List.of(opaque));
+            String other = "guessed" + "8Kv".repeat(6);
+            credentials.rememberConfigured(other, null);
+            credentials.activate();
+            try {
+                ChatModel failing = mock(ChatModel.class);
+                when(failing.chat(anyList())).thenThrow(new RuntimeException("rejected key " + opaque + " not " + other));
+                ChatModel good = modelReturning("A confident, complete answer.");
+                ChatModelRegistry registry = mock(ChatModelRegistry.class);
+                when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(failing);
+                when(registry.getOrCreate(eq("expensive"), anyMap(), any())).thenReturn(good, failing);
+                var cascade = enabledCascade(step("cheap", 30000L), step("expensive", 30000L));
+                var executor = executor(registry);
+
+                var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), mock(IConversationMemory.class),
+                        mock(AgentOrchestrator.class), Map.of(), false, false, false);
+                String trace = String.valueOf(result.trace());
+                assertFalse(trace.contains(opaque), trace);
+                assertTrue(trace.contains("rejected key <REDACTED> not " + other), "a guess of another secret is not confirmed: " + trace);
+
+                var ex = assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
+                        mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+                assertFalse(ex.getMessage().contains(opaque), ex.getMessage());
+                assertTrue(ex.getMessage().contains(other), ex.getMessage());
+            } finally {
+                ResolvedCredentials.deactivate();
+            }
         }
 
         @Test

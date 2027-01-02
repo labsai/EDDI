@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.cluster;
 
+import ai.labs.eddi.utils.PoolThreads;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -56,7 +57,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -209,21 +209,13 @@ public class NatsConnectionManager {
         // event (a lease manager injected into an early bean) can already schedule.
         // The two timer threads only keep time; every job runs on a virtual thread, so
         // jobs that block on NATS or the database cannot delay presence past its TTL.
-        this.scheduler = new OffloadingScheduler(Executors.newScheduledThreadPool(2, daemon("eddi-cluster-" + node.nodeId())),
+        this.scheduler = new OffloadingScheduler(Executors.newScheduledThreadPool(2, PoolThreads.named("eddi-cluster-" + node.nodeId())),
                 "eddi-cluster-" + node.nodeId());
         for (ErrorCause cause : ErrorCause.values()) {
             lastLoggedMillis.put(cause, new AtomicLong());
         }
-        this.leaseScheduler = Executors.newSingleThreadScheduledExecutor(daemon("eddi-cluster-lease-" + node.nodeId()));
-        this.hookExecutor = Executors.newFixedThreadPool(2, daemon("eddi-cluster-connect-" + node.nodeId()));
-    }
-
-    private static ThreadFactory daemon(String name) {
-        return r -> {
-            Thread t = new Thread(r, name);
-            t.setDaemon(true);
-            return t;
-        };
+        this.leaseScheduler = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("eddi-cluster-lease-" + node.nodeId()));
+        this.hookExecutor = Executors.newFixedThreadPool(2, PoolThreads.named("eddi-cluster-connect-" + node.nodeId()));
     }
 
     /**

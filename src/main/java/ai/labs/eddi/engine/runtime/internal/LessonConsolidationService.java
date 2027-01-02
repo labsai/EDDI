@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.hitl.oversight.OversightJson;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -207,7 +208,8 @@ public class LessonConsolidationService {
         } catch (RuntimeException e) {
             count("run_failed");
             LOGGER.errorf(e, "[LESSONS] Consolidation for group %s failed", LogSanitizer.sanitize(groupId));
-            return new Result(groupId, runId, Status.FAILED, "Consolidation failed: " + e.getMessage(), dryRun, 0, 0, 0.0, List.of());
+            return new Result(groupId, runId, Status.FAILED, "Consolidation failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()), dryRun,
+                    0, 0, 0.0, List.of());
         } finally {
             inFlight.remove(groupId);
         }
@@ -286,7 +288,9 @@ public class LessonConsolidationService {
             LOGGER.errorf(e, "[LESSONS] Model call failed for group %s (%s/%s)", LogSanitizer.sanitize(groupId), config.llmProvider(),
                     config.llmModel());
             return new Result(groupId, runId, Status.FAILED,
-                    "The model call failed (" + config.llmProvider() + "/" + config.llmModel() + "): " + e.getMessage(), dryRun, considered.size(),
+                    "The model call failed (" + config.llmProvider() + "/" + config.llmModel() + "): "
+                            + ResolvedCredentials.redactFailure(e, e.getMessage()),
+                    dryRun, considered.size(),
                     shown.size(), 0.0, List.of());
         }
         double spent = DreamService.estimateCost(llm, content.length(), config.inputPricePer1M(), config.outputPricePer1M());

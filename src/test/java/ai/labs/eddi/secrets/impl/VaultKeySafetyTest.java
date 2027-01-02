@@ -3,6 +3,7 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.SealedDataRotationParticipant;
 import ai.labs.eddi.secrets.crypto.EnvelopeCrypto;
@@ -444,9 +445,12 @@ class VaultKeySafetyTest {
             });
             var provider = provider(MASTER, participants(participant));
             provider.store(ref("acme", "key"), "value", null, List.of("*"));
+            provider.resolvedCredentials = new ResolvedCredentials();
+            provider.resolvedCredentials.rememberConfigured("deleted-key-1", ResolvedCredentials.ownerOf(ref("acme", "key")));
 
             assertEquals(1, provider.resetTenant("acme"));
 
+            assertEquals("deleted-key-1", provider.resolvedCredentials.scrubberForOutput(null, null).apply("deleted-key-1"));
             assertTrue(persistence.listDeks("acme").isEmpty());
             // m4: and once more after the DEKs are gone, for a value sealed in between.
             verify(participant, times(2)).discardAll("acme");

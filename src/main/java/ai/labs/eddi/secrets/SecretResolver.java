@@ -287,6 +287,13 @@ public class SecretResolver {
     @Inject
     IClusterEventBus clusterEvents;
 
+    /**
+     * Told every plaintext handed out, so log records can be scrubbed of it by
+     * value. Field-injected for the same reason as {@link #clusterEvents}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
     // ─── Metrics ───
     private Counter cacheHitCounter;
     private Counter cacheMissCounter;
@@ -339,6 +346,9 @@ public class SecretResolver {
                         invalidateGrantLocal(reference);
                     } else {
                         invalidateLocal(reference);
+                        if (Boolean.TRUE.equals(event.get(DELETED))) {
+                            ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOf(reference));
+                        }
                     }
                 }
             });
@@ -572,7 +582,26 @@ public class SecretResolver {
         }
 
         SecretAccess asking = access != null ? access : SecretAccess.agent(null);
-        return VAULT_REFERENCES.replaceAll(value, match -> resolveReference(match, asking));
+        return VAULT_REFERENCES.replaceAll(value, match -> {
+            String resolved = resolveReference(match, asking);
+            if (!resolved.equals(match.text())) {
+                rememberForLogs(SecretReference.of(match), resolved);
+            }
+            return resolved;
+        });
+    }
+
+    /**
+     * So log records can be scrubbed of {@code plaintext}: a secret a configuration
+     * references everywhere, a user's own (auto-vaulted from a
+     * {@code scope: "secret"} property) in that conversation's records only.
+     */
+    private void rememberForLogs(SecretReference ref, String plaintext) {
+        if (AutoVaultedSecrets.isReservedName(ref.keyName())) {
+            ResolvedCredentials.rememberForTurn(resolvedCredentials, plaintext, ResolvedCredentials.ownerOf(ref));
+        } else {
+            ResolvedCredentials.rememberConfigured(resolvedCredentials, plaintext, ResolvedCredentials.ownerOf(ref));
+        }
     }
 
     /**
@@ -1352,6 +1381,7 @@ public class SecretResolver {
         // The grant of the record read is this node's newest view of it, as a fresh
         // metadata read's is.
         publishGrant(ref, metadata, publishesBefore, generationBefore);
+        rememberForLogs(ref, read.plaintext());
         return new BoundValue(read.plaintext(), fingerprint(ref, metadata.checksum(), SecretMetadata.canonicalGrant(metadata.allowedAgents())));
     }
 
@@ -1647,6 +1677,13 @@ public class SecretResolver {
      * only.
      */
     static final String GRANT_ONLY = "grantOnly";
+
+    /**
+     * Event field marking a {@code SECRET_CHANGED} that deleted the secret, so the
+     * other nodes also stop keeping its value for their log scrub. After a rotation
+     * they keep it: a call still in flight may quote the old value.
+     */
+    public static final String DELETED = "deleted";
 
     /**
      * Evicts the cached agent grant of {@code reference}, on every node, and

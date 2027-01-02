@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.setup.SetupResult;
 import ai.labs.eddi.modules.llm.impl.ProviderTypes;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.modules.templating.TemplateEscaping;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -927,7 +928,7 @@ public class CreateSubAgentTool {
                             agentId, e.getMessage());
                     response = e instanceof IConversationService.ConversationHistoryAudienceException
                             ? NOT_FOR_AUDIENCE
-                            : "[Initial message failed: " + e.getMessage() + "]";
+                            : "[Initial message failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()) + "]";
                 }
             }
 

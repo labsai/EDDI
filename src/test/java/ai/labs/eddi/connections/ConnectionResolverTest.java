@@ -6,6 +6,7 @@ package ai.labs.eddi.connections;
 
 import jakarta.enterprise.inject.Instance;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -24,6 +25,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -229,6 +231,25 @@ class ConnectionResolverTest {
 
             assertEquals("x-api-key", credential.headerName());
             assertEquals("key-id:secret", credential.headerValue());
+        }
+
+        @Test
+        @DisplayName("the caller's value is scrubbed from the log of its own conversation, not from everybody's")
+        void callersCredentialIsHeldForItsConversation() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var resolver = resolver(true);
+            resolver.resolvedCredentials = new ResolvedCredentials();
+            MDC.put("conversationId", "conv-a");
+            try {
+                resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test"));
+            } finally {
+                MDC.clear();
+            }
+
+            assertEquals("<REDACTED>", resolver.resolvedCredentials.scrubberForOutput(null, "conv-a").apply("key-id:secret"));
+            assertEquals("key-id:secret", resolver.resolvedCredentials.scrubberForOutput(null, "conv-b").apply("key-id:secret"));
+            assertEquals("key-id:secret", resolver.resolvedCredentials.scrubberForOutput(null, null).apply("key-id:secret"));
         }
 
         private String refusalInTheDiscussion(ConnectionResolver resolver) {
@@ -487,6 +508,23 @@ class ConnectionResolverTest {
 
             assertEquals("Basic " + Base64.getEncoder().encodeToString("svc-eddi:hunter2".getBytes(StandardCharsets.UTF_8)),
                     credential.headerValue());
+        }
+
+        @Test
+        @DisplayName("the Basic blob is scrubbed from log text: no vault secret spells it out")
+        void basicBlobIsRemembered() {
+            var connection = staticConnection();
+            connection.setAuthType(AuthType.BASIC);
+            connection.getStaticAuth().setUsername("svc-eddi");
+            connection.getStaticAuth().setPasswordRef("${vault:jira-password}");
+            register(connection);
+            var resolver = resolver(false);
+            resolver.resolvedCredentials = new ResolvedCredentials();
+
+            String blob = resolver.resolve("${connection:jira}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue()
+                    .substring("Basic ".length());
+
+            assertEquals("echo <REDACTED>", resolver.resolvedCredentials.scrubberForOutput(null, null).apply("echo " + blob));
         }
 
         @Test

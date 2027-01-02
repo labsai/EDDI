@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -306,7 +307,7 @@ public class SseStreams {
                         .description("Disconnect cancels whose store part was dropped because eddi.streaming.disconnect-queue-capacity was full")
                         .register(meterRegistry);
         this.disconnectPool = new ThreadPoolExecutor(workers, workers, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>(Math.max(1, disconnectQueueCapacity)), Thread.ofVirtual().name("eddi-sse-client-gone-", 0).factory(),
+                new LinkedBlockingQueue<>(Math.max(1, disconnectQueueCapacity)), PoolThreads.virtual("eddi-sse-client-gone-"),
                 (task, pool) -> dropDisconnectWork(dropped, pool));
         this.clientGoneExecutor = disconnectPool;
         for (Kind kind : Kind.values()) {
@@ -476,11 +477,7 @@ public class SseStreams {
         static final ScheduledExecutorService INSTANCE = create();
 
         private static ScheduledExecutorService create() {
-            var executor = new ScheduledThreadPoolExecutor(1, r -> {
-                Thread t = new Thread(r, "eddi-sse-keepalive");
-                t.setDaemon(true);
-                return t;
-            });
+            var executor = new ScheduledThreadPoolExecutor(1, PoolThreads.named("eddi-sse-keepalive"));
             executor.setKeepAliveTime(IDLE_THREAD_SECONDS, TimeUnit.SECONDS);
             executor.allowCoreThreadTimeOut(true);
             // A cancelled tick or slot guard leaves the queue at once, not when it would

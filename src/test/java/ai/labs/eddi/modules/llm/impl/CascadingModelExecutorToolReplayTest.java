@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
@@ -296,6 +297,7 @@ class CascadingModelExecutorToolReplayTest {
     @Test
     @DisplayName("a step that rejects the carried exchange (cross-provider 400) is retried once without it")
     void rejectedCarriedExchangeIsRetriedWithoutIt() throws Exception {
+        String echoed = "opaque" + "7Qz".repeat(6);
         var nullIdRequest = ToolExecutionRequest.builder().name("placeOrder").arguments("{}").build();
         List<ChatMessage> ollamaExchange = List.of(AiMessage.from(nullIdRequest), ToolExecutionResultMessage.from(null, "placeOrder", "placed"));
         var cascade = twoStepCascade();
@@ -312,13 +314,22 @@ class CascadingModelExecutorToolReplayTest {
             boolean nullId = sent.stream().anyMatch(m -> m instanceof AiMessage ai && ai.hasToolExecutionRequests()
                     && ai.toolExecutionRequests().stream().anyMatch(r -> r.id() == null));
             if (nullId) {
-                throw rejectedUpFront(new IllegalArgumentException("400 Bad Request: messages[1].tool_calls[0].id is required"));
+                throw rejectedUpFront(new IllegalArgumentException("400 Bad Request: messages[1].tool_calls[0].id is required, key " + echoed));
             }
             return stepResult(LONG_ANSWER, List.of(), 0.0);
         });
 
-        var result = executor().execute(cascade, messages(), "sys", Map.of(), agentTask(), memory, orchestrator, Map.of(), false, false, false);
+        var credentials = new ResolvedCredentials();
+        credentials.record(List.of(echoed));
+        credentials.activate();
+        CascadingModelExecutor.CascadeResult result;
+        try {
+            result = executor().execute(cascade, messages(), "sys", Map.of(), agentTask(), memory, orchestrator, Map.of(), false, false, false);
+        } finally {
+            ResolvedCredentials.deactivate();
+        }
 
+        assertFalse(result.trace().toString().contains(echoed), "the trace must not keep a key the provider quotes: " + result.trace());
         assertEquals(1, result.stepUsed(), "the escalation must still reach the strong model");
         assertEquals(3, seen.size());
         assertEquals(List.of(UserMessage.from("order a pizza")), seen.get(2), "the retry starts from the conversation alone");

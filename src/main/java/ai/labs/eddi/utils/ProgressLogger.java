@@ -84,11 +84,7 @@ public final class ProgressLogger {
      * returned handle is closed. For one long database call with no loop.
      */
     public Heartbeat startHeartbeat() {
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "eddi-progress-heartbeat");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("eddi-progress-heartbeat"));
         scheduler.scheduleWithFixedDelay(this::emitIfDue, 1, 1, TimeUnit.SECONDS);
         return scheduler::shutdownNow;
     }

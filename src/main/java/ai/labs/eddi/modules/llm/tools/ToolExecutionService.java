@@ -13,7 +13,7 @@ import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.impl.ToolOutcomeClassifier;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.exception.ToolArgumentsException;
 import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -758,7 +758,7 @@ public class ToolExecutionService {
         if (text == null || text.isBlank()) {
             return "the server gave no reason.";
         }
-        text = SecretRedactionFilter.redact(text);
+        text = ResolvedCredentials.redactFailure(null, text);
         StringBuilder cleaned = new StringBuilder(Math.min(text.length(), MAX_REMOTE_ERROR_CHARS + 1));
         for (int i = 0; i < text.length() && cleaned.length() <= MAX_REMOTE_ERROR_CHARS; i++) {
             char c = text.charAt(i);

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.audit;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -467,11 +468,7 @@ public class AuditLedgerService implements UserErasureParticipant {
 
         checkDeadLetterSinkReachable();
 
-        flushExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "audit-ledger-writer");
-            t.setDaemon(true);
-            return t;
-        });
+        flushExecutor = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("audit-ledger-writer"));
         // Guarded: a ScheduledExecutorService cancels every later run once one throws,
         // so
         // a single failure used to end audit writing until restart while the queue

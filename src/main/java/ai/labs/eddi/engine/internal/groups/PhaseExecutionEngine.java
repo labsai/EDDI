@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
 
@@ -842,7 +843,8 @@ public class PhaseExecutionEngine {
             return parser.apply(judgeEntry != null ? judgeEntry.content() : null);
         } catch (Exception e) {
             LOGGER.warnf("Convergence judge failed for phase '%s' — continuing without an early exit: %s", phase.name(), e.getMessage());
-            return ConvergenceDetector.ConvergenceVerdict.notConverged("Convergence judge failed: " + e.getMessage());
+            return ConvergenceDetector.ConvergenceVerdict
+                    .notConverged("Convergence judge failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()));
         }
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -128,11 +129,7 @@ public class BaseRuntime implements IRuntime {
 
         this.projectName = projectName;
         this.projectVersion = projectVersion;
-        this.scheduledExecutorService = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "eddi-scheduler");
-            t.setDaemon(true);
-            return t;
-        });
+        this.scheduledExecutorService = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("eddi-scheduler"));
         this.nestedExecutorService = Executors.newThreadPerTaskExecutor(
                 Thread.ofVirtual().name("eddi-nested-", 0).factory());
         this.turnExecutorService = Executors.newThreadPerTaskExecutor(
