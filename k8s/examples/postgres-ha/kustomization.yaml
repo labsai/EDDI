@@ -7,6 +7,15 @@
 # single instance here; point EDDI at a replicated PostgreSQL for a database that
 # survives a node loss too. See docs/clustering.md.
 #
+# ⚠️  THE API IS OPEN. Nothing in this example turns authentication on: the base sets
+# QUARKUS_OIDC_TENANT_ENABLED "false" and the three *_ALLOW_UNAUTHENTICATED flags
+# "true", so every pod that can open a connection to EDDI on port 7070 is an
+# administrator (the base's NetworkPolicy limits that to the `eddi` namespace, and
+# only on a CNI that enforces policies). Before anything but an evaluation, add
+# an identity provider: uncomment the auth component below (create its keycloak-admin
+# Secret and set the four URLs its header lists first), or point those settings at
+# your own provider. docs/kubernetes.md, "Authentication (Keycloak)".
+#
 # Usage:
 #   bash k8s/create-secrets.sh              # once, before the first apply
 #   # The database password is no longer committed: create postgres-secrets
@@ -29,3 +38,6 @@ components:
   # Cluster mode: NATS JetStream + 3 EDDI replicas. AFTER production, whose
   # replicas patch (1) it overrides.
   - ../../overlays/nats
+  # Sign-in through Keycloak. Without it (or your own OIDC settings) the API is open;
+  # see the warning at the top of this file.
+  # - ../../overlays/auth

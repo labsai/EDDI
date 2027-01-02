@@ -91,6 +91,29 @@ services:
       - "EDDI_I_UNDERSTAND_PUBLIC=${EDDI_I_UNDERSTAND_PUBLIC:-false}"
     command:
       - |
+        # Sign-in is on, but MongoDB still has its public default root login, which opens
+        # the same data without one. Only docker-compose.yml sets MONGO_ROOT_PASSWORD.
+        if [ "$$MONGO_ROOT_PASSWORD" = "changeme" ]; then
+          case "$$(printf '%s' "$$EDDI_SECURITY_ALLOW_UNAUTHENTICATED" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off)
+              echo "" >&2
+              echo "[SECURITY] Sign-in is on, but MongoDB still has the public default root password" >&2
+              echo "  (changeme). Every account and program on this machine can read and change all" >&2
+              echo "  conversations, memories and agents through it, without signing in." >&2
+              echo "  Put a generated one in .env and start the stack again; mongodb-app-user" >&2
+              echo "  then changes it in an existing database too:" >&2
+              echo "    MONGO_INITDB_ROOT_PASSWORD=<generated, e.g. openssl rand -hex 24>" >&2
+              echo "  On a VM made by gcp/provision-vm.sh, FIRST run 'provision-vm.sh update <vm>" >&2
+              echo "  --eddi-version=<release>' where you created it: an older startup script would" >&2
+              echo "  otherwise delete that line again at the next reboot." >&2
+              case "$$EDDI_BIND" in
+                ""|127.0.0.1|localhost|::1|"[::1]") ;;
+                *)
+                  echo "  Refusing to start EDDI on EDDI_BIND=$$EDDI_BIND until then." >&2
+                  exit 1 ;;
+              esac ;;
+          esac
+        fi
         case "$$EDDI_BIND" in
           ""|127.0.0.1|localhost|::1|"[::1]") exit 0 ;;
         esac

@@ -69,8 +69,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            # Read by nats.conf ($NATS_EDDI_PASSWORD, $NATS_ROUTE_PASSWORD) and by the
-            # --routes argument below. A missing Secret keeps the pod from starting.
+            # Read by nats.conf ($NATS_EDDI_PASSWORD, $NATS_ROUTE_PASSWORD). A missing
+            # Secret keeps the pod from starting.
             - name: NATS_EDDI_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -81,14 +81,21 @@ spec:
                 secretKeyRef:
                   name: nats-auth
                   key: route-password
+            # Outgoing routes carry the route credentials (hex, so URL-safe). nats.conf
+            # reads them from here: as a --routes argument the password stood on the
+            # process command line, which every account of the node can read.
+            - name: NATS_ROUTE_0
+              value: "nats://route:$(NATS_ROUTE_PASSWORD)@nats-0.nats:6222"
+            - name: NATS_ROUTE_1
+              value: "nats://route:$(NATS_ROUTE_PASSWORD)@nats-1.nats:6222"
+            - name: NATS_ROUTE_2
+              value: "nats://route:$(NATS_ROUTE_PASSWORD)@nats-2.nats:6222"
             # A soft heap limit below the 512Mi memory limit: the Go GC works harder
             # before the kernel OOM-kills the pod.
             - name: GOMEMLIMIT
               value: "460MiB"
           args:
             - "--config=/etc/nats/nats.conf"
-            # Outgoing routes carry the route credentials (hex, so URL-safe).
-            - "--routes=nats://route:$(NATS_ROUTE_PASSWORD)@nats-0.nats:6222,nats://route:$(NATS_ROUTE_PASSWORD)@nats-1.nats:6222,nats://route:$(NATS_ROUTE_PASSWORD)@nats-2.nats:6222"
           ports:
             - containerPort: 4222
               name: client

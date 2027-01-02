@@ -416,7 +416,9 @@ meters no longer exist; see the [cluster metrics](metrics.md#cluster-metrics).
 - **Kustomize**: the `k8s/overlays/nats` component (three NATS nodes, three EDDI
   replicas), composed in `k8s/examples/postgres-ha`.
 - **Docker Compose**: `docker-compose.cluster.yml` — three EDDI replicas, a
-  three-node NATS cluster with a password, MongoDB and an nginx load balancer
+  three-node NATS cluster with client and route passwords
+  (`docker/cluster/nats.conf`, which reads them from the environment so that they are
+  not on a command line), MongoDB and an nginx load balancer
   (`docker/cluster/nginx.conf`). `docker-compose.nats.yml` is a one-replica
   overlay for trying cluster mode next to the base file.
 - **Alerts**: [`monitoring/eddi-cluster-alerts.yml`](monitoring/eddi-cluster-alerts.yml)

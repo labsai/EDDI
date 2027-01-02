@@ -344,7 +344,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           # Check for existing PR from this workflow BEFORE touching branches
-          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number' 2>/dev/null || echo "")
+          # --head matches the branch NAME, in forks too (gh does not support "owner:branch"
+          # there), so anybody's fork PR from a branch called like this one would count as
+          # this workflow's own. Only a PR from this repository does.
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --limit 200 --json number,isCrossRepository \
+            -q '[.[] | select(.isCrossRepository == false)][0].number // empty' 2>/dev/null || echo "")
 
           if [ -n "$EXISTING" ]; then
             # PR exists — apply update on top of the existing branch (fast-forward, no force-push)

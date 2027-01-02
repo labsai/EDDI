@@ -239,6 +239,27 @@ class DeploymentManifestsTest {
             }
         }
 
+        /**
+         * The example and the component are presented as production hardening and leave
+         * the base's three {@code *_ALLOW_UNAUTHENTICATED} flags on. Whoever applies
+         * them must read that, unless one day they turn authentication on.
+         */
+        @Test
+        @DisplayName("the production example, its component and the docs say that the API is open")
+        void productionExampleNamesTheOpenApi() throws IOException {
+            for (Path file : List.of(K8S.resolve("examples/postgres-ha/kustomization.yaml"),
+                    K8S.resolve("overlays/production/kustomization.yaml"))) {
+                String text = read(file);
+                if (!stringList(YAML.readTree(file.toFile()).get("components")).contains("../../overlays/auth")) {
+                    assertTrue(text.substring(0, text.indexOf("apiVersion:")).contains("THE API IS OPEN"), file.toString());
+                }
+            }
+            String doc = read(Path.of("docs", "kubernetes.md"));
+            assertEquals(doc.split("kubectl apply -k k8s/examples/postgres-ha/", -1).length - 1,
+                    doc.split("This example leaves the API open", -1).length - 1,
+                    "docs/kubernetes.md must say it wherever it shows the command");
+        }
+
         @Test
         @DisplayName("docs teach the components pattern, not the file-reference one that cannot build")
         void docsTeachWorkingComposition() throws IOException {

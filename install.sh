@@ -505,6 +505,7 @@ for arg in "$@"; do
       echo "  EDDI_PORT           HTTP port (default: 7070)"
       echo "  EDDI_HTTPS_PORT     HTTPS port (default: 7443)"
       echo "  MONGO_PORT          Host port for MongoDB (default: 27017)"
+      echo "  MONGO_INITDB_ROOT_PASSWORD  MongoDB root password (default: generated, kept in .env)"
       echo "  KEYCLOAK_PORT       Host port for Keycloak (default: 8180)"
       echo "  KC_BOOTSTRAP_ADMIN_PASSWORD  Keycloak bootstrap admin password (default: generated,"
       echo "                      kept in .env across re-runs)"
@@ -848,18 +849,148 @@ resolve_stack_passwords() {
   if [[ "${DB_CHOICE:-1}" != "2" && -z "$MONGO_APP_PASSWORD" && ! -f "$EDDI_DIR/.env" ]]; then
     MONGO_APP_PASSWORD=$(generate_password)
   fi
+  # MongoDB's root user: a stored value is carried forward like the ones above (the
+  # volume answers to it). Whether a new one may be generated depends on the compose
+  # file, which is not downloaded yet: see ensure_mongo_root_password.
+  # Their text in .env goes back as it is; a value exported for this run wins, except
+  # the public default, which would only hide a stored password from Compose.
+  MONGO_ROOT_USERNAME_STORED=$(stored_env_text MONGO_INITDB_ROOT_USERNAME "$EDDI_DIR/.env")
+  MONGO_ROOT_PASSWORD_STORED=$(stored_env_text MONGO_INITDB_ROOT_PASSWORD "$EDDI_DIR/.env")
+  if [[ "${MONGO_INITDB_ROOT_PASSWORD:-}" == "changeme" || -z "${MONGO_INITDB_ROOT_PASSWORD:-}" ]]; then unset MONGO_INITDB_ROOT_PASSWORD; fi
+  if [[ -z "${MONGO_INITDB_ROOT_USERNAME:-}" ]]; then unset MONGO_INITDB_ROOT_USERNAME; fi
+  if spans_lines "$MONGO_ROOT_USERNAME_STORED" || spans_lines "$MONGO_ROOT_PASSWORD_STORED"; then
+    fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in ${EDDI_DIR}/.env spans several lines, which cannot be carried over.\n     Write it on one line, then run the installer again. Nothing was changed."
+  fi
+  if names_variable "$MONGO_ROOT_USERNAME_STORED" || names_variable "$MONGO_ROOT_PASSWORD_STORED"; then
+    fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in ${EDDI_DIR}/.env takes its value from another variable,\n     which the installer would not carry over. Write the value itself there (a dollar sign as \$\$), then run the\n     installer again. Nothing was changed."
+  fi
   # Written single-quoted into .env, where compose reads the value literally;
   # a single quote is the one character that cannot be carried that way.
   local value
-  for value in "$MONGO_APP_PASSWORD" "$KC_BOOTSTRAP_ADMIN_USERNAME" "$KC_BOOTSTRAP_ADMIN_PASSWORD" "$GRAFANA_ADMIN_USER" "$GRAFANA_ADMIN_PASSWORD" "$POSTGRES_PASSWORD"; do
+  for value in "${MONGO_INITDB_ROOT_USERNAME:-}" "${MONGO_INITDB_ROOT_PASSWORD:-}" "$MONGO_APP_PASSWORD" "$KC_BOOTSTRAP_ADMIN_USERNAME" "$KC_BOOTSTRAP_ADMIN_PASSWORD" "$GRAFANA_ADMIN_USER" "$GRAFANA_ADMIN_PASSWORD" "$POSTGRES_PASSWORD"; do
     if [[ "$value" == *"'"* ]]; then
-      fail "KC_BOOTSTRAP_ADMIN_USERNAME, KC_BOOTSTRAP_ADMIN_PASSWORD, GRAFANA_ADMIN_USER, GRAFANA_ADMIN_PASSWORD, MONGO_APP_PASSWORD and POSTGRES_PASSWORD must not contain a single quote (')."
+      fail "KC_BOOTSTRAP_ADMIN_USERNAME, KC_BOOTSTRAP_ADMIN_PASSWORD, GRAFANA_ADMIN_USER, GRAFANA_ADMIN_PASSWORD, MONGO_INITDB_ROOT_USERNAME, MONGO_INITDB_ROOT_PASSWORD, MONGO_APP_PASSWORD and POSTGRES_PASSWORD must not contain a single quote (')."
     fi
   done
   if [[ ( "$WITH_AUTH" == "true" && -z "$KC_BOOTSTRAP_ADMIN_PASSWORD" ) \
      || ( "$WITH_MONITORING" == "true" && -z "$GRAFANA_ADMIN_PASSWORD" ) \
      || ( "${DB_CHOICE:-1}" == "2" && -z "$POSTGRES_PASSWORD" ) ]]; then
     fail "Could not generate a password (neither openssl nor /dev/urandom produced one)."
+  fi
+}
+
+# stored_env_text <KEY> <.env>: the text after "KEY=" in an existing .env, byte for byte,
+# from the LAST line that sets KEY - the one Compose uses - in every form Compose
+# accepts (leading spaces, `export KEY=`, spaces around `=`, `KEY: value`). Empty when
+# there is none. Not decoded, for the reason given at stored_vault_key_value: writing
+# the same text back is the only way to be sure the value stays the same.
+stored_env_text() {
+  local stored
+  stored=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:][[:space:]]*//p" "$2" 2>/dev/null | tail -n 1 || true)
+  printf '%s' "${stored%$'\r'}"
+}
+
+# is_default_mongo_root <stored text>: whether it is no password at all or the public
+# default, quoted or followed by a comment.
+is_default_mongo_root() {
+  [[ "$1" =~ ^(\"\"|\'\'|changeme|\"changeme\"|\'changeme\')?[[:space:]]*$ ]] && return 0
+  [[ "$1" =~ ^(\"\"|\'\'|changeme|\"changeme\"|\'changeme\')[[:space:]]+# ]] && return 0
+  [[ "$1" == \#* ]]
+}
+
+# spans_lines <stored text>: a quoted value that does not end on its line, which cannot
+# be carried over faithfully.
+spans_lines() {
+  case "$1" in
+    \"*) [[ "${1#\"}" != *\"* ]] ;;
+    \'*) [[ "${1#\'}" != *\'* ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# names_variable <stored text>: a value that Compose fills in from another variable
+# (`$PW`, `${PW}`). The installer rewrites .env without that variable, so carrying the
+# reference over would leave it empty. `$$` and `\$` stand for the character itself.
+names_variable() {
+  local text="$1"
+  [[ "$text" != \'* ]] || return 1
+  text="${text//\$\$/}"
+  text="${text//\\\$/}"
+  [[ "$text" =~ \$[A-Za-z_{] ]]
+}
+
+# Keeps the .env of an existing install, owner-only, before a run that puts a new
+# database password into it: whatever that run got wrong, the old value is still there.
+backup_env_file() {
+  local backup
+  backup="$EDDI_DIR/.env.bak-$(date +%Y%m%d%H%M%S)-$$"
+  if ! install -m 600 /dev/null "$backup" || ! cat "$EDDI_DIR/.env" > "$backup"; then
+    fail "Could not keep a copy of ${EDDI_DIR}/.env, so no password was changed."
+  fi
+  info "The previous .env is kept as ${backup}"
+}
+
+# gcp_startup_drops_mongo_root: whether this is a VM whose startup script (made by
+# gcp/provision-vm.sh, and run on EVERY boot) reinstalls EDDI with an install.sh from
+# before MongoDB's root password was generated. That one rewrites .env without the
+# password, so the next reboot would lock EDDI out. Asked before a password is first
+# generated. When the machine is a Google VM and the answer cannot be found out, it counts
+# as yes. Elsewhere it costs one file read.
+gcp_startup_drops_mongo_root() {
+  local script code ref
+  [[ "$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)" == "Google Compute Engine" ]] || return 1
+  script=$(curl -sS --noproxy '*' --max-time 5 -w '\n%{http_code}' -H "Metadata-Flavor: Google" \
+    "http://169.254.169.254/computeMetadata/v1/instance/attributes/startup-script" 2>/dev/null) || return 0
+  code="${script##*$'\n'}"
+  if [[ "$code" == "404" ]]; then return 1; fi
+  if [[ "$code" != "200" ]]; then return 0; fi
+  [[ "$script" == *labsai/EDDI* ]] || return 1
+  ref=$(printf '%s\n' "$script" | sed -n 's/^export EDDI_BRANCH="\(.*\)"$/\1/p' | tail -n 1)
+  valid_git_ref "$ref" || return 0
+  script=$(curl -fsSL --max-time 20 "https://raw.githubusercontent.com/labsai/EDDI/${ref}/install.sh" 2>/dev/null) || return 0
+  [[ "$script" != *MONGO_INITDB_ROOT_PASSWORD* ]]
+}
+GCP_STARTUP_HINT="This VM reinstalls EDDI at every boot with an older install.sh, which would delete the new MongoDB root password\n     and lock EDDI out of its database. First refresh its startup script, from the machine you created the VM with\n     and with a current gcp/provision-vm.sh:\n       ./gcp/provision-vm.sh update <vm name> --eddi-version=<release>\n     If that tool did not make this VM, or cannot help: make sure that no startup script runs an older install.sh,\n     put MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24> into .env yourself, and run this again."
+
+# ensure_mongo_root_password <docker-compose.yml>: gives MongoDB's root user a
+# generated password when this install has none, or still the public default
+# `changeme` that docker-compose.yml falls back to. Called once the compose file is
+# in place and before .env is written. Never prints the value.
+#
+# A new database gets one: mongod creates the user with it. An existing data volume
+# keeps the password it was created with, so there a new value is only safe when the
+# compose file also changes it in the database, which its mongodb-app-user service does
+# (rotate_root_password). The value goes into .env first and into the database on the
+# next `up`; that service tries both, and also keeps the password in the volume. A
+# compose file from before that service could do it keeps the default, unless there is
+# no volume yet: a reinstall into an empty folder can find the old one.
+ensure_mongo_root_password() {
+  if [[ "${DB_CHOICE:-1}" == "2" ]]; then return 0; fi
+  if [[ -n "${MONGO_INITDB_ROOT_PASSWORD:-}" ]] || ! is_default_mongo_root "$MONGO_ROOT_PASSWORD_STORED"; then return 0; fi
+  if ! grep -q 'rotate_root_password' "$1" 2>/dev/null \
+      && { [[ -f "$EDDI_DIR/.env" ]] || docker volume inspect "$(compose_project_name)_mongodb-db" &>/dev/null; }; then
+    warn "MongoDB keeps the public default root password (changeme): the compose files of ${EDDI_BRANCH} cannot change\n     it in an existing database. Every account on this machine can use it. Update to a newer release to replace it."
+    return 0
+  fi
+  if [[ -f "$EDDI_DIR/.env" ]]; then
+    if gcp_startup_drops_mongo_root; then
+      fail "MongoDB still has the public default root password, and it cannot be replaced yet.\n     ${GCP_STARTUP_HINT}\n     No password was changed."
+    fi
+    backup_env_file
+  fi
+  MONGO_INITDB_ROOT_PASSWORD=$(generate_password)
+  if [[ -z "$MONGO_INITDB_ROOT_PASSWORD" ]]; then
+    fail "Could not generate a password (neither openssl nor /dev/urandom produced one)."
+  fi
+}
+
+# The already-running path refreshes no compose file, so it changes no password
+# either; `eddi update`, which this run reinstalls, does both.
+warn_default_mongo_root() {
+  [[ -f "$EDDI_DIR/.env" && -z "${MONGO_INITDB_ROOT_PASSWORD:-}" ]] || return 0
+  grep -q '^COMPOSE_FILES=.*docker-compose\.yml' "$EDDI_DIR/.eddi-config" 2>/dev/null || return 0
+  if is_default_mongo_root "$(stored_env_text MONGO_INITDB_ROOT_PASSWORD "$EDDI_DIR/.env")"; then
+    warn "MongoDB still has the public default root password (changeme), which every account on this machine can use.\n     Replace it with a generated one: ${EDDI_DIR}/eddi update"
   fi
 }
 
@@ -1295,6 +1426,70 @@ verify_release_checksums_signature() {
   fi
 }
 
+# ── Image signature ───────────────────────────────────────
+#
+# The release job also signs the image, by digest. The checksums above say nothing
+# about it: `labsai/eddi:<tag>` is a mutable tag, and the image is what gets the vault
+# key. With cosign on PATH the tag is resolved to a digest, that digest must carry the
+# signature of this repository's release workflow, and pull_images then pulls exactly
+# that digest. Without cosign nothing changes.
+IMAGE_PIN=""
+
+# image_digest <tag>: the digest Docker Hub serves for labsai/eddi:<tag>, asked with curl
+# so that no Docker plugin is needed. It is only a claim: the signature check decides.
+image_digest() {
+  local token
+  token=$(curl -fsSL --max-time 20 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:labsai/eddi:pull" 2>/dev/null \
+    | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || return 1
+  curl -fsSL --max-time 20 -I -K - \
+    -H "Accept: application/vnd.oci.image.index.v1+json" -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+    -H "Accept: application/vnd.oci.image.manifest.v1+json" -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+    "https://registry-1.docker.io/v2/labsai/eddi/manifests/$1" 2>/dev/null <<<"oauth2-bearer = \"${token}\"" \
+    | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | tail -n 1
+}
+
+# verify_image_signature: sets IMAGE_PIN to <tag>@<digest> of the verified image, or
+# leaves it empty when there is nothing to verify against; refuses (fail) otherwise.
+# A release tag must be signed at exactly that tag, and `latest` at the release the
+# compose files come from; with files from another ref, at any release tag.
+verify_image_signature() {
+  local release="" digest identity
+  IMAGE_PIN=""
+  command -v cosign &>/dev/null || return 0
+  if [[ "$EDDI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ! "$EDDI_VERSION" =~ -b[0-9]+$ ]]; then
+    release="$EDDI_VERSION"
+  elif [[ ! "$EDDI_VERSION" =~ ^(latest|[0-9]+(\.[0-9]+)?)$ ]]; then
+    warn "The image tag '${EDDI_VERSION}' is not a release — its signature is not checked."
+    return 0
+  elif [[ "$EDDI_BRANCH_SOURCE" == "latest-release" ]]; then
+    release="$EDDI_BRANCH"
+  fi
+  if [[ -n "$release" ]] && ! release_is_signed "$release"; then
+    warn "Release ${release} is older than ${FIRST_SIGNED_RELEASE} — the signature of its image is not checked."
+    return 0
+  fi
+  # `latest` is looked up as the release the files come from: while the next release is
+  # being published, Docker Hub's `latest` is already newer than those files.
+  digest=$(image_digest "${release:-$EDDI_VERSION}") || digest=""
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    if [[ "${EDDI_LOCAL_FILES:-}" == "true" ]]; then
+      warn "Could not look up the image labsai/eddi:${release:-$EDDI_VERSION} — its signature is not checked."
+      return 0
+    fi
+    fail "Could not look up the image labsai/eddi:${release:-$EDDI_VERSION} on Docker Hub to check its signature.\n     Nothing was downloaded. Check the connection to auth.docker.io and registry-1.docker.io, then retry."
+  fi
+  if [[ -n "$release" ]]; then
+    identity=(--certificate-identity "${RELEASE_SIGNER_IDENTITY_PREFIX}${release}")
+  else
+    identity=(--certificate-identity-regexp '^https://github\.com/labsai/EDDI/\.github/workflows/ci\.yml@refs/tags/[0-9]+\.[0-9]+\.[0-9]+$')
+  fi
+  if ! cosign verify "${identity[@]}" --certificate-oidc-issuer "$RELEASE_SIGNER_ISSUER" "labsai/eddi@${digest}" >/dev/null 2>&1; then
+    fail "The image labsai/eddi:${release:-$EDDI_VERSION} (${digest}) is not signed by the EDDI release workflow${release:+ at ${release}} (cosign verify failed; it needs cosign 3 or later).\n     Nothing was downloaded. A release being published right now is signed within minutes: retry later; if it persists, report it."
+  fi
+  IMAGE_PIN="${EDDI_VERSION}@${digest}"
+  info "Image signature verified: labsai/eddi:${release:-$EDDI_VERSION} is signed by the EDDI release workflow"
+}
+
 # Called right before a download, so an install that takes every file from beside the
 # script (EDDI_LOCAL_FILES=true) needs no list and no network for one.
 load_release_checksums() {
@@ -1581,6 +1776,8 @@ resolve_compose_files() {
     fi
   fi
 
+  ensure_mongo_root_password "$EDDI_DIR/docker-compose.yml"
+
   # Create the two sensitive files owner-only from the outset (mode 600), before a
   # single byte is written. The vault master key lands in .env, and writing it
   # under the default umask and chmod-ing 600 thirty lines later left a window in
@@ -1646,6 +1843,18 @@ EOF
   if [[ -n "${POSTGRES_PASSWORD:-}" ]]; then
     echo "POSTGRES_PASSWORD='${POSTGRES_PASSWORD}'" >> "$EDDI_DIR/.env"
   fi
+  # MongoDB's root login (see ensure_mongo_root_password); kept across a switch to
+  # PostgreSQL and back, like the password above.
+  if [[ -n "${MONGO_INITDB_ROOT_USERNAME:-}" ]]; then
+    echo "MONGO_INITDB_ROOT_USERNAME='${MONGO_INITDB_ROOT_USERNAME}'" >> "$EDDI_DIR/.env"
+  elif [[ -n "$MONGO_ROOT_USERNAME_STORED" ]]; then
+    printf 'MONGO_INITDB_ROOT_USERNAME=%s\n' "$MONGO_ROOT_USERNAME_STORED" >> "$EDDI_DIR/.env"
+  fi
+  if [[ -n "${MONGO_INITDB_ROOT_PASSWORD:-}" ]]; then
+    echo "MONGO_INITDB_ROOT_PASSWORD='${MONGO_INITDB_ROOT_PASSWORD}'" >> "$EDDI_DIR/.env"
+  elif [[ -n "$MONGO_ROOT_PASSWORD_STORED" ]]; then
+    printf 'MONGO_INITDB_ROOT_PASSWORD=%s\n' "$MONGO_ROOT_PASSWORD_STORED" >> "$EDDI_DIR/.env"
+  fi
   # EDDI's MongoDB user password (see resolve_stack_passwords): written only when
   # one is known, so an existing install without one keeps its root-password fallback.
   if [[ -n "${MONGO_APP_PASSWORD:-}" ]]; then
@@ -1702,6 +1911,18 @@ compose_cmd() {
   docker compose "${flags[@]}" "$@"
 }
 
+# Pulls the images; EDDI's own by the digest verify_image_signature checked, which
+# then gets the tag the compose files name. The tag moves only after the pull, so
+# `up`, and every later `eddi start`, runs the verified image.
+pull_images() {
+  if [[ -z "$IMAGE_PIN" ]]; then
+    compose_cmd pull
+    return
+  fi
+  EDDI_VERSION="$IMAGE_PIN" compose_cmd pull \
+    && docker tag "labsai/eddi@${IMAGE_PIN#*@}" "labsai/eddi:${IMAGE_PIN%@*}"
+}
+
 # ── Start containers ──────────────────────────────────────
 
 start_eddi() {
@@ -1744,10 +1965,10 @@ start_eddi() {
   else
     echo "  Pulling images (this may take a minute)..."
     echo ""
-    if compose_cmd pull 2>&1 | sed 's/^/    /'; then
+    if pull_images 2>&1 | sed 's/^/    /'; then
       echo ""
       info "Images pulled"
-    elif [[ "${EDDI_LOCAL_FILES:-}" == "true" ]]; then
+    elif [[ "${EDDI_LOCAL_FILES:-}" == "true" && -z "$IMAGE_PIN" ]]; then
       warn "Could not pull the images; starting with the ones already on this machine."
     else
       fail "Failed to pull images. Check internet connection and disk space.\n     Run: docker system df"
@@ -1764,7 +1985,7 @@ start_eddi() {
     echo ""
     cat "$compose_err" >&2
     rm -f "$compose_err"
-    fail "Failed to start containers.\n     If the error above says 'ports are not available', another process holds\n     one of EDDI's ports -- re-run with e.g. EDDI_PORT=7071 --mongo-port=27018.\n     If it mentions orphan containers, a previous install left some behind:\n       docker compose -p $(compose_project_name) down --remove-orphans\n     Check logs: docker compose logs in $EDDI_DIR"
+    fail "Failed to start containers.\n     If the error above says 'ports are not available', another process holds\n     one of EDDI's ports -- re-run with e.g. EDDI_PORT=7071 --mongo-port=27018.\n     If it mentions orphan containers, a previous install left some behind:\n       docker compose -p $(compose_project_name) down --remove-orphans\n     If it names mongodb-app-user or bind-guard, that container's log says why:\n       docker compose -p $(compose_project_name) logs mongodb-app-user bind-guard\n     Check logs: docker compose logs in $EDDI_DIR"
   fi
   rm -f "$compose_err"
 }
@@ -3079,6 +3300,123 @@ _verify_download() {
   fi
   return 0
 }
+# _image_digest <tag>: the digest Docker Hub serves for labsai/eddi:<tag>, asked with curl
+# so that no Docker plugin is needed. It is only a claim: the signature check decides.
+_image_digest() {
+  local token
+  token=$(curl -fsSL --max-time 20 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:labsai/eddi:pull" 2>/dev/null \
+    | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || return 1
+  curl -fsSL --max-time 20 -I -K - \
+    -H "Accept: application/vnd.oci.image.index.v1+json" -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+    -H "Accept: application/vnd.oci.image.manifest.v1+json" -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+    "https://registry-1.docker.io/v2/labsai/eddi/manifests/$1" 2>/dev/null <<<"oauth2-bearer = \"${token}\"" \
+    | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | tail -n 1
+}
+# _verify_image <image tag>: verify_image_signature of install.sh. Sets IMAGE_PIN to
+# <tag>@<digest>, or leaves it empty when there is nothing to verify against; exits
+# when the image cannot be looked up or is not signed by the release workflow.
+IMAGE_PIN=
+_verify_image() {
+  local tag="$1" release="" digest identity
+  command -v cosign >/dev/null 2>&1 || return 0
+  if [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ! "$tag" =~ -b[0-9]+$ ]]; then
+    release="$tag"
+  elif [[ ! "$tag" =~ ^(latest|[0-9]+(\.[0-9]+)?)$ ]]; then
+    echo "WARNING: the image tag '${tag}' is not a release; its signature is not checked." >&2
+    return 0
+  elif [[ "$EDDI_BRANCH_SOURCE" == "latest-release" ]]; then
+    release="$EDDI_BRANCH"
+  fi
+  if [[ -n "$release" ]] && ! _release_is_signed "$release"; then
+    echo "WARNING: release ${release} is older than ${FIRST_SIGNED_RELEASE}; the signature of its image is not checked." >&2
+    return 0
+  fi
+  digest=$(_image_digest "${release:-$tag}") || digest=""
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Could not look up the image labsai/eddi:${release:-$tag} on Docker Hub to check its signature. Nothing was changed; check the connection to auth.docker.io and registry-1.docker.io, then retry." >&2
+    exit 1
+  fi
+  if [[ -n "$release" ]]; then
+    identity=(--certificate-identity "${RELEASE_SIGNER_IDENTITY_PREFIX}${release}")
+  else
+    identity=(--certificate-identity-regexp '^https://github\.com/labsai/EDDI/\.github/workflows/ci\.yml@refs/tags/[0-9]+\.[0-9]+\.[0-9]+$')
+  fi
+  if ! cosign verify "${identity[@]}" --certificate-oidc-issuer "$RELEASE_SIGNER_ISSUER" "labsai/eddi@${digest}" >/dev/null 2>&1; then
+    echo "The image labsai/eddi:${release:-$tag} (${digest}) is not signed by the EDDI release workflow${release:+ at ${release}} (cosign verify failed; it needs cosign 3 or later). Nothing was changed. A release being published right now is signed within minutes: retry later, and report it if it persists." >&2
+    exit 1
+  fi
+  IMAGE_PIN="${tag}@${digest}"
+  echo "Image signature verified: labsai/eddi:${release:-$tag} (${digest})."
+}
+# The same three functions as in install.sh, where they are explained.
+_stored_env_text() {
+  local stored
+  stored=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:][[:space:]]*//p" "$2" 2>/dev/null | tail -n 1 || true)
+  printf '%s' "${stored%$'\r'}"
+}
+_is_default_mongo_root() {
+  [[ "$1" =~ ^(\"\"|\'\'|changeme|\"changeme\"|\'changeme\')?[[:space:]]*$ ]] && return 0
+  [[ "$1" =~ ^(\"\"|\'\'|changeme|\"changeme\"|\'changeme\')[[:space:]]+# ]] && return 0
+  [[ "$1" == \#* ]]
+}
+_gcp_startup_drops_mongo_root() {
+  local script code ref
+  [[ "$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)" == "Google Compute Engine" ]] || return 1
+  script=$(curl -sS --noproxy '*' --max-time 5 -w '\n%{http_code}' -H "Metadata-Flavor: Google" \
+    "http://169.254.169.254/computeMetadata/v1/instance/attributes/startup-script" 2>/dev/null) || return 0
+  code="${script##*$'\n'}"
+  if [[ "$code" == "404" ]]; then return 1; fi
+  if [[ "$code" != "200" ]]; then return 0; fi
+  [[ "$script" == *labsai/EDDI* ]] || return 1
+  ref=$(printf '%s\n' "$script" | sed -n 's/^export EDDI_BRANCH="\(.*\)"$/\1/p' | tail -n 1)
+  _valid_ref "$ref" || return 0
+  script=$(curl -fsSL --max-time 20 "https://raw.githubusercontent.com/labsai/EDDI/${ref}/install.sh" 2>/dev/null) || return 0
+  [[ "$script" != *MONGO_INITDB_ROOT_PASSWORD* ]]
+}
+# _default_mongo_root: whether this install's MongoDB root password is the public default.
+# A value exported in the shell wins over .env for compose, so that one is left alone.
+_default_mongo_root() {
+  [[ -z "${MONGO_INITDB_ROOT_PASSWORD:-}" ]] && _is_default_mongo_root "$(_stored_env_text MONGO_INITDB_ROOT_PASSWORD "$ENV_FILE")"
+}
+# _refuse_root_on_old_gcp_vm <compose file ...>: ends the update, before anything is replaced,
+# when it would generate a password that the next reboot of this VM deletes again.
+_refuse_root_on_old_gcp_vm() {
+  if grep -q 'rotate_root_password' "$@" 2>/dev/null && _default_mongo_root && _gcp_startup_drops_mongo_root; then
+    echo "Aborting: nothing was changed. This VM reinstalls EDDI at every boot with an older install.sh, which would delete" >&2
+    echo "the MongoDB root password this update generates and lock EDDI out of its database. First refresh its startup script," >&2
+    echo "from the machine you created the VM with and with a current gcp/provision-vm.sh, then run this update again:" >&2
+    echo "  ./gcp/provision-vm.sh update <vm name> --eddi-version=<release>" >&2
+    echo "If that tool did not make this VM, or cannot help: make sure that no startup script runs an older install.sh," >&2
+    echo "put MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24> into ${ENV_FILE} yourself, and run this update again." >&2
+    exit 1
+  fi
+}
+# _replace_default_mongo_root: writes a generated MongoDB root password into .env when
+# the install has none or still the public default, and the compose file now in place
+# changes it in an existing database (rotate_root_password in its mongodb-app-user
+# service). .env comes first: that service accepts either password until it has
+# changed the database, and keeps the password in the volume as well. The previous .env
+# stays as an owner-only copy.
+_replace_default_mongo_root() {
+  local password="" backup
+  _default_mongo_root || return 0
+  unset MONGO_INITDB_ROOT_PASSWORD
+  grep -q 'rotate_root_password' "${COMPOSE_FILE_LIST[@]}" 2>/dev/null || return 0
+  if command -v openssl >/dev/null 2>&1; then
+    password=$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9' | head -c 32 || true)
+  fi
+  if [[ ${#password} -lt 32 ]]; then
+    password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 || true)
+  fi
+  backup="${ENV_FILE}.bak-$(date +%Y%m%d%H%M%S)-$$"
+  if [[ ${#password} -lt 32 ]] || ! install -m 600 /dev/null "$backup" || ! cat "$ENV_FILE" > "$backup"; then
+    echo "WARNING: could not generate a password or keep a copy of ${ENV_FILE}; MongoDB keeps the public default root password (changeme)." >&2
+    return 0
+  fi
+  _set_kv MONGO_INITDB_ROOT_PASSWORD "'${password}'" "$ENV_FILE"
+  echo "MongoDB still had the public default root password: a generated one is now MONGO_INITDB_ROOT_PASSWORD"
+  echo "in ${ENV_FILE}, and the database changes to it as the stack starts. The previous file is ${backup}."
+}
 EDDI_BRANCH_FROM_ENV="${EDDI_BRANCH:-}"
 EDDI_BRANCH_SOURCE=$(_cfg EDDI_BRANCH_SOURCE || true)
 EDDI_BRANCH="${EDDI_BRANCH:-$(_cfg EDDI_BRANCH || true)}"
@@ -3098,9 +3436,18 @@ for f in "${COMPOSE_FILE_LIST[@]}"; do
   compose_args+=(-f "$f")
 done
 
+# Starts the stack. compose names only the service that failed, and the one-shot checks
+# say why in their log.
+_up() {
+  if docker compose "${compose_args[@]}" up -d; then return 0; fi
+  echo "EDDI did not start. If the message above names bind-guard or mongodb-app-user, their log says why and what to do:" >&2
+  echo "  eddi logs bind-guard mongodb-app-user" >&2
+  exit 1
+}
+
 case "${1:-help}" in
   start)
-    docker compose "${compose_args[@]}" up -d
+    _up
     echo "EDDI started on port ${EDDI_PORT}"
     ;;
   stop)
@@ -3109,7 +3456,7 @@ case "${1:-help}" in
     ;;
   restart)
     docker compose "${compose_args[@]}" down
-    docker compose "${compose_args[@]}" up -d
+    _up
     echo "EDDI restarted."
     ;;
   status)
@@ -3228,6 +3575,12 @@ case "${1:-help}" in
     # its signature verified) before anything is downloaded, every file is
     # compared with it, and nothing is moved into place until ALL of them passed.
     _load_release_checksums
+    # The image too, before anything is replaced. An exported EDDI_VERSION is the tag
+    # compose uses; a --local install builds its own image.
+    case " ${COMPOSE_FILE_LIST[*]} " in
+      *docker-compose.local.yml*) ;;
+      *) _verify_image "${EDDI_VERSION:-$TARGET_VERSION}" ;;
+    esac
 
     echo "Refreshing compose files from GitHub..."
     for f in "${COMPOSE_FILE_LIST[@]}"; do
@@ -3365,6 +3718,8 @@ case "${1:-help}" in
       fi
     fi
 
+    for f in ${staged[@]+"${staged[@]}"}; do _refuse_root_on_old_gcp_vm "${f}${stage_ext}"; done
+
     # An earlier failed rollback, or an update killed in the middle of the swap,
     # leaves an original as <file>.eddi-old. Replacing again would overwrite that
     # backup, so refuse before anything changes and let the user decide which copy
@@ -3471,10 +3826,18 @@ case "${1:-help}" in
       done
     fi
 
+    _replace_default_mongo_root
+
     echo ""
     echo "Pulling images..."
-    docker compose "${compose_args[@]}" pull
-    docker compose "${compose_args[@]}" up -d
+    if [[ -n "$IMAGE_PIN" ]]; then
+      # The verified digest, which then gets the tag the compose files name.
+      EDDI_VERSION="$IMAGE_PIN" docker compose "${compose_args[@]}" pull
+      docker tag "labsai/eddi@${IMAGE_PIN#*@}" "labsai/eddi:${IMAGE_PIN%@*}"
+    else
+      docker compose "${compose_args[@]}" pull
+    fi
+    _up
     echo "EDDI updated."
     ;;
   uninstall)
@@ -3637,6 +4000,7 @@ CFGEOF
       [[ "$GRAFANA_ADMIN_PASSWORD" == "admin" ]] || confirm_grafana_login "$running_grafana_tool"
     fi
     repair_running_keycloak
+    warn_default_mongo_root
     install_cli_wrapper
     print_success
     exit 0
@@ -3654,6 +4018,7 @@ CFGEOF
   print_config_summary
 
   # Download and start
+  if [[ "$LOCAL_IMAGE" != "true" ]]; then verify_image_signature; fi
   resolve_compose_files
   start_eddi
   wait_for_ready

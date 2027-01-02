@@ -5,7 +5,8 @@
 #
 #   EDDI_VAULT_MASTER_KEY=$(openssl rand -base64 24) \
 #   MONGO_PASSWORD=$(openssl rand -base64 24) \
-#   NATS_PASSWORD=$(openssl rand -base64 24) \
+#   NATS_PASSWORD=$(openssl rand -hex 24) \
+#   NATS_ROUTE_PASSWORD=$(openssl rand -hex 24) \
 #     docker compose -f docker-compose.cluster.yml up -d
 #
 # then open http://localhost:7070 (the load balancer). Every replica serves every
@@ -18,7 +19,8 @@
 # replica. Authentication is OFF here, as in the quick start: the load balancer
 # binds to loopback only (the default); enable OIDC before exposing it.
 #
-# NATS runs with a password (NATS_PASSWORD, required) and publishes no host
+# NATS runs with two passwords, both required — NATS_PASSWORD for EDDI and
+# NATS_ROUTE_PASSWORD between the three servers — and publishes no host
 # port; EDDI reaches it container-to-container. MongoDB publishes no host port
 # either, and its root password (MONGO_PASSWORD) is required the same way: it
 # used to default to `changeme`, a known credential on the database every
@@ -26,8 +28,21 @@
 # image reads it at first init only. This file is a whole stack (it declares
 # its own MongoDB), so do not combine it with docker-compose.yml.
 
+# No password on the nats-server command line: every local account of the host can
+# read that (ps, /proc/<pid>/cmdline). docker/cluster/nats.conf takes these from the
+# environment instead. The inner double quotes are part of the value: nats-server
+# parses it as configuration text, and unquoted a password that starts with a digit
+# could be read as a number.
+# The routes between the servers have their own login, or whoever reaches port 6222
+# could join the cluster and bypass the client one. It is part of a URL, so -hex.
 x-nats: &nats
   restart: unless-stopped
+  environment:
+    NATS_EDDI_PASSWORD: '"${NATS_PASSWORD:?set NATS_PASSWORD (openssl rand -hex 24)}"'
+    NATS_ROUTE_PASSWORD: '"${NATS_ROUTE_PASSWORD:?set NATS_ROUTE_PASSWORD (openssl rand -hex 24)}"'
+    NATS_ROUTE_1: '"nats://route:${NATS_ROUTE_PASSWORD:?set NATS_ROUTE_PASSWORD (openssl rand -hex 24)}@nats-1:6222"'
+    NATS_ROUTE_2: '"nats://route:${NATS_ROUTE_PASSWORD:?set NATS_ROUTE_PASSWORD (openssl rand -hex 24)}@nats-2:6222"'
+    NATS_ROUTE_3: '"nats://route:${NATS_ROUTE_PASSWORD:?set NATS_ROUTE_PASSWORD (openssl rand -hex 24)}@nats-3:6222"'
   healthcheck:
     test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz?js-enabled-only=true"]
     interval: 5s
@@ -84,32 +99,26 @@ services:
   nats-1:
     <<: *nats
     image: nats:2.11.17-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
-    command: ["--name", "nats-1", "--jetstream", "--store_dir=/data", "-m", "8222",
-              "--user", "eddi", "--pass", "${NATS_PASSWORD:?set NATS_PASSWORD (openssl rand -base64 24)}",
-              "--cluster_name", "eddi", "--cluster", "nats://0.0.0.0:6222",
-              "--routes", "nats://nats-2:6222,nats://nats-3:6222"]
+    command: ["--config", "/etc/nats/nats.conf", "--name", "nats-1"]
     volumes:
       - cluster-nats-1:/data
+      - ./docker/cluster/nats.conf:/etc/nats/nats.conf:ro
 
   nats-2:
     <<: *nats
     image: nats:2.11.17-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
-    command: ["--name", "nats-2", "--jetstream", "--store_dir=/data", "-m", "8222",
-              "--user", "eddi", "--pass", "${NATS_PASSWORD:?set NATS_PASSWORD (openssl rand -base64 24)}",
-              "--cluster_name", "eddi", "--cluster", "nats://0.0.0.0:6222",
-              "--routes", "nats://nats-1:6222,nats://nats-3:6222"]
+    command: ["--config", "/etc/nats/nats.conf", "--name", "nats-2"]
     volumes:
       - cluster-nats-2:/data
+      - ./docker/cluster/nats.conf:/etc/nats/nats.conf:ro
 
   nats-3:
     <<: *nats
     image: nats:2.11.17-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
-    command: ["--name", "nats-3", "--jetstream", "--store_dir=/data", "-m", "8222",
-              "--user", "eddi", "--pass", "${NATS_PASSWORD:?set NATS_PASSWORD (openssl rand -base64 24)}",
-              "--cluster_name", "eddi", "--cluster", "nats://0.0.0.0:6222",
-              "--routes", "nats://nats-1:6222,nats://nats-2:6222"]
+    command: ["--config", "/etc/nats/nats.conf", "--name", "nats-3"]
     volumes:
       - cluster-nats-3:/data
+      - ./docker/cluster/nats.conf:/etc/nats/nats.conf:ro
 
   eddi:
     image: labsai/eddi:${EDDI_VERSION:-latest}
@@ -196,6 +205,29 @@ services:
       - "EDDI_I_UNDERSTAND_PUBLIC=${EDDI_I_UNDERSTAND_PUBLIC:-false}"
     command:
       - |
+        # Sign-in is on, but MongoDB still has its public default root login, which opens
+        # the same data without one. Only docker-compose.yml sets MONGO_ROOT_PASSWORD.
+        if [ "$$MONGO_ROOT_PASSWORD" = "changeme" ]; then
+          case "$$(printf '%s' "$$EDDI_SECURITY_ALLOW_UNAUTHENTICATED" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off)
+              echo "" >&2
+              echo "[SECURITY] Sign-in is on, but MongoDB still has the public default root password" >&2
+              echo "  (changeme). Every account and program on this machine can read and change all" >&2
+              echo "  conversations, memories and agents through it, without signing in." >&2
+              echo "  Put a generated one in .env and start the stack again; mongodb-app-user" >&2
+              echo "  then changes it in an existing database too:" >&2
+              echo "    MONGO_INITDB_ROOT_PASSWORD=<generated, e.g. openssl rand -hex 24>" >&2
+              echo "  On a VM made by gcp/provision-vm.sh, FIRST run 'provision-vm.sh update <vm>" >&2
+              echo "  --eddi-version=<release>' where you created it: an older startup script would" >&2
+              echo "  otherwise delete that line again at the next reboot." >&2
+              case "$$EDDI_BIND" in
+                ""|127.0.0.1|localhost|::1|"[::1]") ;;
+                *)
+                  echo "  Refusing to start EDDI on EDDI_BIND=$$EDDI_BIND until then." >&2
+                  exit 1 ;;
+              esac ;;
+          esac
+        fi
         case "$$EDDI_BIND" in
           ""|127.0.0.1|localhost|::1|"[::1]") exit 0 ;;
         esac

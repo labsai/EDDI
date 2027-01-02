@@ -114,7 +114,11 @@ jobs:
           set -euo pipefail
           # A failed lookup must not read as "none open": the next step deletes
           # the branch, which would close the PR this check exists to protect.
-          if ! EXISTING=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number'); then
+          # --head matches the branch NAME, in forks too (gh does not support "owner:branch"
+          # there), so anybody's fork PR from a branch called like this one would count as
+          # this workflow's own. Only a PR from this repository does.
+          if ! EXISTING=$(gh pr list --head "$BRANCH" --state open --limit 200 --json number,isCrossRepository \
+              -q '[.[] | select(.isCrossRepository == false)][0].number // empty'); then
             echo "::error::Could not list open PRs for ${BRANCH}; refusing to continue"
             exit 1
           fi

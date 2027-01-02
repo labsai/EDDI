@@ -142,6 +142,127 @@ class InstallerReleaseRefTest {
         assertTrue(legacyExplicit.config().contains("EDDI_BRANCH_SOURCE=explicit"), legacyExplicit.toString());
     }
 
+    private static final String IMAGE_DIGEST = "sha256:" + "ab".repeat(32);
+
+    /**
+     * The compose files were verified and the image, which gets the vault key, was
+     * then pulled by mutable tag. With cosign the tag is resolved to a digest, that
+     * digest must be signed by the release workflow, and exactly it is pulled.
+     */
+    @Test
+    @DisplayName("eddi update verifies the image signature, pulls that digest, and changes nothing when it does not verify")
+    void cliUpdateVerifiesTheImage() throws Exception {
+        String files = "COMPOSE_FILES=%s/docker-compose.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path box = Path.of("target", "installer-ref", "eddi-cli");
+
+        Run latest = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false);
+        assertEquals(0, latest.exit(), latest.toString());
+        String cosign = Files.readString(box.resolve("stub/cosign.log"), StandardCharsets.UTF_8);
+        assertTrue(cosign.contains("verify --certificate-identity " + SIGNER_IDENTITY_PREFIX + STUB_TAG + " --certificate-oidc-issuer "
+                + SIGNER_ISSUER + " labsai/eddi@" + IMAGE_DIGEST), "`latest` must be the release the files come from: " + cosign);
+        assertTrue(latest.output().contains("pull [EDDI_VERSION=latest@" + IMAGE_DIGEST + "]"), latest.toString());
+        assertTrue(latest.output().contains("/v2/labsai/eddi/manifests/" + STUB_TAG + "\n"),
+                "`latest` is looked up as that release, not as Docker Hub's `latest`, which may be newer: " + latest);
+        int tagged = latest.output().indexOf("DOCKER tag labsai/eddi@" + IMAGE_DIGEST + " labsai/eddi:latest");
+        assertTrue(tagged > latest.output().indexOf(" pull [") && latest.output().indexOf(" up -d") > tagged, latest.toString());
+
+        cliUpdate(files, "EDDI_VERSION=latest\n", List.of("--eddi-version=6.7.1"), Map.of(), false);
+        assertTrue(Files.readString(box.resolve("stub/cosign.log"), StandardCharsets.UTF_8)
+                .contains("verify --certificate-identity " + SIGNER_IDENTITY_PREFIX + "6.7.1 "));
+
+        for (Map<String, String> bad : List.of(Map.of("STUB_IMAGE_SIGNATURE", "1"), Map.of("STUB_DIGEST", "not-a-digest"))) {
+            Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of("--eddi-version=6.7.1"), bad, false);
+            assertNotEquals(0, refused.exit(), refused.toString());
+            assertTrue(refused.output().contains("Nothing was changed"), refused.toString());
+            assertFalse(refused.output().contains(" pull [") || refused.output().contains(" up -d"), refused.toString());
+            assertEquals("services: {}\n", Files.readString(box.resolve("eddi-home/docker-compose.yml"), StandardCharsets.UTF_8));
+            assertTrue(refused.env().contains("EDDI_VERSION=latest") && !refused.config().contains("6.7.1"), refused.toString());
+        }
+
+        // A failed start names the two logs that say why.
+        Run notStarted = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_UP", "1"), false);
+        assertNotEquals(0, notStarted.exit(), notStarted.toString());
+        assertTrue(notStarted.output().contains("eddi logs bind-guard mongodb-app-user") && !notStarted.output().contains("EDDI updated"),
+                notStarted.toString());
+
+        // A release from before the first signed one, and a tag that is no release,
+        // have
+        // nothing to check against: said, and pulled by tag as before.
+        Run old = cliUpdate(files, "EDDI_VERSION=6.5.0\n", List.of(), Map.of("STUB_IMAGE_SIGNATURE", "1"), false);
+        assertEquals(0, old.exit(), old.toString());
+        assertTrue(old.output().contains("the signature of its image is not checked") && old.output().contains("pull [EDDI_VERSION=]"),
+                old.toString());
+    }
+
+    /** The installers' own copies of the same check, executed with stubs. */
+    @Test
+    @DisplayName("both installers verify the image before anything is downloaded, and do nothing new without cosign")
+    void installersVerifyTheImage() throws Exception {
+        Path dir = sandbox("image-signature");
+        String sh = InstallerScripts.shFunctions("release_is_signed", "image_digest", "verify_image_signature", "pull_images") + """
+                FIRST_SIGNED_RELEASE=6.6.0 RELEASE_SIGNER_IDENTITY_PREFIX='%1$s' RELEASE_SIGNER_ISSUER='%2$s'
+                docker() { echo "DOCKER $*"; }
+                curl() {
+                  echo "$*" >> asked.log
+                  case "$*" in *auth.docker.io*) echo '{"token": "t"}' ;; *) printf 'Docker-Content-Digest: %%s\\r\\n' '%3$s' ;; esac
+                }
+                compose_cmd() { echo "COMPOSE $* $EDDI_VERSION"; }
+                EDDI_VERSION=latest EDDI_BRANCH=6.8.0 EDDI_BRANCH_SOURCE=latest-release
+                verify_image_signature; echo "without=[$IMAGE_PIN]"; pull_images
+                cosign() { echo "COSIGN $*" >&2; [[ "$*" == *"$GOOD"* ]]; } 2>&1
+                GOOD='refs/tags/6.8.0 '; verify_image_signature; echo "with=[$IMAGE_PIN]"; pull_images; echo "after=$EDDI_VERSION"
+                EDDI_BRANCH=main EDDI_BRANCH_SOURCE=explicit GOOD='identity-regexp'; verify_image_signature; echo "any=[$IMAGE_PIN]"
+                EDDI_VERSION=6.8.0-b42; verify_image_signature; echo "build=[$IMAGE_PIN]"
+                GOOD=nothing EDDI_VERSION=6.8.0; verify_image_signature; echo NOT_REACHED
+                """.formatted(SIGNER_IDENTITY_PREFIX, SIGNER_ISSUER, IMAGE_DIGEST);
+        Run shell = InstallerScripts.runBash(dir, sh);
+        assumeTrue(!shell.output().contains("without=[latest@"), "a real cosign is installed system-wide");
+        checkImageVerification(shell);
+        assertTrue(shell.output().contains("COMPOSE pull latest\n"), "without cosign the pull is as before: " + shell);
+        assertTrue(shell.output().contains("COMPOSE pull latest@" + IMAGE_DIGEST + "\nDOCKER tag labsai/eddi@" + IMAGE_DIGEST
+                + " labsai/eddi:latest\nafter=latest"), shell.toString());
+
+        String ps = InstallerScripts.psFunctions("Get-VerifiedImagePin {")
+                + """
+                        $FirstSignedRelease = [version]'6.6.0'; $ReleaseSignerIdentityPrefix = '%1$s'; $ReleaseSignerIssuer = '%2$s'
+                        function Invoke-RestMethod { @{ token = 't' } }
+                        function Invoke-WebRequest { param($Method, $Uri, $Headers, [switch]$UseBasicParsing, $TimeoutSec) Write-Host "ASKED $Uri"; @{ Headers = @{ 'Docker-Content-Digest' = @('%3$s') } } }
+                        function Write-Warn($msg) { Write-Host "WARN: $msg" }
+                        function Write-Fail($msg) { Write-Host "FAIL: $msg"; exit 1 }
+                        $EddiBranch = '6.8.0'
+                        $path = $env:PATH; $env:PATH = ''; "without=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"; $env:PATH = $path
+                        function cosign { $global:LASTEXITCODE = if ("$args".Contains($good)) { 0 } else { 1 } }
+                        $good = 'refs/tags/6.8.0 '; "with=[$(Get-VerifiedImagePin 'latest' 'latest-release')]"
+                        $EddiBranch = 'main'; $good = 'identity-regexp'; "any=[$(Get-VerifiedImagePin 'latest' 'explicit')]"
+                        "build=[$(Get-VerifiedImagePin '6.8.0-b42' 'explicit')]"
+                        $good = 'nothing'; "$(Get-VerifiedImagePin '6.8.0' 'explicit')"; 'NOT_REACHED'
+                        """
+                        .formatted(SIGNER_IDENTITY_PREFIX, SIGNER_ISSUER, IMAGE_DIGEST);
+        Run powerShell = InstallerScripts.runPowerShell(dir, ps);
+        checkImageVerification(powerShell);
+        assertTrue(powerShell.output().contains("manifests/6.8.0") && powerShell.output().contains("manifests/latest"), powerShell.toString());
+        String asked = Files.readString(dir.resolve("asked.log"), StandardCharsets.UTF_8);
+        assertTrue(asked.contains("manifests/6.8.0") && asked.contains("manifests/latest"), asked);
+
+        String installSh = InstallerScripts.read(INSTALL_SH);
+        assertTrue(installSh.indexOf("then verify_image_signature; fi\n  resolve_compose_files\n") > 0, "before the first download");
+        String installPs1 = InstallerScripts.read(INSTALL_PS1);
+        assertTrue(installPs1.indexOf("$ImagePin = Get-VerifiedImagePin") > 0
+                && installPs1.indexOf("$ImagePin = Get-VerifiedImagePin") < installPs1.indexOf("\n    Get-ComposeFiles\n"),
+                "before the first download");
+        assertTrue(installPs1.contains("'Get-VerifiedImagePin', "), "eddi-fetch.ps1 must embed the same check");
+    }
+
+    private static void checkImageVerification(Run run) {
+        assertNotEquals(0, run.exit(), run.toString());
+        assertTrue(run.output().contains("without=[]"), run.toString());
+        assertTrue(run.output().contains("with=[latest@" + IMAGE_DIGEST + "]"), run.toString());
+        assertTrue(run.output().contains("any=[latest@" + IMAGE_DIGEST + "]"), run.toString());
+        assertTrue(run.output().contains("WARN: The image tag '6.8.0-b42' is not a release") && run.output().contains("build=[]"), run.toString());
+        assertTrue(run.output().contains("FAIL: The image labsai/eddi:6.8.0 (" + IMAGE_DIGEST + ") is not signed")
+                && !run.output().contains("NOT_REACHED"), run.toString());
+    }
+
     @Test
     @DisplayName("eddi update restores every file it already replaced when a later move fails")
     void cliUpdateRollsBackAPartialReplacement() throws Exception {
@@ -967,14 +1088,22 @@ class InstallerReleaseRefTest {
         assumeTrue(bash != null, "no non-WSL bash available; CI's ubuntu-latest runner has one");
         Path dir = sandbox("eddi-cli");
         writeCurlStub(dir);
-        Files.writeString(dir.resolve("stub").resolve("docker"), "#!/usr/bin/env bash\nexit 0\n", StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("stub").resolve("docker"), """
+                #!/usr/bin/env bash
+                echo "DOCKER $* [EDDI_VERSION=${EDDI_VERSION:-}]"
+                [[ "$*" != *" up -d" ]] || exit "${STUB_UP:-0}"
+                """, StandardCharsets.US_ASCII);
         dir.resolve("stub").resolve("docker").toFile().setExecutable(true, false);
         // The stub curl writes "stub" as SHA256SUMS.sigstore.json, which a real cosign
         // on
         // the host PATH would reject, failing the update before any ref is checked. A
         // cosign the fixture controls shadows it, so the result never depends on what
         // the developer has installed.
-        Files.writeString(dir.resolve("stub").resolve("cosign"), "#!/usr/bin/env bash\nexit 0\n", StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("stub").resolve("cosign"), """
+                #!/usr/bin/env bash
+                echo "$*" >> "$(dirname "$0")/cosign.log"
+                [[ "$1" != verify ]] || exit "${STUB_IMAGE_SIGNATURE:-0}"
+                """, StandardCharsets.US_ASCII);
         dir.resolve("stub").resolve("cosign").toFile().setExecutable(true, false);
         // An mv that fails ONCE when its destination ends with STUB_MV_FAIL (a full
         // disk or
@@ -1242,12 +1371,13 @@ class InstallerReleaseRefTest {
         Path curl = stub.resolve("curl");
         Files.writeString(curl, """
                 #!/usr/bin/env bash
-                out=""; url=""; w=""
+                out=""; url=""; w=""; head=""
                 while [[ $# -gt 0 ]]; do
                   case "$1" in
                     -o) out="$2"; shift ;;
                     -w) w=1; shift ;;
                     -H|--max-time) shift ;;
+                    -I) head=1 ;;
                     http*) url="$1" ;;
                   esac
                   shift
@@ -1262,6 +1392,9 @@ class InstallerReleaseRefTest {
                   exit 0
                 fi
                 case "$url" in
+                  *auth.docker.io/token*) echo '{"token":"anonymous","expires_in":300}' ;;
+                  *registry-1.docker.io*)
+                    if [[ -n "$head" ]]; then printf 'HTTP/2 200\\r\\ndocker-content-digest: %%s\\r\\n\\r\\n' "${STUB_DIGEST-%s}"; fi ;;
                   *api.github.com*)
                     if [[ "$STUB_API_FAIL" == "1" ]]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
                     printf '{\\n  "url": "https://api.github.com/x",\\n  "tag_name": "%s",\\n  "prerelease": false\\n}\\n' "%s" ;;
@@ -1273,7 +1406,7 @@ class InstallerReleaseRefTest {
                 esac
                 if [[ -n "$w" && -n "${STUB_HTTP_CODE:-}" ]]; then printf '%%s' "$STUB_HTTP_CODE"; fi
                 exit 0
-                """.formatted("%s", STUB_TAG), StandardCharsets.US_ASCII);
+                """.formatted(IMAGE_DIGEST, "%s", STUB_TAG), StandardCharsets.US_ASCII);
         curl.toFile().setExecutable(true, false);
     }
 

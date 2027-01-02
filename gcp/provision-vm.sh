@@ -1613,9 +1613,54 @@ cmd_delete() {
 # ── Command: update ───────────────────────────────────────────────────────────
 #
 # SSHes into an existing VM and hot-swaps the EDDI image tag by:
-#   1. Writing EDDI_VERSION=<tag> into ~/.eddi/.env on the VM
-#   2. docker compose pull eddi   (only the EDDI container — DB/KC untouched)
-#   3. docker compose up -d --no-deps eddi
+#   1. Pointing the VM's startup script at <tag> (see refresh_startup_script)
+#   2. Writing EDDI_VERSION=<tag> into ~/.eddi/.env on the VM
+#   3. docker compose pull eddi   (only the EDDI container — DB/KC untouched)
+#   4. docker compose up -d --no-deps eddi
+
+# refresh_startup_script <vm> <version>: the startup script runs on EVERY boot and
+# reinstalls EDDI with the install.sh, compose files and image tag of the ref it names,
+# which used to stay the one the VM was created with. So a reboot undid an update, and an
+# install.sh from before MongoDB's root password was generated deletes that password from
+# .env, which locks EDDI out of its database. This changes only the two lines that name the
+# ref and the tag, in the script the VM has now. Stops before anything was changed when
+# the script cannot be read or stored.
+refresh_startup_script() {
+  local name="$1" version="$2" ref="${EDDI_BRANCH:-$2}" installer dir
+  # Every boot runs the install.sh of this ref as root, so it is never guessed, as in
+  # resolve_eddi_branch. `6.9` names no release, and a build of main has no ref of its own.
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    fail "'${version}' is not a full release. Nothing was changed. Name one, for example --eddi-version=6.8.0."
+  fi
+  if [[ "$version" =~ -b[0-9]+$ && -z "${EDDI_BRANCH:-}" ]]; then
+    fail "${version} is a build of main. Nothing was changed. With it, every boot of this VM would install the files of main as root,\n     verified by TLS only. If you want that, add --eddi-branch=main."
+  fi
+  installer=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/labsai/EDDI/${ref}/install.sh") \
+    || fail "Could not fetch install.sh of '${ref}' from GitHub. Nothing was changed."
+  if [[ "$installer" != *MONGO_INITDB_ROOT_PASSWORD* ]] \
+      && gcloud compute ssh "$name" --zone="$ZONE" --project="$GCP_PROJECT" \
+        -- "sudo grep -Eq '^[[:space:]]*(export[[:space:]]+)?MONGO_INITDB_ROOT_PASSWORD[[:space:]]*[=:][[:space:]]*[^[:space:]]' /root/.eddi/.env" </dev/null; then
+    fail "The installer of ${version} deletes MongoDB's root password from .env, and this VM has one: EDDI could not open its\n     database after the next reboot. Nothing was changed. Choose a newer release."
+  fi
+  dir=$(mktemp -d /tmp/eddi-startup-XXXXXX)
+  if ! gcloud compute ssh "$name" --zone="$ZONE" --project="$GCP_PROJECT" \
+      -- "curl -fsS -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/attributes/startup-script" \
+      </dev/null > "$dir/current" || ! grep -q '^export EDDI_BRANCH="' "$dir/current"; then
+    rm -rf "$dir"
+    fail "Could not read the startup script of '${name}', or it is not the one this tool wrote. Nothing was changed.\n     It runs on every boot. Check which install.sh it runs before you update EDDI on this VM."
+  fi
+  sed -e "s|^export EDDI_BRANCH=\".*\"\$|export EDDI_BRANCH=\"${ref}\"|" \
+      -e "s|^export EDDI_VERSION=\".*\"\$|export EDDI_VERSION=\"${version}\"|" "$dir/current" > "$dir/new"
+  if ! cmp -s "$dir/current" "$dir/new"; then
+    if ! gcloud compute instances add-metadata "$name" --zone="$ZONE" --project="$GCP_PROJECT" \
+        --metadata-from-file="startup-script=$dir/new" >/dev/null; then
+      rm -rf "$dir"
+      fail "Could not store the new startup script of '${name}'. Nothing was changed on the VM."
+    fi
+    info "Startup script: every boot now installs ${version} (files from ${ref})"
+  fi
+  rm -rf "$dir"
+}
 
 cmd_update() {
   local name="${1:-$VM_NAME}"
@@ -1648,6 +1693,8 @@ cmd_update() {
   echo ""
 
   local version="${EDDI_VERSION}"
+
+  refresh_startup_script "$name" "$version"
 
   # Run update script remotely via SSH.
   # Variables prefixed \$ are evaluated on the VM; ${version} is expanded locally.
@@ -1691,6 +1738,8 @@ REMOTE_SCRIPT
 
   echo ""
   info "Image pulled and EDDI restarted."
+  echo "  The compose files and the 'eddi' command on the VM follow at its next reboot:"
+  echo "    gcloud compute ssh ${name} --zone=${ZONE} --project=${GCP_PROJECT} -- sudo reboot"
 
   if [[ "$NO_WAIT" == "true" ]]; then
     return 0

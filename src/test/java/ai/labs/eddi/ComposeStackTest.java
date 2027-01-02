@@ -702,6 +702,36 @@ class ComposeStackTest {
         assertEquals(List.of(), offenders);
     }
 
+    /**
+     * The NATS password used to be a {@code --pass} argument, which every local
+     * account reads with {@code ps}. Both passwords now reach the server through
+     * {@code docker/cluster/nats.conf} and the environment.
+     */
+    @Test
+    @DisplayName("the cluster stack keeps the NATS passwords off the command line and authenticates routes")
+    void clusterNatsPasswordsAreNotArguments() {
+        TreeMap<String, JsonNode> services = services(Path.of("docker-compose.cluster.yml"));
+        String conf = read(Path.of("docker", "cluster", "nats.conf"));
+        for (String server : List.of("nats-1", "nats-2", "nats-3")) {
+            JsonNode service = services.get(server);
+            assertEquals("[\"--config\",\"/etc/nats/nats.conf\",\"--name\",\"" + server + "\"]", service.path("command").toString());
+            assertTrue(service.path("volumes").toString().contains("./docker/cluster/nats.conf:/etc/nats/nats.conf:ro"), server);
+        }
+        String yml = read(Path.of("docker-compose.cluster.yml"));
+        assertTrue(yml.contains("NATS_EDDI_PASSWORD: '\"${NATS_PASSWORD:?"), "quoted for nats-server, which parses it as configuration");
+        Matcher variables = Pattern.compile("(?m)^[^#\\n]*\\$(NATS_\\w+)").matcher(conf);
+        int found = 0;
+        while (variables.find()) {
+            found++;
+            assertTrue(yml.contains("    " + variables.group(1) + ": '\""), variables.group(1) + " is read by nats.conf but never set");
+        }
+        assertEquals(5, found, "the client password, the route password and three routes");
+        // The Kubernetes component as well: a --routes argument carries the password.
+        String statefulSet = read(Path.of("k8s", "overlays", "nats", "nats-statefulset.yaml"));
+        assertFalse(statefulSet.contains("--routes="), "the route password must not be an argument");
+        assertTrue(read(Path.of("k8s", "overlays", "nats", "nats-config.yaml")).contains("$NATS_ROUTE_2"));
+    }
+
     /** One {@code environment} entry, in either the map or the list form. */
     private static String environmentValue(JsonNode service, String variable) {
         JsonNode environment = service.path("environment");
@@ -805,6 +835,7 @@ class ComposeStackTest {
             "POSTGRES_PASSWORD", "placeholder",
             "MONGO_PASSWORD", "placeholder",
             "NATS_PASSWORD", "placeholder",
+            "NATS_ROUTE_PASSWORD", "placeholder",
             "EDDI_VAULT_MASTER_KEY", "placeholder-placeholder");
 
     /**
@@ -1024,7 +1055,9 @@ class ComposeStackTest {
      * secrets vault, which {@code docker-compose.yml} refuses. Every whole stack
      * that publishes on {@code EDDI_BIND} carries the same guard — the same script
      * and the same inputs, byte for byte, so a fix to one copy cannot miss another
-     * — and the publishing service waits for it.
+     * — and the publishing service waits for it. One input is the base's alone:
+     * {@code MONGO_ROOT_PASSWORD}, for the stack that publishes its MongoDB port;
+     * the script skips that check where the variable is missing.
      */
     @Test
     @DisplayName("every stack that publishes on EDDI_BIND carries the same bind-guard")
@@ -1052,10 +1085,20 @@ class ComposeStackTest {
                     offenders.add(name(file) + " publishes `" + entry.getKey() + "` on EDDI_BIND without a bind-guard");
                     continue;
                 }
-                for (String key : List.of("entrypoint", "command", "environment")) {
+                for (String key : List.of("entrypoint", "command")) {
                     if (!reference.path(key).equals(guard.path(key))) {
                         offenders.add(name(file) + "'s bind-guard `" + key + "` differs from " + BASE + "'s");
                     }
+                }
+                List<String> expected = new ArrayList<>();
+                reference.path("environment").forEach(item -> expected.add(item.asText()));
+                List<String> actual = new ArrayList<>();
+                guard.path("environment").forEach(item -> actual.add(item.asText()));
+                if (!name(file).equals(BASE.toString())) {
+                    assertTrue(expected.removeIf(item -> item.startsWith("MONGO_ROOT_PASSWORD=")), "the base's bind-guard checks MongoDB");
+                }
+                if (!expected.equals(actual)) {
+                    offenders.add(name(file) + "'s bind-guard `environment` differs from " + BASE + "'s");
                 }
                 String image = guard.path("image").asText();
                 boolean reusesAnImage = services.entrySet().stream()

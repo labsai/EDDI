@@ -128,9 +128,9 @@ final class ClusterHarness {
         for (int j = 0; j < NODES; j++) {
             nats.add(new GenericContainer<>("nats:2.11-alpine").withNetwork(network).withNetworkAliases("nats-" + (j + 1))
                     .withExposedPorts(4222, 8222)
-                    .withCommand("--name", "nats-" + (j + 1), "--jetstream", "--store_dir=/data", "-m", "8222", "--user", "eddi", "--pass",
-                            NATS_PASSWORD, "--cluster_name", "eddi", "--cluster", "nats://0.0.0.0:6222", "--routes",
-                            routesExcept(j), "--no_advertise")
+                    // The configuration docker-compose.cluster.yml mounts, with its environment.
+                    .withCopyFileToContainer(MountableFile.forHostPath(Path.of("docker/cluster/nats.conf")), "/etc/nats/nats.conf")
+                    .withEnv(natsEnv()).withCommand("--config", "/etc/nats/nats.conf", "--name", "nats-" + (j + 1), "--no_advertise")
                     .waitingFor(Wait.forHttp("/healthz?js-enabled-only=true").forPort(8222).withStartupTimeout(Duration.ofSeconds(90))));
         }
         database = db == Db.MONGO
@@ -168,14 +168,14 @@ final class ClusterHarness {
         Startables.deepStart(eddi).join();
     }
 
-    private static String routesExcept(int j) {
-        List<String> r = new ArrayList<>();
-        for (int k = 0; k < NODES; k++) {
-            if (k != j) {
-                r.add("nats://nats-" + (k + 1) + ":6222");
-            }
+    private static Map<String, String> natsEnv() {
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("NATS_EDDI_PASSWORD", '"' + NATS_PASSWORD + '"');
+        env.put("NATS_ROUTE_PASSWORD", "\"routefixture\"");
+        for (int k = 1; k <= NODES; k++) {
+            env.put("NATS_ROUTE_" + k, "\"nats://route:routefixture@nats-" + k + ":6222\"");
         }
-        return String.join(",", r);
+        return env;
     }
 
     static String proxy(int node, int natsServer) {
