@@ -28,7 +28,6 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSNumber;
-import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -2567,7 +2566,7 @@ public class PdfStructureExtractor {
             }
             String name = destination instanceof COSName cosName
                     ? cosName.getName()
-                    : PdfStrings.text(destination);
+                    : PdfStrings.name(destination);
             return name == null ? 0 : pageOf(namedDestinations().get(name), depth + 1);
         }
 
@@ -2647,8 +2646,9 @@ public class PdfStructureExtractor {
                     if (!charge()) {
                         return false;
                     }
-                    if (pairs.getObject(i) instanceof COSString key) {
-                        namedDestinations.putIfAbsent(PdfStrings.text(key), pairs.getObject(i + 1));
+                    String key = PdfStrings.name(pairs.getObject(i));
+                    if (key != null) {
+                        namedDestinations.putIfAbsent(key, pairs.getObject(i + 1));
                     }
                 }
             }

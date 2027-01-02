@@ -148,6 +148,8 @@ public class StructureStage implements DocumentJobStage {
             try {
                 return extractor.window(pdf, pages, first, last, ExtractionLimits.defaults(), context.reading());
             } catch (ExtractionBusyException e) {
+                // Not read: the run that reads the window charges its pages.
+                context.refundPages(last - first + 1);
                 throw new Postponed("other files are being read");
             } catch (UnreadableDocumentException | IllegalStateException e) {
                 LOGGER.debugf("Window %d-%d of document job %s could not be read (attempt %d): %s", first, last, sanitize(context.job().id()),

@@ -250,11 +250,18 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
         return text.toString();
     }
 
-    /** Adds to text that is being collected, up to {@link #MAX_TEXT}. */
+    /**
+     * Adds to text that is being collected, up to {@link #MAX_TEXT} and without
+     * cutting a character in two.
+     */
     static void append(StringBuilder text, String more) {
         int room = MAX_TEXT - text.length();
         if (more != null && room > 0) {
-            text.append(more, 0, Math.min(room, more.length()));
+            int end = Math.min(room, more.length());
+            if (end < more.length() && Character.isHighSurrogate(more.charAt(end - 1))) {
+                end--;
+            }
+            text.append(more, 0, end);
         }
     }
 

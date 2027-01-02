@@ -157,6 +157,14 @@ Docs: [security.md](../security.md), [rag.md](../rag.md), [document-handover.md]
   would write out in several copies.
 - **The text limit counts characters as they are written.** One code may stand for 250 characters and U+FDFA is written out as 18, so
   a file of 1 KB ended a 2304 MB server. A replacement text (`/ActualText`) shared by many glyphs counts for each of them.
+- **Found in review:** width ranges, ranges of character maps and the starts of an encrypted font part are judged before they are
+  expanded in every spelling PDFBox accepts, and a CID font's subroutines are no longer copied for each glyph.
+- **A file counts for its user until its thread is free,** not until the caller stops waiting. Pages of a document job that could not
+  be read because all threads were busy are given back to the user's daily count.
+- A crawl no longer waits for a parser past its own time. An upload looks again whether its time is up and its client still there once it
+  has a slot, and a run that lost its claim on a document does not fetch it.
+- What follows the end of a JPEG (the video of a motion photo) is not counted as scans, and an image drawn many times on a page is charged
+  for its colour function once.
 - Left open, to follow: a note on a rendered page whose form values are not in the picture. Nothing tells the reader today.
 
 **Files:** [`PdfStrings.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfStrings.java),

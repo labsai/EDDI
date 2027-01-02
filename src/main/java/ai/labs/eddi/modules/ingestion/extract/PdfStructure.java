@@ -123,6 +123,7 @@ public final class PdfStructure {
     private final BitSet numbers = new BitSet();
     private final Deque<COSDictionary> widths = new ArrayDeque<>();
     private Map<COSBase, PdfResourceUse.Verdict> usedOnPage = new IdentityHashMap<>();
+    private Map<COSArray, PdfResourceUse.Verdict> tintsOnPage = new IdentityHashMap<>();
     private boolean drawn;
     private long longestString;
     private long maxString = Long.MAX_VALUE;
@@ -212,6 +213,7 @@ public final class PdfStructure {
             current.operands = 0;
             current.held = 0;
             current.usedOnPage = new IdentityHashMap<>();
+            current.tintsOnPage = new IdentityHashMap<>();
         }
     }
 
@@ -227,6 +229,12 @@ public final class PdfStructure {
     static Map<COSBase, PdfResourceUse.Verdict> usedOnPage() {
         PdfStructure current = CURRENT.get();
         return current == null ? new IdentityHashMap<>() : current.usedOnPage;
+    }
+
+    /** The colour spaces of images whose function the page has been charged for. */
+    static Map<COSArray, PdfResourceUse.Verdict> tintsOnPage() {
+        PdfStructure current = CURRENT.get();
+        return current == null ? new IdentityHashMap<>() : current.tintsOnPage;
     }
 
     /**
@@ -395,6 +403,10 @@ public final class PdfStructure {
                 entries = list.size();
             } else if (next instanceof COSNumber last) {
                 entries = Math.max(0, (long) last.intValue() - first.intValue() + 1);
+                if (last.intValue() == Integer.MAX_VALUE) {
+                    // PDFBox counts up to and including it, and so for ever.
+                    exceeded = true;
+                }
                 i += values;
             }
             if (entries > MAX_WIDTH_RANGE) {

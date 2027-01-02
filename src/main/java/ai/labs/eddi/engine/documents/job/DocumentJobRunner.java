@@ -653,6 +653,9 @@ public class DocumentJobRunner {
             progressed = true;
         }
 
+        /** The day the last charge was counted on. */
+        private LocalDate chargedOn;
+
         @Override
         public boolean chargePages(int pages) {
             String user = job.actingAs().userId();
@@ -668,15 +671,25 @@ public class DocumentJobRunner {
             // is taken back (refundPages never creates a row), so an in-flight run cannot
             // bring an erased user's count back. One that lands before is deleted by the
             // erasure. The row may exist for the moment between charge and refund.
+            chargedOn = day;
             if (!goOn(service.claim(job, instanceId))) {
-                try {
-                    store.refundPages(user, day, pages);
-                } catch (DocumentJobStoreException e) {
-                    LOGGER.warnf("Pages charged for document job %s could not be given back: %s", sanitize(job.id()), sanitize(e.getMessage()));
-                }
+                refundPages(pages);
                 return false;
             }
             return true;
+        }
+
+        @Override
+        public void refundPages(int pages) {
+            String user = job.actingAs().userId();
+            if (user == null || pages <= 0 || chargedOn == null) {
+                return;
+            }
+            try {
+                store.refundPages(user, chargedOn, pages);
+            } catch (DocumentJobStoreException e) {
+                LOGGER.warnf("Pages charged for document job %s could not be given back: %s", sanitize(job.id()), sanitize(e.getMessage()));
+            }
         }
 
         @Override

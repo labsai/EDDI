@@ -112,6 +112,11 @@ class ImageNormalizerTest {
             assertTrue(ImageNormalizer.shrinkToFit(many.toByteArray(), jpeg.length, 40_000_000).isEmpty());
             assertFalse(JpegCoefficients.tooManyScans(jpeg));
             assertTrue(JpegCoefficients.tooManyScans(many.toByteArray()));
+
+            var followed = new ByteArrayOutputStream();
+            followed.writeBytes(jpeg);
+            followed.writeBytes(many.toByteArray());
+            assertFalse(JpegCoefficients.tooManyScans(followed.toByteArray()), "what is behind the image is not part of it");
         }
 
         @Test

@@ -272,7 +272,7 @@ final class ImageHeaderGuard {
             throw damaged("its directory lies outside the file");
         }
         Map<Integer, long[]> fields = new HashMap<>();
-        for (int entry = (int) directory + 2; entry < end; entry += 12) {
+        for (int entry = (int) directory + 2, last = (int) end; entry < last; entry += 12) {
             int tag = word16(tiff, entry, little);
             if (!TIFF_FIELDS.contains(tag)) {
                 continue;

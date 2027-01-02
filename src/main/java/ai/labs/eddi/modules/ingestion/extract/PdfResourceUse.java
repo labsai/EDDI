@@ -251,11 +251,22 @@ final class PdfResourceUse {
     }
 
     /**
-     * Whether a colour's function is one PDFBox may build: for images, whose
-     * colours are converted outside the operators above.
+     * Whether the function of a {@code Separation} or {@code DeviceN} is one PDFBox
+     * may build: for images, whose colours are converted outside the operators
+     * above. Charged once a page for each such colour space, as PDFBox builds and
+     * keeps it, however often an image in it is drawn or checked.
      */
-    static boolean isSaneTint(COSBase function) {
-        return !(function instanceof COSDictionary dictionary) || walk(dictionary, true) != Verdict.TOO_LARGE;
+    static boolean isSaneTint(COSArray colourSpace) {
+        if (!(colourSpace.getObject(3) instanceof COSDictionary function)) {
+            return true;
+        }
+        Map<COSArray, Verdict> tints = PdfStructure.tintsOnPage();
+        Verdict known = tints.get(colourSpace);
+        if (known == null) {
+            known = walk(function, true);
+            tints.put(colourSpace, known);
+        }
+        return known != Verdict.TOO_LARGE;
     }
 
     /**

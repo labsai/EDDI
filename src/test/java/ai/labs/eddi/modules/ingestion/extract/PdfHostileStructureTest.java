@@ -241,17 +241,21 @@ class PdfHostileStructureTest {
 
     @Test
     @DisplayName("the time limit holds while one operator is being read")
-    void deadlineInsideAnOperator() {
-        byte[] pdf = HostilePdfs.content("BT /F 12 Tf [" + "(a)".repeat(500_000) + "] TJ ET");
-        try (var budget = PdfDecodeBudget.open(1L << 30, Instant.now().minusSeconds(1))) {
+    void deadlineInsideAnOperator() throws IOException {
+        byte[] operand = ("[" + "(a)".repeat(500_000) + "]").getBytes(StandardCharsets.ISO_8859_1);
+        var structure = PdfStructure.open();
+        try (var budget = PdfDecodeBudget.open(1L << 30, Instant.now().minusSeconds(1));
+                var reader = new PdfStructureReader(new RandomAccessReadBuffer(operand), structure, false)) {
             var late = assertThrows(UnreadableDocumentException.class, () -> {
-                try (var document = BoundedPdfLoader.load(pdf, null)) {
-                    // no limit of its own: only the budget's can stop it
-                    new BoundedTextStripper(Instant.now().plus(Duration.ofHours(1))).getText(document);
+                while (reader.read() >= 0) {
+                    // as PDFBox reads the operand
                 }
             });
             assertEquals(BoundedTextStripper.TOO_LONG, late.getMessage());
+            assertTrue(reader.getPosition() < operand.length, "stopped inside it");
             assertFalse(budget.exceeded());
+        } finally {
+            structure.close();
         }
     }
 

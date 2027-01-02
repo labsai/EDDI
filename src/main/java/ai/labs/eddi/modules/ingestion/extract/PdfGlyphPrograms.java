@@ -86,8 +86,9 @@ final class PdfGlyphPrograms {
         }
     }
 
+    /** A view, not a copy: it is asked for once for every glyph. */
     private static List<byte[]> local(Map<String, Object> dictionary) {
-        return dictionary != null && dictionary.get("Subrs") instanceof byte[][] subroutines ? List.of(subroutines) : List.of();
+        return dictionary != null && dictionary.get("Subrs") instanceof byte[][] subroutines ? Arrays.asList(subroutines) : List.of();
     }
 
     /**

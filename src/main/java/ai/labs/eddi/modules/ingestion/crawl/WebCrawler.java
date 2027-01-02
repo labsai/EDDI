@@ -264,7 +264,7 @@ public class WebCrawler {
                 break;
             }
 
-            processCandidate(request, sink, candidate, seedHost, excludes, frontier, counters);
+            processCandidate(request, sink, candidate, seedHost, excludes, frontier, deadline, counters);
             // Whatever became of this URL, pages that deferred to it as their
             // canonical are owed a decision: if it produced no document of its own,
             // they are stored after all.
@@ -286,7 +286,7 @@ public class WebCrawler {
     }
 
     private void processCandidate(CrawlRequest request, CrawlSink sink, Candidate candidate, String seedHost,
-                                  List<UrlPattern> excludes, Frontier frontier, Counters counters) {
+                                  List<UrlPattern> excludes, Frontier frontier, Instant deadline, Counters counters) {
 
         // Revalidated only where a 304 costs nothing but the download: a page whose
         // links this crawl would not follow anyway. Above the depth limit a 304 hides
@@ -362,7 +362,7 @@ public class WebCrawler {
         // requested URL makes /docs and /docs/ two documents with identical content
         // and resolves relative links against the wrong base.
         String finalUrl = page.finalUrl() == null ? candidate.fetchUrl() : page.finalUrl();
-        Document document = parse(page, finalUrl, sink);
+        Document document = parse(page, finalUrl, sink, deadline);
         if (document == null) {
             counters.errors++;
             String failedId = storedIdOf(candidate, page, sink);
@@ -587,7 +587,7 @@ public class WebCrawler {
             }
             sitemapsRead++;
             String sitemapUrl = sitemapQueue.poll();
-            Sitemap sitemap = fetchSitemap(sitemapUrl, request, counters);
+            Sitemap sitemap = fetchSitemap(sitemapUrl, request, sink, deadline, counters);
             if (!sitemap.complete()) {
                 counters.discoveryIncomplete = true;
             }
@@ -771,7 +771,7 @@ public class WebCrawler {
      * virtual thread, which a page written to parse slowly would otherwise keep
      * from everything else.
      */
-    private static Document parse(FetchedPage page, String baseUri, CrawlSink sink) {
+    private static Document parse(FetchedPage page, String baseUri, CrawlSink sink, Instant deadline) {
         byte[] body = page.body();
         if (body == null || body.length == 0) {
             return null;
@@ -779,11 +779,17 @@ public class WebCrawler {
         try {
             return ExtractionPool.shared().run(
                     () -> BoundedHtml.parse(body, page.declaredCharset(), baseUri, ExtractionBudget.after(PARSE_DURATION, "page")),
-                    PARSE_DURATION, PARSE_WAIT, () -> !sink.isCancelled());
+                    PARSE_DURATION, parseWait(deadline), () -> !sink.isCancelled() && Instant.now().isBefore(deadline));
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not parse %s: %s", LogSanitizer.sanitize(baseUri), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
             return null;
         }
+    }
+
+    /** No longer for a thread than the crawl has left. */
+    private static Duration parseWait(Instant deadline) {
+        Duration left = Duration.between(Instant.now(), deadline);
+        return left.isNegative() ? Duration.ZERO : left.compareTo(PARSE_WAIT) < 0 ? left : PARSE_WAIT;
     }
 
     /**
@@ -850,7 +856,7 @@ public class WebCrawler {
         static final Sitemap UNREAD = new Sitemap(List.of(), List.of(), false);
     }
 
-    private Sitemap fetchSitemap(String sitemapUrl, CrawlRequest request, Counters counters) {
+    private Sitemap fetchSitemap(String sitemapUrl, CrawlRequest request, CrawlSink sink, Instant deadline, Counters counters) {
         try {
             counters.fetchAttempts++;
             FetchedPage page = fetcher.fetch(new FetchCommand(sitemapUrl, request.politeness().userAgent(),
@@ -870,7 +876,7 @@ public class WebCrawler {
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
-            }, PARSE_DURATION, PARSE_WAIT, () -> true);
+            }, PARSE_DURATION, parseWait(deadline), () -> !sink.isCancelled() && Instant.now().isBefore(deadline));
             // Cut at the fetch cap: what was read is still used, but the rest may list
             // pages the crawl never queued.
             return page.truncated() ? new Sitemap(sitemap.pageUrls(), sitemap.childSitemaps(), false) : sitemap;

@@ -452,12 +452,12 @@ final class PdfFontGuard {
         for (int at = text.indexOf("exec"); at >= 0; at = text.indexOf("exec", at + 4)) {
             for (int start = at + 4; start <= program.length; start++) {
                 starts.add(start);
+                if (starts.size() > MAX_STARTS) {
+                    throw new IOException("The font program has more than one encrypted part");
+                }
                 if (start == program.length || " \t\r\n".indexOf(program[start]) < 0) {
                     break;
                 }
-            }
-            if (starts.size() > MAX_STARTS) {
-                throw new IOException("The font program has more than one encrypted part");
             }
         }
         if (program.length > 6 && (program[0] & 0xFF) == 0x80) {

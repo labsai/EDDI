@@ -13,6 +13,8 @@ import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDTransparencyGroup;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
@@ -497,6 +499,29 @@ public final class BoundedTextStripper extends PDFTextStripper {
             super.processOperator(operator, operands);
         } finally {
             PdfStructure.operatorEnds(held);
+        }
+    }
+
+    /** A form has saved states of its own: a page's ignored ones do not count. */
+    @Override
+    public void showForm(PDFormXObject form) throws IOException {
+        int outer = ignoredSaves;
+        ignoredSaves = 0;
+        try {
+            super.showForm(form);
+        } finally {
+            ignoredSaves = outer;
+        }
+    }
+
+    @Override
+    public void showTransparencyGroup(PDTransparencyGroup group) throws IOException {
+        int outer = ignoredSaves;
+        ignoredSaves = 0;
+        try {
+            super.showTransparencyGroup(group);
+        } finally {
+            ignoredSaves = outer;
         }
     }
 

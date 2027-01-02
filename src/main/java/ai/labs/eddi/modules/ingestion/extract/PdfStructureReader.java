@@ -82,7 +82,9 @@ final class PdfStructureReader implements RandomAccessRead {
      * What a line of a range costs: {@code <0000> <FFFF> <0041>} are a few bytes
      * and as many entries as there are codes between the first two. Ranges and
      * single codes are written alike, so the parser is asked which of the two it is
-     * reading. Anything but codes and lists between them ends its reading.
+     * reading. It is asked at the third string of a line only: the first may be
+     * read ahead, before the method that reads ranges is called. Anything but codes
+     * and lists between them ends its reading.
      */
     private long range(int b) {
         if (inCode) {
@@ -106,9 +108,12 @@ final class PdfStructureReader implements RandomAccessRead {
             }
             return 0;
         }
-        if (inList || !readsRange()) {
+        if (inList) {
             codes = 0;
             return 0;
+        }
+        if (codes >= 2 && !readsRange()) {
+            codes = 0; // the next pair of two single codes
         }
         inCode = true;
         long cost = 0;

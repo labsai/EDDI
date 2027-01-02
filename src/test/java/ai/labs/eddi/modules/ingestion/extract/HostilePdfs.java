@@ -55,6 +55,8 @@ public final class HostilePdfs {
         files.put("in the trailer of a broken file", file("/Z[" + "[]".repeat(8 * MB) + "]", true, CATALOG, PAGES, page(""), stream("", HI), FONT));
         files.put("a width for two billion glyphs", cidFont("/W[0 2000000000 500]", MAP));
         files.put("the same by a reference", cidFont("/W[0 8 0 R 500]", MAP, "2000000000"));
+        files.put("a width up to the last number there is", cidFont("/W[2147483647 2147483647 500]", MAP));
+        files.put("a range read ahead of its operator", cidFont("", MAP + "1 beginbfrange<00000000> <001fffff> <00000000> endbfrange"));
         files.put("a character map of four-byte ranges", cidFont("", MAP + IntStream.range(0, 5_000).mapToObj(block -> "100 beginbfrange\n"
                 + IntStream.range(0, 100).mapToObj(i -> "<%08x> <%08x> <0041>\n".formatted((block * 100 + i) << 8, ((block * 100 + i) << 8) + 255))
                         .collect(Collectors.joining())

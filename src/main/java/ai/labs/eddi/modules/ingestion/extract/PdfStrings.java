@@ -33,6 +33,14 @@ public final class PdfStrings {
         return dictionary == null ? null : text(dictionary.getDictionaryObject(key));
     }
 
+    /**
+     * A string that is looked up by its text: whole, or null when it is longer than
+     * such a name ever is, since two long ones may begin alike.
+     */
+    public static String name(COSBase value) {
+        return value instanceof COSString string && string.getBytes().length <= MAX_BYTES ? string.getString() : null;
+    }
+
     /** The text of a string, cut; null for anything else. */
     public static String text(COSBase value) {
         if (!(value instanceof COSString string)) {

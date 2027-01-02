@@ -212,6 +212,38 @@ class ExtractionPoolTest {
     }
 
     @Test
+    @DisplayName("a parser that ignores its interrupt keeps its user's share until it ends")
+    void overdueWorkStillCounts() throws Exception {
+        assertThrows(UnreadableDocumentException.class, () -> pool.runFor("alice", () -> {
+            while (!release.get()) {
+                Thread.onSpinWait();
+            }
+            return "";
+        }, Duration.ofMillis(50), LONG));
+
+        assertThrows(ExtractionBusyException.class, () -> pool.runFor("alice", () -> "read", LONG, Duration.ofMillis(50)));
+        assertEquals("read", pool.runFor("bob", () -> "read", LONG, LONG));
+
+        release.set(true);
+        assertEquals("read", pool.runFor("alice", () -> "read", LONG, LONG));
+    }
+
+    @Test
+    @DisplayName("a file that never got a thread leaves its user's share")
+    void withdrawnWorkDoesNotCount() {
+        for (int i = 0; i < 2; i++) {
+            virtual.submit(() -> pool.run(this::spin, LONG, LONG, () -> true));
+        }
+        while (pool.active() < 2) {
+            Thread.onSpinWait();
+        }
+        assertThrows(ExtractionBusyException.class, () -> pool.runFor("alice", () -> "read", LONG, Duration.ofMillis(50)));
+
+        release.set(true);
+        assertEquals("read", pool.runFor("alice", () -> "read", LONG, LONG));
+    }
+
+    @Test
     @DisplayName("the chat's pool takes a third of the heap")
     void interactiveThreads() {
         long megabyte = 1024L * 1024;

@@ -114,12 +114,15 @@ public final class JpegCoefficients {
                 continue;
             }
             at += 2;
+            if (marker == 0xD9) {
+                return false; // the image ends here; a decoder reads nothing behind it
+            }
             if (marker == 0xDA && ++scans > MAX_SCANS) {
                 return true;
             }
             // What follows a segment's marker is its length. In a scan's data FF comes
             // only before 00 or as a restart marker, which have none.
-            boolean standalone = marker <= 0x01 || marker >= 0xD0 && marker <= 0xD9;
+            boolean standalone = marker <= 0x01 || marker >= 0xD0 && marker <= 0xD8;
             if (!standalone && at + 1 < jpeg.length) {
                 at += Math.max(2, word(jpeg, at));
             }

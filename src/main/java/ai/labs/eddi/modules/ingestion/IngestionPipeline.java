@@ -3140,7 +3140,11 @@ public class IngestionPipeline {
                 return;
             }
         }
-        stateStore.startWork(sourceKey, claim.documentId(), runId, claim.workVersion());
+        if (!stateStore.startWork(sourceKey, claim.documentId(), runId, claim.workVersion())) {
+            // Another run holds the document by now, or this one was closed: what it
+            // wrote would be refused, so nothing is fetched.
+            return;
+        }
         collector.workOutcome = WorkOutcome.RELEASE;
         collector.relistIfRemovalFails = false;
         collector.queuedForMedia = WorkPayloads.hasComparedKey(claim.versionToken());

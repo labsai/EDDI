@@ -193,15 +193,24 @@ public class IngestedFileService {
             // Before its bytes are read, so that waiting costs no memory. Past the
             // request's
             // budget no file is read, so none waits for a slot either.
-            boolean spent = budgetSpent(probeDeadline);
-            if (!spent && (!wanted.getAsBoolean() || !gate.enter(user, uploadWait))) {
-                rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
-                continue;
+            boolean admitted = false;
+            if (!budgetSpent(probeDeadline)) {
+                admitted = wanted.getAsBoolean() && gate.enter(user, uploadWait);
+                if (!admitted) {
+                    rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
+                    continue;
+                }
             }
             try {
-                acceptFile(sourceKey, source, file, media, maxMediaBytes, probeDeadline, spent, wanted, accepted, rejected);
+                // Both asked again: the wait for the slot may have taken the rest of the
+                // time, or the client.
+                if (admitted && !wanted.getAsBoolean()) {
+                    rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
+                    continue;
+                }
+                acceptFile(sourceKey, source, file, media, maxMediaBytes, probeDeadline, budgetSpent(probeDeadline), wanted, accepted, rejected);
             } finally {
-                if (!spent) {
+                if (admitted) {
                     gate.leave(user);
                 }
             }

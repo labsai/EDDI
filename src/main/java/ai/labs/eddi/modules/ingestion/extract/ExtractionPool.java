@@ -148,11 +148,9 @@ public final class ExtractionPool {
         }
         long end = System.nanoTime() + wait.toNanos();
         enter(user, end);
-        try {
-            return run(work, limit, Duration.ofNanos(Math.max(0, end - System.nanoTime())), () -> true);
-        } finally {
-            leave(user);
-        }
+        // Left when the thread is free again, not when the caller stops waiting: a
+        // parser that ignores its interrupt still takes the user's share.
+        return run(work, limit, Duration.ofNanos(Math.max(0, end - System.nanoTime())), () -> true, () -> leave(user));
     }
 
     /** Set where work is handed to a thread the log context does not reach. */
@@ -226,6 +224,16 @@ public final class ExtractionPool {
      *             more, or the caller was interrupted
      */
     public <T> T run(Supplier<T> work, Duration limit, Duration wait, BooleanSupplier wanted) {
+        return run(work, limit, wait, wanted, () -> {
+        });
+    }
+
+    /**
+     * @param ended
+     *            run once: when the work ends on its thread, or when it is taken
+     *            back before it got one
+     */
+    private <T> T run(Supplier<T> work, Duration limit, Duration wait, BooleanSupplier wanted, Runnable ended) {
         Objects.requireNonNull(work, "work");
         if (Thread.currentThread() instanceof Worker) {
             // Already on a thread of the pool: waiting for another could be for ever.
@@ -240,9 +248,13 @@ public final class ExtractionPool {
             if (!state.compareAndSet(QUEUED, RUNNING)) {
                 return null; // withdrawn while it waited
             }
-            // The XML and image readers are looked up through it.
-            Thread.currentThread().setContextClassLoader(loader);
-            return work.get();
+            try {
+                // The XML and image readers are looked up through it.
+                Thread.currentThread().setContextClassLoader(loader);
+                return work.get();
+            } finally {
+                ended.run();
+            }
         }));
         long runNanos = limit.plus(grace).toNanos();
         try {
@@ -251,22 +263,22 @@ public final class ExtractionPool {
                     return future.get(POLL.toNanos(), TimeUnit.NANOSECONDS);
                 } catch (TimeoutException stillGoing) {
                     if (!wanted.getAsBoolean()) {
-                        giveUp(future, state);
+                        giveUp(future, state, ended);
                         throw new ExtractionBusyException("The file was not read to its end: its result is not wanted any more");
                     }
                     if (state.get() == RUNNING) {
                         if (System.nanoTime() - startedAt.get() > runNanos) {
-                            giveUp(future, state);
+                            giveUp(future, state, ended);
                             throw new UnreadableDocumentException("This file took too long to read. Split it into smaller files and upload those.");
                         }
                     } else if (System.nanoTime() - submittedAt > wait.toNanos() && state.compareAndSet(QUEUED, WITHDRAWN)) {
-                        giveUp(future, state);
+                        giveUp(future, state, ended);
                         throw new ExtractionBusyException("Every thread that reads files stayed busy for " + wait.toSeconds() + " s");
                     }
                 }
             }
         } catch (InterruptedException e) {
-            giveUp(future, state);
+            giveUp(future, state, ended);
             Thread.currentThread().interrupt();
             throw new ExtractionBusyException("Interrupted while a file was read");
         } catch (ExecutionException e) {
@@ -285,8 +297,11 @@ public final class ExtractionPool {
     }
 
     /** Interrupts the work, or takes it out of the queue if it never started. */
-    private void giveUp(Future<?> future, AtomicInteger state) {
+    private void giveUp(Future<?> future, AtomicInteger state, Runnable ended) {
         state.compareAndSet(QUEUED, WITHDRAWN);
+        if (state.get() == WITHDRAWN) {
+            ended.run();
+        }
         future.cancel(true);
         if (future instanceof Runnable queued) {
             executor.remove(queued);

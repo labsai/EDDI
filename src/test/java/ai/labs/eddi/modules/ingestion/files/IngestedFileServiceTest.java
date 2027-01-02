@@ -221,6 +221,24 @@ class IngestedFileServiceTest {
     }
 
     @Test
+    @DisplayName("a client that hung up while its file waited for a slot is noticed before the file is read")
+    void clientGoneDuringTheWait() {
+        var read = new AtomicBoolean();
+        var asked = new AtomicInteger();
+        var file = new IngestedFileService.IncomingFile("a.txt", 4, () -> {
+            read.set(true);
+            return "text".getBytes(StandardCharsets.UTF_8);
+        });
+
+        var outcome = service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file), Set.of(), 1024L, null,
+                () -> asked.incrementAndGet() == 1);
+
+        assertTrue(outcome.busy());
+        assertFalse(read.get());
+        assertEquals(1, service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("b.txt", 10))).accepted().size());
+    }
+
+    @Test
     @DisplayName("an upload is checked on an extraction thread, not on the request's")
     void filesAreCheckedOnExtractionThreads() {
         List<String> threads = new ArrayList<>();
@@ -283,7 +301,7 @@ class IngestedFileServiceTest {
 
             @Override
             public Instant instant() {
-                return calls.getAndIncrement() < 3 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+                return calls.getAndIncrement() < 4 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
             }
         };
 
