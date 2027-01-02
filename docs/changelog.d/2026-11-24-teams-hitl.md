@@ -81,3 +81,6 @@ Teams integration, built on `ChatHitlNotices`.
 - **Only this card's record is deleted** when a card cannot be posted, so a newer card for the same pause keeps working.
 - **A store that fails while a card is being posted no longer loses it.** The card was recorded first, so one short
   database error left a record without a card, and every later message found "already posted".
+- **The user's chat no longer shows the approver's ids.** Found by the live test on running instances (2027-01-02): the
+  outcome read "Approved by teams:<app>:<tenant>:<object id>". It now says "an approver in Teams"; the card in the
+  approval conversation names the person, and the audit record keeps the ids.

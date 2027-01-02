@@ -158,9 +158,14 @@ public class TeamsHitlResumeObserver {
     /**
      * The decider's id as plain text: Teams renders the message as Markdown with
      * HTML, and the id comes from another system, so everything but the characters
-     * of an id, a name or a mail address is left out.
+     * of an id, a name or a mail address is left out. A Teams user is recorded by
+     * app, tenant and object id only, which says nothing to the reader and is not
+     * theirs to see; the approval card names them.
      */
     static String decider(String decidedBy) {
+        if (decidedBy.startsWith("teams:")) {
+            return "an approver in Teams";
+        }
         String plain = decidedBy.replaceAll("[^\\p{L}\\p{M}\\p{N} ._:@+'-]", " ").replaceAll(" {2,}", " ").trim();
         return plain.length() <= MAX_DECIDER_LENGTH ? plain : plain.substring(0, MAX_DECIDER_LENGTH);
     }

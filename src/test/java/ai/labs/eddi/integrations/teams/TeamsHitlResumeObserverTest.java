@@ -278,6 +278,7 @@ class TeamsHitlResumeObserverTest {
     @DisplayName("a decider's id cannot carry markup into the message")
     void deciderIsPlainText() {
         assertEquals("jane_doe@example.org", TeamsHitlResumeObserver.decider("jane_doe@example.org"));
+        assertEquals("an approver in Teams", TeamsHitlResumeObserver.decider("teams:app-1:tenant-1:object-1"), "no internal ids in a chat");
         assertEquals("at Bob at click https: evil.example",
                 TeamsHitlResumeObserver.decider("<at>Bob</at> [click](https://evil.example)"));
     }
