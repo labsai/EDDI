@@ -64,7 +64,7 @@ Citations are not part of it (see below).
 - Mutation checks on every new behavioural test: 22 Java mutants with a no-op control, all killed (the Postgres
   `FIND` mutant only once the test class was recompiled too, since the constant is inlined), and three UI mutants on
   the Manager checkbox, all killed.
-- No local subagent review yet; it is due before this branch is pushed.
+- Live test on running instances (2027-01-02): 39 of 39 checks on MongoDB and on PostgreSQL, against a fake Teams service.
 - Manager: `npm run typecheck`, `i18n:check`, eslint on the changed files, the new `teams-settings.test.tsx`.
 
 ### Rebased onto main and review fixes (2026-12-17)
