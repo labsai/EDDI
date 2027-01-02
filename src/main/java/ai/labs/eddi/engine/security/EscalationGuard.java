@@ -40,19 +40,24 @@ import java.util.Set;
  * Two rules, two pairs of lists:
  * <ul>
  * <li>{@link #GUARDED_TOOLS} and {@link #GUARDED_PATHS} — channel integrations
- * and senders, approvals, shares, secrets, connections: <b>never</b>, whoever
- * approves;</li>
- * <li>{@link #CONFIG_TOOLS} and {@link #CONFIG_PATHS} — agent configuration and
- * deployment: only when a person approved that very call through the HITL
- * tool-approval gate. In the engine that is {@link ApprovedCallScope}, bound
- * around exactly the approved execution; across an HTTP hop to EDDI's own API
- * the sender says so in {@link TurnOrigin#APPROVED_HEADER}, which it sets
- * itself and strips from every other request a tainted turn sends.</li>
+ * and senders, approvals, shares, secrets, connections, spending limits:
+ * <b>never</b>, whoever approves;</li>
+ * <li>{@link #CONFIG_TOOLS} and {@link #CONFIG_PATHS} — agent configuration,
+ * deployment and the administration of this deployment: only when a person
+ * approved that very call through the HITL tool-approval gate. In the engine
+ * that is {@link ApprovedCallScope}, bound around exactly the approved
+ * execution; across an HTTP hop to EDDI's own API the sender says so in
+ * {@link TurnOrigin#APPROVED_HEADER}, which it sets itself and strips from
+ * every other request a tainted turn sends.</li>
  * </ul>
  * <b>Extending it:</b> a new control tool goes into {@link #GUARDED_TOOLS}, a
  * new control endpoint into {@link #GUARDED_PATHS}, a new configuration store
  * into {@link #CONFIG_PATHS}. Names of tools that do not exist yet are listed
- * on purpose, so the tool cannot ship unguarded.
+ * on purpose, so the tool cannot ship unguarded. Neither list has to be
+ * remembered: {@code EscalationGuardEndpointCoverageTest} fails for a
+ * state-changing endpoint only an admin or editor may call, and
+ * {@code EscalationGuardMcpParityTest} for a tool of that tier, that is neither
+ * here nor listed there as reachable with a reason.
  */
 public final class EscalationGuard {
 
@@ -79,7 +84,12 @@ public final class EscalationGuard {
             "accept_team_handoff", "decline_team_handoff",
             // team budget caps (McpTeamBudgetTools): a cap raised from a mail's turn is a
             // spending decision nobody approved, and it applies at once
-            "adjust_team_budget", "transfer_team_budget");
+            "adjust_team_budget", "transfer_team_budget",
+            // the other spending controls (McpSpendControlTools): a stricter value applies
+            // at once, and a withdrawn proposal is a decision about it
+            "update_tenant_quota", "update_model_prices", "withdraw_spend_control_change",
+            // channel integrations, the parts that are not the integration document
+            "register_discord_commands", "run_email_self_test");
 
     /**
      * EDDI's own control endpoints a tainted turn may never write to. Segments are
@@ -89,7 +99,11 @@ public final class EscalationGuard {
      */
     public static final List<List<String>> GUARDED_PATHS = List.of(
             List.of("channelstore", "channels", "**"),
+            // Discord: re-registers an integration's slash commands with its bot token.
+            List.of("channelstore", "discord", "**"),
             List.of("agents", "*", "resume", "**"),
+            // The admin reset to READY: it drops a pending approval.
+            List.of("agents", "*", "state", "$"),
             List.of("groups", "*", "conversations", "*", "approve", "**"),
             List.of("groups", "*", "conversations", "*", "human-input", "**"),
             // Oversight: sample verdicts, earned autonomy, the analytics rebuild and
@@ -104,8 +118,17 @@ public final class EscalationGuard {
             List.of("groupstore", "groups", "*", "workspace", "handoffs", "*", "decline", "**"),
             // Team budget caps: the PUT of this month's cap.
             List.of("groupstore", "groups", "*", "budget", "**"),
+            // ... moving money between teams, the tenants' quotas and their counted usage,
+            // the prices every cost is computed with, and the per-tool cost and rate-limit
+            // counters.
+            List.of("administration", "team-budgets", "**"),
+            List.of("administration", "quotas", "**"),
+            List.of("administration", "model-prices", "**"),
+            List.of("llm", "tools", "**"),
             // Who may use a resource: shares, share requests, visibility, space, owner.
             List.of("descriptorstore", "descriptors", "*", "shares", "**"),
+            // Report links: each one opens an agent's health report to whoever holds it.
+            List.of("agents", "*", "health", "reports", "**"),
             // Secrets: values, grants to agents, rotation, reset — tenant and space.
             List.of("secretstore", "**"),
             List.of("spacestore", "secrets", "**"),
@@ -139,16 +162,22 @@ public final class EscalationGuard {
             "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger",
             // group configurations (McpGroupTools)
             "create_group", "update_group", "delete_group", "create_group_from_template",
+            // prompt snippets (McpPromptSnippetTools): part of other agents' prompts
+            "create_prompt_snippet", "update_prompt_snippet", "delete_prompt_snippet",
+            // running conversations moved to another agent version, an agent's health
+            // profile, an alert taken off the list, a user's data erased
+            "upgrade_conversations", "update_agent_health_profile", "acknowledge_alert_event", "delete_user_data",
             // dynamic agents (CreateSubAgentTool, TeardownAgentTool): a created agent is
             // deployed, and a retained one outlives the discussion
             "createsubagent", "retainagent");
 
     /**
-     * Configuration endpoints, under the same rule as {@link #CONFIG_TOOLS}: a
-     * tainted turn's write is refused unless a person approved the call. The syntax
-     * is that of {@link #GUARDED_PATHS}, plus {@code $}: the path ends there. The
-     * v5 store names are listed too, because the sending side sees the path before
-     * {@code LegacyPathRewriteFilter} rewrites it.
+     * Configuration and administration endpoints, under the same rule as
+     * {@link #CONFIG_TOOLS}: a tainted turn's write is refused unless a person
+     * approved the call. The syntax is that of {@link #GUARDED_PATHS}, plus
+     * {@code $}: the path ends there. The v5 store names are listed too, because
+     * the sending side sees the path before {@code LegacyPathRewriteFilter}
+     * rewrites it.
      * <p>
      * A team's workspace (backlog, handoffs, lessons) is not configuration: what a
      * tainted turn writes there is tainted itself ({@code SharedTaskList}), not
@@ -180,8 +209,36 @@ public final class EscalationGuard {
             List.of("administration", "*", "deploy", "**"),
             List.of("administration", "*", "undeploy", "**"),
             List.of("administration", "agents", "**"),
+            List.of("administration", "*", "upgradeconversations", "**"),
             // import and sync write every kind of document at once
-            List.of("backup", "import", "**"));
+            List.of("backup", "import", "**"),
+            // a resource's name and description (the shares below it are guarded)
+            List.of("descriptorstore", "descriptors", "*", "$"),
+            List.of("testsuitestore", "**"),
+            // what watches the agents: health profiles, alert rules and their events
+            List.of("agents", "*", "health", "profile", "**"),
+            List.of("alerts", "rules", "**"),
+            List.of("alerts", "events", "**"),
+            // a team's evidence verdicts and outcomes: stored without the origin taint,
+            // and read by later discussions and by the approval analytics
+            List.of("groupstore", "groups", "*", "evidence", "**"),
+            List.of("groupstore", "groups", "*", "outcomes", "**"),
+            // the administration of this deployment
+            List.of("administration", "branding", "**"),
+            List.of("administration", "cluster", "**"),
+            List.of("administration", "coordinator", "**"),
+            List.of("administration", "operator", "**"),
+            List.of("administration", "orphans", "**"),
+            List.of("administration", "update-check", "**"),
+            List.of("auditstore", "checkpoints", "**"),
+            // users' data and conversations in bulk, and which conversation a user gets
+            List.of("admin", "gdpr", "**"),
+            List.of("admin", "gdpr-subject", "**"),
+            List.of("conversationstore", "conversations", "$"),
+            List.of("conversationstore", "conversations", "end", "$"),
+            List.of("conversationstore", "conversations", "end-inactive", "$"),
+            List.of("userconversationstore", "**"),
+            List.of("usermemorystore", "memories", "slack", "**"));
 
     /** Methods that cannot change anything; never refused. */
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
@@ -191,14 +248,14 @@ public final class EscalationGuard {
 
     /** The refusal a tainted turn gets for a guarded tool or endpoint. */
     public static final String REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started may not "
-            + "change channel integrations or their sender lists, nor decide approvals. An administrator can do this in the Manager.";
+            + "change channel integrations or their sender lists, credentials, sharing or spending limits, nor decide approvals. An administrator can do this in the Manager.";
 
     /**
      * The refusal a tainted turn gets for an unapproved configuration write
      * ({@link #CONFIG_TOOLS}, {@link #CONFIG_PATHS}).
      */
     public static final String CONFIG_REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started may "
-            + "not change agent configuration, prompts, triggers or deployments unless a person approves that call. Gate the tool with a "
+            + "not change agent configuration, prompts, triggers, deployments or administration settings unless a person approves that call. Gate the tool with a "
             + "tool approval (hitlConfig.toolApprovals), or make the change in the Manager.";
 
     private EscalationGuard() {

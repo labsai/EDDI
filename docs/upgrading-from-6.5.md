@@ -969,6 +969,15 @@ answers would go unchecked, and refuses to deploy an agent whose `toolCallGuardr
 read the workspace of a team that holds a correction task. Use these only once every
 node runs 6.8, and take them out of use before a rollback.
 
+### Email-started turns are refused more administration endpoints
+
+*Affects agents an email integration reaches, when an HTTP call or MCP tool of theirs administers this deployment.* A
+turn a mail started can no longer change quotas, model prices, team budget transfers, cost counters or Discord commands
+at all, and needs a person's [approval](email-integration.md#a-mail-cannot-change-its-own-rules) for the other
+administration endpoints (branding, cluster, alert rules, GDPR, prompt snippets, a resource's name and description, …).
+Saving an email integration is refused when a target agent holds one of the newly guarded tools or calls by name. The
+check looks at the path, not the host, so a call to another system with the same path is refused at runtime too.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |
