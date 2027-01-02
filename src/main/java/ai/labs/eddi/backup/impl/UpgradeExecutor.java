@@ -1898,6 +1898,10 @@ public class UpgradeExecutor {
             // left the workflow's earlier extensions created and unattached on every retry.
             sourceConnectionAccess.requireMayUseAll(rag);
         }
+        if (apiCallVaultPlacementGuard != null) {
+            // For the same reason: the create checks it again on what it stores.
+            apiCallVaultPlacementGuard.requireNone(content);
+        }
     }
 
     private URI createNewWorkflow(WorkflowSourceData sourceWf, Set<String> selectedSourceIds, Outcome outcome) {

@@ -20,6 +20,9 @@
   of an `Authorization` scheme, or the whole value of a query parameter with a credential name. The body, the URL path,
   other headers and parameters, and a reference inside longer text are refused, after `${vars:…}` expansion and before the vault is asked for the value.
   A tool call that needs approval is refused at the gate, not after somebody approved it.
+  The permission is read again after the value, so a secret restricted in between is not sent. A retry that is refused does not hide the
+  result of the attempt that was sent.
+- A secret whose new value could not be stored after `sendAsData` was taken away answers with `sendAsDataWithdrawn: true`.
 - The entries of a model's `customHeaders` and `customQueryParams` are judged the same way, at save and when the model is
   built. An OpenRouter key in `X-Title` would be shown as the app's name, in a task as in an httpcall.
 - `setup-api` refuses an `apiAuthHeader` that is no credential header before it vaults `apiAuth`.

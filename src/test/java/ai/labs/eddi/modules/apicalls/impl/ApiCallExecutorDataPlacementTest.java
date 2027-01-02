@@ -5,7 +5,9 @@
 package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
 import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.configs.apicalls.model.RetryApiCallInstruction;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -44,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -74,6 +77,7 @@ class ApiCallExecutorDataPlacementTest {
     private IHttpClient httpClient;
     private IConversationMemory memory;
     private IRequest request;
+    private IResponse response;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -113,7 +117,7 @@ class ApiCallExecutorDataPlacementTest {
         memory = mock(IConversationMemory.class);
         when(memory.getCurrentStep()).thenReturn(mock(IWritableConversationStep.class));
         request = mock(IRequest.class);
-        IResponse response = mock(IResponse.class);
+        response = mock(IResponse.class);
         when(httpClient.newRequest(any(URI.class), any())).thenReturn(request);
         when(request.send()).thenReturn(response);
         when(request.toMap()).thenReturn(new HashMap<>());
@@ -342,6 +346,50 @@ class ApiCallExecutorDataPlacementTest {
 
         verify(request).setBodyEntity(eq("{\"password\":\"" + VALUE + "\"}"), any(), any());
         verify(request).send();
+    }
+
+    @Test
+    @DisplayName("a secret restricted while its value is read is not sent on the permission it had before")
+    void restrictedWhileItIsRead() throws Exception {
+        given("provider-key", true, "api.example.com");
+        when(secretResolver.resolveValue(any(), any())).thenAnswer(inv -> {
+            given("provider-key", false, "api.example.com");
+            return VALUE;
+        });
+
+        assertRefused(post("/token", "client_secret=${vault:provider-key}"), "the request body", "provider-key");
+    }
+
+    @Test
+    @DisplayName("a retry that would send the secret as data is not sent, and the attempt that was sent stays the result")
+    void refusedRetryKeepsTheSentResult() throws Exception {
+        Request config = post("/items", null);
+        config.setHeaders(new LinkedHashMap<>(Map.of("X-Api-Key", "{prefix}${vault:provider-key}")));
+        var retry = new RetryApiCallInstruction();
+        retry.setMaxRetries(1);
+        retry.setExponentialBackoffDelayInMillis(1);
+        retry.setRetryOnHttpCodes(List.of(200));
+        var postResponse = new HttpPostResponse();
+        postResponse.setRetryApiCallInstruction(retry);
+        ApiCall call = new ApiCall();
+        call.setName("x");
+        call.setSaveResponse(true);
+        call.setResponseObjectName("items");
+        call.setFireAndForget(false);
+        call.setRequest(config);
+        call.setPostResponse(postResponse);
+        Map<String, Object> data = new HashMap<>(Map.of("prefix", ""));
+        when(request.send()).thenAnswer(inv -> {
+            data.put("prefix", "two words ");
+            return response;
+        });
+
+        Map<String, Object> result = executor.execute(call, memory, data, SERVER);
+
+        verify(request).send();
+        assertEquals("ok", result.get("body"));
+        String note = String.valueOf(result.get("retryNotSent"));
+        assertTrue(note.contains("was sent") && !note.contains("vault:"), note);
     }
 
     @Test

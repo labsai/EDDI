@@ -27,6 +27,8 @@ import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 import java.time.Instant;
@@ -248,6 +250,40 @@ class ApiCallVaultPlacementGuardTest {
         var expected = new Placement("tasks[0].modelCascade.steps[0].parameters",
                 new DataUse("header 'X-Title'", new SecretReference("default", "strict")));
         assertEquals(Map.of(llm.toString(), Set.of(expected)), guard("enforce").scan());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{#if a}${vault:strict}{/if}                                | false",
+            "{#if a}Bearer {/if}${vault:strict}                         | false",
+            "{#if a}${vault:strict}{#else}Bearer ${vault:strict}{/if}   | false",
+            "{#if a}{#if b}${vault:strict}{/if}{/if}                    | false",
+            "{#if a}{! note !}${vault:strict}{#else}anonymous{/if}      | false",
+            "{#if a}prefix-${vault:strict}{/if}                         | true",
+            "{#if a}${vault:strict}{#else}two words ${vault:strict}{/if} | true",
+            "{#if a}{#if b}prefix-{/if}${vault:strict}{/if}             | true",
+            "{#switch a}{#case 1}${vault:strict}{#case 2}x-${vault:strict}{/switch} | true",
+            "prefix-{#if a}${vault:strict}{/if}                         | true"})
+    @DisplayName("startup: a credential header is judged for what each branch of its template sends")
+    void inventoryOfBranches(String header, boolean data) {
+        var found = ApiCallVaultPlacementGuard.placements(with("/a", Map.of("X-Api-Key", header), Map.of()), value -> value);
+
+        assertEquals(data ? List.of(new DataUse("header 'X-Api-Key'", new SecretReference("default", "strict"))) : List.of(),
+                found.stream().map(Placement::use).toList());
+    }
+
+    @Test
+    @DisplayName("startup: a variable may hold the whole customHeaders object of a model")
+    void inventoryOfModelsThroughAVariable() {
+        var task = new LlmConfiguration.Task();
+        task.setType("openai");
+        task.setParameters(Map.of("customHeaders", "${vars:hdrs}"));
+
+        var found = ApiCallVaultPlacementGuard.placements(new LlmConfiguration(List.of(task)),
+                value -> value.replace("${vars:hdrs}", "{\"X-Title\":\"${vault:strict}\",\"X-Api-Key\":\"${vault:strict}\"}"));
+
+        assertEquals(List.of(new DataUse("header 'X-Title'", new SecretReference("default", "strict"))),
+                found.stream().map(Placement::use).toList());
     }
 
     @Test

@@ -195,6 +195,9 @@ public class RestSecretStore implements IRestSecretStore {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", e.getMessage())).build();
         }
 
+        // Whether this request took sendAsData away, and whether the ledger has it.
+        boolean withdrawn = false;
+        boolean withdrawalRecorded = true;
         try {
             var ref = new SecretReference(tenantId, keyName);
             String createWarning = null;
@@ -243,7 +246,9 @@ public class RestSecretStore implements IRestSecretStore {
             if (exists && Boolean.FALSE.equals(body.sendAsData())) {
                 // Taken away before the new value is stored, so that value is never
                 // there with a permission this request withdraws.
-                recorded = writeSendAsData(ref, false).recorded();
+                withdrawalRecorded = writeSendAsData(ref, false).recorded();
+                withdrawn = true;
+                recorded = withdrawalRecorded;
             }
             ISecretProvider.GrantWrite write;
             try {
@@ -304,7 +309,13 @@ public class RestSecretStore implements IRestSecretStore {
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to store secret: " + sanitize(tenantId) + "/" + sanitize(keyName), e);
-            return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to store secret")).build();
+            var failed = new LinkedHashMap<String, Object>();
+            failed.put("error", "Failed to store secret");
+            if (withdrawn) {
+                failed.put("sendAsDataWithdrawn", true);
+            }
+            addAuditWarning(failed, withdrawalRecorded);
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(failed).build();
         }
     }
 

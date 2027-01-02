@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,10 +42,70 @@ public record TemplateOutline(String text, boolean sections, boolean mayAddQuery
         return !sections && text.indexOf(VALUE) < 0;
     }
 
+    /** Most pieces of a template {@link #branches} looks at. */
+    private static final int MAX_PIECES = 200;
+
+    /** Tags that begin another branch of the section they stand in. */
+    private static final Set<String> BRANCHES = Set.of("else", "case", "is");
+
+    /** A piece of the text between two section tags, and the branches it is in. */
+    private record Piece(List<Integer> path, String text) {
+        boolean isRenderedWith(Piece other) {
+            return path.size() <= other.path.size() && path.equals(other.path.subList(0, path.size()));
+        }
+    }
+
     public static TemplateOutline of(String template) {
+        return scan(template, new ArrayList<>());
+    }
+
+    /**
+     * The texts a template with sections can render to, as outlines: for every
+     * piece of it, that piece with everything around it that is rendered whenever
+     * it is. Sections that stand side by side are not combined.
+     */
+    static List<String> branches(String template) {
+        List<Piece> pieces = new ArrayList<>();
+        scan(template, pieces);
+        if (pieces.size() > MAX_PIECES) {
+            pieces = pieces.subList(0, MAX_PIECES);
+        }
+        Set<String> texts = new LinkedHashSet<>();
+        for (Piece piece : pieces) {
+            var text = new StringBuilder();
+            for (Piece other : pieces) {
+                if (other.isRenderedWith(piece)) {
+                    text.append(other.text);
+                }
+            }
+            texts.add(text.toString());
+        }
+        return List.copyOf(texts);
+    }
+
+    /** The branches the text after the section tag {@code tag} is in. */
+    private static List<Integer> pathAfter(String tag, List<Integer> path, int id) {
+        List<Integer> next = new ArrayList<>(path);
+        boolean closes = tag.startsWith("/");
+        boolean continues = !closes && BRANCHES.contains(tag.substring(1).strip().split("\\s", 2)[0]);
+        if (!closes && tag.endsWith("/")) {
+            return next; // {#include x /} has no content
+        }
+        if ((closes || continues) && !next.isEmpty()) {
+            next.removeLast();
+        }
+        if (!closes) {
+            next.add(id);
+        }
+        return next;
+    }
+
+    private static TemplateOutline scan(String template, List<Piece> pieces) {
         if (template == null) {
             return new TemplateOutline("", false, false);
         }
+        List<Integer> path = List.of();
+        int from = 0;
         var text = new StringBuilder(template.length());
         boolean sections = false;
         boolean mayAddQuery = false;
@@ -73,6 +137,9 @@ public record TemplateOutline(String text, boolean sections, boolean mayAddQuery
                 char kind = template.charAt(i + 1);
                 if (kind == '#' || kind == '/') {
                     sections = true;
+                    pieces.add(new Piece(path, text.substring(from)));
+                    from = text.length();
+                    path = pathAfter(template.substring(i + 1, end - 1).strip(), path, pieces.size());
                 } else if (kind != '@') {
                     text.append(VALUE);
                     mayAddQuery |= template.substring(i, end).replace("?:", "").indexOf('?') >= 0;
@@ -80,6 +147,7 @@ public record TemplateOutline(String text, boolean sections, boolean mayAddQuery
                 i = end;
             }
         }
+        pieces.add(new Piece(path, text.substring(from)));
         return new TemplateOutline(text.toString(), sections, mayAddQuery);
     }
 

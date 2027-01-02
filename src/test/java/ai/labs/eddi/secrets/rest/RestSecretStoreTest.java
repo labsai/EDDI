@@ -340,6 +340,24 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @DisplayName("a withdrawal that was written is reported when the new value could not be stored")
+    void storeSecret_withdrawalSurvivesAFailedStore() throws Exception {
+        givenSendAsData(true);
+        when(secretProvider.getStoredMetadata(any())).thenReturn(withSendAsData(true));
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenThrow(new ISecretProvider.SecretProviderException("down"));
+
+        Response failed = rest.storeSecret("default", "llm-api-key",
+                new IRestSecretStore.SecretRequest("value", "", List.of("*"), List.of("api.example.com"), false));
+        assertEquals(500, failed.getStatus());
+        assertEquals(Boolean.TRUE, entityOf(failed).get("sendAsDataWithdrawn"));
+
+        Response without = rest.storeSecret("default", "llm-api-key",
+                new IRestSecretStore.SecretRequest("value", "", List.of("*"), List.of("api.example.com"), null));
+        assertEquals(500, without.getStatus());
+        assertFalse(entityOf(without).containsKey("sendAsDataWithdrawn"));
+    }
+
+    @Test
     void updateGrant_tightens() throws Exception {
         givenSecretGrantedTo(List.of("agentOne", "agentTwo"));
 

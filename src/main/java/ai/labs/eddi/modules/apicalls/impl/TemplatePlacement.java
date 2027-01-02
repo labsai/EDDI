@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.CredentialPlacement.DataUse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /**
@@ -53,15 +54,25 @@ public final class TemplatePlacement {
     static List<DataUse> likelyHeader(String name, String template, UnaryOperator<String> expand, boolean model) {
         TemplateOutline outline = expanded(template, expand);
         return outline.sections() && CredentialPlacement.isCredentialHeaderName(name)
-                ? List.of()
+                ? branches(template, expand, value -> CredentialPlacement.inHeader(name, value, false))
                 : CredentialPlacement.inHeader(name, rendered(outline), !model && outline.isAuthorsText());
     }
 
     static List<DataUse> likelyQueryParam(String name, String template, UnaryOperator<String> expand) {
         TemplateOutline outline = expanded(template, expand);
         return outline.sections() && CredentialPlacement.isCredentialQueryName(name)
-                ? List.of()
+                ? branches(template, expand, value -> CredentialPlacement.inQueryParam(name, value))
                 : CredentialPlacement.inQueryParam(name, rendered(outline));
+    }
+
+    /**
+     * What each branch of a credential's template would send as data: the reference
+     * alone in one of them is the credential, with text beside it it is not.
+     */
+    private static List<DataUse> branches(String template, UnaryOperator<String> expand, Function<String, List<DataUse>> uses) {
+        String expanded = expand.apply(template);
+        return TemplateOutline.branches(expanded == null ? "" : expanded).stream()
+                .flatMap(text -> uses.apply(text.replace(TemplateOutline.VALUE, 'x')).stream()).distinct().toList();
     }
 
     static TemplateOutline expanded(String template, UnaryOperator<String> expand) {
@@ -77,17 +88,21 @@ public final class TemplatePlacement {
     /** {@link CredentialPlacement#inModelParameters}, as far as it is certain. */
     public static List<DataUse> certainInModel(Map<String, String> parameters) {
         List<DataUse> uses = new ArrayList<>();
-        entries(parameters, CredentialPlacement.CUSTOM_HEADERS).forEach((name, value) -> uses.addAll(certainHeader(name, value, true)));
-        entries(parameters, CredentialPlacement.CUSTOM_QUERY_PARAMS).forEach((name, value) -> uses.addAll(certainQueryParam(name, value)));
+        entries(parameters, CredentialPlacement.CUSTOM_HEADERS, UnaryOperator.identity())
+                .forEach((name, value) -> uses.addAll(certainHeader(name, value, true)));
+        entries(parameters, CredentialPlacement.CUSTOM_QUERY_PARAMS, UnaryOperator.identity())
+                .forEach((name, value) -> uses.addAll(certainQueryParam(name, value)));
         return uses;
     }
 
     /** {@link CredentialPlacement#inModelParameters}, as it will likely be. */
     public static List<DataUse> likelyInModel(Map<String, String> parameters, UnaryOperator<String> expand) {
         List<DataUse> uses = new ArrayList<>();
-        entries(parameters, CredentialPlacement.CUSTOM_HEADERS)
+        // A build expands the variables before it reads the JSON, and one may hold all
+        // of it.
+        entries(parameters, CredentialPlacement.CUSTOM_HEADERS, expand)
                 .forEach((name, value) -> uses.addAll(likelyHeader(name, value, expand, true)));
-        entries(parameters, CredentialPlacement.CUSTOM_QUERY_PARAMS)
+        entries(parameters, CredentialPlacement.CUSTOM_QUERY_PARAMS, expand)
                 .forEach((name, value) -> uses.addAll(likelyQueryParam(name, value, expand)));
         return uses;
     }
@@ -96,8 +111,9 @@ public final class TemplatePlacement {
      * The entries whose name is no template. None when the parameter is not a JSON
      * object before it is rendered: then only run time can tell.
      */
-    private static Map<String, String> entries(Map<String, String> parameters, String parameter) {
-        String json = parameters == null ? null : parameters.get(parameter);
+    private static Map<String, String> entries(Map<String, String> parameters, String parameter, UnaryOperator<String> expand) {
+        String configured = parameters == null ? null : parameters.get(parameter);
+        String json = configured == null ? null : expand.apply(configured);
         Map<String, String> entries = json == null ? null : CredentialPlacement.jsonEntries(json);
         if (entries == null) {
             return Map.of();

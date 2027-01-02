@@ -440,7 +440,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         try {
                             built = buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationPropertiesOf(memory),
                                     secretContextOf(memory), guard);
-                        } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
+                        } catch (ToolArgumentBodyEscaper.ArgumentRefusedException | VaultDataPlacement.DataPlacementException refused) {
                             if (sentResult == null) {
                                 // The first attempt: nothing was sent, and the refusal is the answer.
                                 throw refused;
@@ -448,12 +448,18 @@ public class ApiCallExecutor implements IApiCallExecutor {
                             // A retry, after an attempt that was sent and may have taken effect
                             // (its response is in the template data the retry renders). That
                             // attempt's outcome stands; the retry is reported as not sent.
-                            ToolArgumentBodyEscaper.countRefusal(refused);
-                            LOGGER.warnf("ApiCall (%s): retry %d not sent, its arguments were refused: %s", LogSanitizer.sanitize(call.getName()),
+                            String reason;
+                            if (refused instanceof ToolArgumentBodyEscaper.ArgumentRefusedException argument) {
+                                ToolArgumentBodyEscaper.countRefusal(argument);
+                                reason = argument.getMessage();
+                            } else {
+                                reason = "A secret may not be sent where the retry would have put it. The server log has the details.";
+                            }
+                            LOGGER.warnf("ApiCall (%s): retry %d not sent, it was refused: %s", LogSanitizer.sanitize(call.getName()),
                                     amountOfExecutions, LogSanitizer.sanitize(refused.getMessage()));
                             result.putAll(sentResult);
                             result.put("retryNotSent", "Attempt " + (amountOfExecutions + 1) + " (a retry) was NOT sent; this result is "
-                                    + "from attempt " + amountOfExecutions + ", which was sent. " + refused.getMessage());
+                                    + "from attempt " + amountOfExecutions + ", which was sent. " + reason);
                             if (sentFailureInTemplateData) {
                                 if (sentError != null) {
                                     templateDataObjects.put(errorObjectName, sentError);
@@ -1989,6 +1995,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             throws ITemplatingEngine.TemplateEngineException {
 
         Request requestConfig = call.getRequest();
+        var sentAsData = new ArrayList<CredentialPlacement.DataUse>();
         var targetDestination = targetDestination(targetServerUrl, requestConfig.getPath().trim());
         rejectTemplatedAuthority(targetDestination);
         // The only host a ${context:…} header may go to: the configuration's own
@@ -1998,7 +2005,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in URL
         targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
                 memory);
-        requireSendable(CredentialPlacement.inUrl(targetUriStr), call, targetServerUrl);
+        requireSendable(CredentialPlacement.inUrl(targetUriStr), sentAsData, call, targetServerUrl);
         targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
@@ -2017,7 +2024,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
-        requireSendable(CredentialPlacement.inBody(requestBody), call, targetServerUrl);
+        requireSendable(CredentialPlacement.inBody(requestBody), sentAsData, call, targetServerUrl);
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
@@ -2130,8 +2137,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // URL or body already resolved is in the set before this header is
             // reached, so a header reusing it added nothing and went unflagged.
             boolean headerReferencesVault = SecretReference.scanner().containsReference(headerValue);
-            requireSendable(CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()), call,
-                    targetServerUrl);
+            requireSendable(CredentialPlacement.inHeader(headerName, headerValue, TemplateOutline.of(headers.get(headerName)).isAuthorsText()),
+                    sentAsData, call, targetServerUrl);
             headerValue = resolveSecrets(headerValue, resolvedSecrets, "header '" + headerName + "'");
             if (headerReferencesVault) {
                 // A vault ${secret} was substituted into this header.
@@ -2265,7 +2272,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in query params
             qpValue = resolveGuardedVariables(queryParams.get(queryParam), qpValue, "query parameter '" + queryParam + "'",
                     templateDataObjects, conversationProperties, memory);
-            requireSendable(CredentialPlacement.inQueryParam(queryParam, qpValue), call, targetServerUrl);
+            requireSendable(CredentialPlacement.inQueryParam(queryParam, qpValue), sentAsData, call, targetServerUrl);
             qpValue = resolveSecrets(qpValue, resolvedSecrets, "query parameter '" + queryParam + "'");
             // A token in a query string leaks via access logs and proxies.
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
@@ -2291,12 +2298,25 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (vaultHostAllowlist != null) {
             vaultHostAllowlist.requireAllowed(resolvedSecrets.vaultReferences(), targetUri.toString(), "API call '" + call.getName() + "'");
         }
+        // Again for what is sent as data, like the host list after the values were
+        // read: a secret replaced and restricted between the first check and the read
+        // must not go out on the permission its old value had.
+        requirePermission(sentAsData, call, targetServerUrl);
         return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
                 Map.copyOf(callerResolvedQueryParams));
     }
 
-    /** Asked before the references concerned are resolved. */
-    private void requireSendable(List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl) {
+    /**
+     * Asked before the references concerned are resolved; {@code sentAsData}
+     * collects them for the check after that.
+     */
+    private void requireSendable(List<CredentialPlacement.DataUse> uses, List<CredentialPlacement.DataUse> sentAsData, ApiCall call,
+                                 String targetServerUrl) {
+        sentAsData.addAll(uses);
+        requirePermission(uses, call, targetServerUrl);
+    }
+
+    private void requirePermission(List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl) {
         if (vaultDataPlacement != null) {
             vaultDataPlacement.requirePermission(sentAsData, "API call '" + call.getName() + "'", targetServerUrl);
         }

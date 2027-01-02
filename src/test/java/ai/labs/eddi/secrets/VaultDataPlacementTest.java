@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -141,9 +142,11 @@ class VaultDataPlacementTest {
         assertDoesNotThrow(() -> body(new VaultDataPlacement(provider, "warn"), "${vault:k}"));
         verify(provider).getMetadata(any());
 
-        ISecretProvider untouched = mock(ISecretProvider.class);
-        assertDoesNotThrow(() -> body(new VaultDataPlacement(untouched, "off"), "${vault:k}"));
-        verify(untouched, never()).getMetadata(any());
+        clearInvocations(provider);
+        assertDoesNotThrow(() -> body(new VaultDataPlacement(provider, "off"), "${vault:k}"));
+        verify(provider, never()).getMetadata(any());
+        // The same secret is refused where the rule is on.
+        assertThrows(DataPlacementException.class, () -> body(new VaultDataPlacement(provider, "enforce"), "${vault:k}"));
     }
 
     @ParameterizedTest

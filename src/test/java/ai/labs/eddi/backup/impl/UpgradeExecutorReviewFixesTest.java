@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.AgentSourceData;
@@ -44,6 +45,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -440,6 +442,43 @@ class UpgradeExecutorReviewFixesTest {
         verify(wfStore, never()).create(any());
         verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new workflow whose later httpcalls would send a restricted secret as data creates none of its extensions")
+    void refusedLaterHttpCallsLeaveNoOrphans() throws Exception {
+        var guard = mock(ApiCallVaultPlacementGuard.class);
+        executor.useApiCallVaultPlacementGuard(guard);
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var refused = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("{\"llm\":1}"), eq(LlmConfiguration.class))).thenReturn(refused);
+        doThrow(new BadRequestException("sent as data")).when(guard).requireNone(same(refused));
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+
+        WorkflowConfiguration config = ragWorkflow();
+        config.getWorkflowSteps().addAll(llmWorkflow(LLM_ID).getWorkflowSteps());
+        var refs = WorkflowExtensions.scan(config);
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>();
+        extensions.put(refs.get(0).key(), new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}"));
+        extensions.put(refs.get(1).key(), new ExtensionSourceData("src-llm", "LLM", "langchain", "eddi://ai.labs.llm", "{\"llm\":1}"));
+        givenAgentWith(new ArrayList<>());
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, extensions)));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
     }
 
     @Test
