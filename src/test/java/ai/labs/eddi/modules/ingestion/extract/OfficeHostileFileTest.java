@@ -17,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -274,6 +275,43 @@ class OfficeHostileFileTest {
         var limits = ExtractionLimits.defaults().withVisibleTextOnly(true);
         assertEquals("visible", new WordTextExtractor().extract(fixture("hid1.docx"), limits).strip());
         assertThrows(UnreadableDocumentException.class, () -> new WordTextExtractor().extract(fixture("hid300.docx"), limits));
+    }
+
+    @Test
+    @DisplayName("styles that cannot be read hide nothing, so the whole file is refused when hidden text must stay out")
+    void unreadableStyles() {
+        String word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        String document = "<w:document xmlns:w=\"" + word + "\"><w:body><w:p><w:r><w:t>visible</w:t></w:r><w:r><w:rPr><w:rStyle w:val=\"H\"/></w:rPr>"
+                + "<w:t> HIDDEN</w:t></w:r></w:p></w:body></w:document>";
+        String styles = "<w:styles xmlns:w=\"" + word + "\"><w:style w:type=\"character\" w:styleId=\"H\"><w:rPr><w:vanish/></w:rPr></w:style>";
+        String relationships = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"a\" "
+                + "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"%s\"/>";
+        String named = relationships.formatted("styles.xml");
+        ExtractionLimits all = ExtractionLimits.defaults().withVisibleTextOnly(false);
+        ExtractionLimits visible = all.withVisibleTextOnly(true);
+        var extractor = new WordTextExtractor();
+
+        Map<String, String> good = Map.of("word/document.xml", document, "word/styles.xml", styles + "</w:styles>", "word/_rels/document.xml.rels",
+                named + "</Relationships>");
+        assertEquals("visible", extractor.extract(OfficeFixtures.zip(good), visible).strip());
+
+        Map<String, String> changes = Map.of("word/styles.xml", styles + "</w:style>", "word/_rels/document.xml.rels", named + "</Relationship>");
+        for (Map.Entry<String, String> damaged : changes.entrySet()) {
+            Map<String, String> parts = new HashMap<>(good);
+            parts.put(damaged.getKey(), damaged.getValue());
+            refusedOnlyWhenHiding(extractor, parts, visible, all);
+        }
+        Map<String, String> elsewhere = new HashMap<>(good);
+        elsewhere.put("word/_rels/document.xml.rels", relationships.formatted("nope.xml") + "</Relationships>");
+        refusedOnlyWhenHiding(extractor, elsewhere, visible, all);
+    }
+
+    private static void refusedOnlyWhenHiding(WordTextExtractor extractor, Map<String, String> parts, ExtractionLimits visible,
+                                              ExtractionLimits all) {
+        byte[] file = OfficeFixtures.zip(parts);
+        var refusal = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(file, visible));
+        assertTrue(refusal.getMessage().contains("hidden"), refusal.getMessage());
+        assertEquals("visible HIDDEN", extractor.extract(file, all).strip());
     }
 
     @Test

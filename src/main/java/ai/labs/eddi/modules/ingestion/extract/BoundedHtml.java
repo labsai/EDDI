@@ -21,7 +21,8 @@ import java.io.UncheckedIOException;
  * <p>
  * How much a tree takes has little to do with how long the file is: 5 MB of
  * ordinary page take about 25 MB, 5 MB of {@code
- * <p>
+ *
+<p>
  * x} about 170, and a page with its pictures inlined hardly more than itself.
  * So neither the length nor a count of tags is the limit, but what the parser
  * has allocated, which is nearly all live. It is asked each time the parser
@@ -45,6 +46,11 @@ public final class BoundedHtml {
      *             when the page takes too long or too much memory to parse
      */
     public static Document parse(String html, ExtractionBudget budget) {
+        return parse(html, "", budget);
+    }
+
+    /** As {@link Jsoup#parse(String, String)}. */
+    public static Document parse(String html, String baseUri, ExtractionBudget budget) {
         return Parser.htmlParser().parseInput(new StringReader(html) {
             private final Guard guard = new Guard(budget);
 
@@ -53,7 +59,7 @@ public final class BoundedHtml {
                 guard.check();
                 return super.read(target, offset, Math.min(length, STEP));
             }
-        }, "");
+        }, baseUri);
     }
 
     /**

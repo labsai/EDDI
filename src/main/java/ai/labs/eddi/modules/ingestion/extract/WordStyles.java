@@ -120,9 +120,10 @@ final class WordStyles {
                 }
             }
         } catch (XMLStreamException e) {
-            // Not well-formed. A file over a limit is refused instead: taken for one
-            // without styles, it would have text read that its styles hide.
-            return NONE;
+            // Taken for a document without styles, it would have text read that they
+            // hide, and Word opens no such file either.
+            throw new UnreadableDocumentException("The styles of this Word document are damaged, so it cannot be told which of its text is "
+                    + "hidden. Open it in Word, save it again and upload that.", e);
         }
         return new WordStyles(styles, defaultStyles, defaults);
     }

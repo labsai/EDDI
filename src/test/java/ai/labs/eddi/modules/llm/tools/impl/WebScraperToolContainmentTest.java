@@ -151,7 +151,7 @@ class WebScraperToolContainmentTest {
     void parseDeadline() throws Exception {
         servePage();
         HtmlToMarkdownConverter slow = mock(HtmlToMarkdownConverter.class);
-        when(slow.convert(anyString(), anyString(), anyInt())).thenAnswer(invocation -> {
+        when(slow.convert(anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
             release.await(10, TimeUnit.SECONDS);
             return "late";
         });
@@ -182,7 +182,7 @@ class WebScraperToolContainmentTest {
         servePage();
         CountDownLatch finished = new CountDownLatch(1);
         HtmlToMarkdownConverter slowOnce = mock(HtmlToMarkdownConverter.class);
-        when(slowOnce.convert(anyString(), anyString(), anyInt())).thenAnswer(invocation -> {
+        when(slowOnce.convert(anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
             // Ignores the interrupt, like jsoup evaluating a selector does.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (release.getCount() > 0 && System.nanoTime() < deadline) {
@@ -216,7 +216,7 @@ class WebScraperToolContainmentTest {
         servePage();
         CountDownLatch entered = new CountDownLatch(1);
         HtmlToMarkdownConverter blocking = mock(HtmlToMarkdownConverter.class);
-        when(blocking.convert(anyString(), anyString(), anyInt())).thenAnswer(invocation -> {
+        when(blocking.convert(anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
             entered.countDown();
             release.await(10, TimeUnit.SECONDS);
             return "done";

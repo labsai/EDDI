@@ -11,6 +11,9 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.Profile;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
+import ai.labs.eddi.modules.ingestion.extract.BoundedHtml;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -19,7 +22,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
-import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
@@ -259,7 +261,8 @@ public class WebScraperTool {
             // dump, which dropped page titles living in <article><header><h1> and
             // merged adjacent blocks into single words. The converter keeps the
             // structure an LLM can actually use — headings, lists, tables, code.
-            return page.annotate(parseBounded(() -> htmlToMarkdownConverter.convert(page.html(), page.baseUri(), MAX_EXTRACTED_CHARACTERS)));
+            return page.annotate(
+                    parseBounded(() -> htmlToMarkdownConverter.convert(page.html(), page.baseUri(), MAX_EXTRACTED_CHARACTERS, parseBudget())));
 
         } catch (ToolFailureException e) {
             throw e;
@@ -286,7 +289,7 @@ public class WebScraperTool {
             FetchedPage page = fetchUrl(url);
             // The base URI is where the page was served (after redirects): without it
             // abs:href is empty for every relative link and the tool reported "No links".
-            Elements links = parseBounded(() -> Jsoup.parse(page.html(), page.baseUri()).select("a[href]"));
+            Elements links = parseBounded(() -> parseHtml(page).select("a[href]"));
 
             StringBuilder result = new StringBuilder();
             result.append("Links found on ").append(url).append(":\n\n");
@@ -342,7 +345,7 @@ public class WebScraperTool {
             int hasCount = countHas(cssSelector);
             int ownTextPredicates = hasCount > 0 ? countOwnTextPredicates(cssSelector) : 0;
             Elements elements = parseBounded(() -> {
-                Document doc = Jsoup.parse(page.html(), page.baseUri());
+                Document doc = parseHtml(page);
                 if (hasCount > 0 && hasCount * hasScanWork(doc) > MAX_HAS_SCAN_WORK) {
                     return TOO_DEEP_FOR_HAS;
                 }
@@ -881,7 +884,7 @@ public class WebScraperTool {
             LOGGER.debugf("Extracting metadata from URL: %s", sanitize(url));
 
             FetchedPage page = fetchUrl(url);
-            Document doc = parseBounded(() -> Jsoup.parse(page.html(), page.baseUri()));
+            Document doc = parseBounded(() -> parseHtml(page));
 
             StringBuilder result = new StringBuilder();
             result.append("Metadata for ").append(url).append(":\n\n");
@@ -934,6 +937,18 @@ public class WebScraperTool {
     }
 
     /**
+     * What a page may take to parse, in time and memory. Made on the thread that
+     * parses: a page of five megabytes can become a tree of two hundred.
+     */
+    private ExtractionBudget parseBudget() {
+        return ExtractionBudget.after(Duration.ofMillis(parseTimeoutMs), "page");
+    }
+
+    private Document parseHtml(FetchedPage page) {
+        return BoundedHtml.parse(page.html(), page.baseUri(), parseBudget());
+    }
+
+    /**
      * Runs CPU-bound parsing on {@link #parsePool} under the parse deadline.
      *
      * @throws ToolFailureException
@@ -978,6 +993,9 @@ public class WebScraperTool {
             throw interrupted;
         } catch (ExecutionException failed) {
             Throwable cause = failed.getCause();
+            if (cause instanceof UnreadableDocumentException tooMuch) {
+                throw new ToolFailureException("Error: " + tooMuch.getMessage());
+            }
             if (cause instanceof Exception e) {
                 throw e;
             }

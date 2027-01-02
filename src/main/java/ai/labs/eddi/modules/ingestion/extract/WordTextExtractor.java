@@ -49,6 +49,9 @@ public class WordTextExtractor implements DocumentTextExtractor {
         String pendingStyle = null;
         boolean inNumbering = false;
         String stylesPart = visibleOnly ? stylesPart(archive, document) : null;
+        if (stylesPart != null && !archive.has(stylesPart) && archive.has(OpenXmlPackage.relationshipsOf(document))) {
+            throw unknownStyles(null);
+        }
         WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart), budget) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
@@ -218,7 +221,11 @@ public class WordTextExtractor implements DocumentTextExtractor {
 
     /**
      * The document's styles: the part its relationships name, or the usual one when
-     * it has none. Null when they name none or cannot be read.
+     * it has none. Null when they name none.
+     *
+     * @throws UnreadableDocumentException
+     *             when it cannot be told: they are damaged, or name a part that is
+     *             not in the file
      */
     private static String stylesPart(OpenXmlPackage archive, String document) {
         String relationshipsPart = OpenXmlPackage.relationshipsOf(document);
@@ -230,8 +237,13 @@ public class WordTextExtractor implements DocumentTextExtractor {
                     .filter(relationship -> relationship.is("styles"))
                     .map(OpenXmlPackage.Relationship::target).findFirst().orElse(null);
         } catch (XMLStreamException e) {
-            return null;
+            throw unknownStyles(e);
         }
+    }
+
+    private static UnreadableDocumentException unknownStyles(Throwable cause) {
+        return new UnreadableDocumentException("This Word document does not say where its styles are, so it cannot be told which of its "
+                + "text is hidden. Open it in Word, save it again and upload that.", cause);
     }
 
     /** WordprocessingML, transitional and strict. */

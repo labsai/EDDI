@@ -15,6 +15,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What one extraction may hold, whatever is in the file: files that fill each
@@ -37,6 +38,7 @@ class ExtractionHeapTest {
 
         assertFalse(result.timedOut(), result.output());
         assertEquals(0, result.exitCode(), result.output());
-        assertEquals("OK files=9", result.lastLine(), result.output());
+        assertEquals("OK files=10", result.lastLine(), result.output());
+        assertTrue(result.output().contains("many-sheets.xlsx: read"), result.output());
     }
 }

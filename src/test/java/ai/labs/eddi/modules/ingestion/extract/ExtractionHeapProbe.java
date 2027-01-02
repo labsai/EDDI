@@ -9,6 +9,7 @@ import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -50,6 +51,7 @@ public final class ExtractionHeapProbe {
         Files.write(dir.resolve("large-tags.docx"), document(tag.append("/>").toString().repeat(7)));
         Files.writeString(dir.resolve("tiny-elements.html"), "<p>x".repeat(6_000_000));
         Files.writeString(dir.resolve("just-within.html"), "<p>some text here".repeat(200_000));
+        Files.write(dir.resolve("many-sheets.xlsx"), manySheets());
         Files.writeString(dir.resolve("plain.txt"), "\u0416" + "x".repeat(25_000_000));
     }
 
@@ -79,6 +81,33 @@ public final class ExtractionHeapProbe {
 
     private static byte[] document(String body) {
         return OfficeFixtures.zip(Map.of("word/document.xml", "<w:document xmlns:w=\"" + W + "\">" + body + "</w:document>"));
+    }
+
+    /** An ordinary if large workbook: 500 sheets with two tables each. */
+    private static byte[] manySheets() {
+        String relationships = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+        String type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        Map<String, String> parts = new LinkedHashMap<>();
+        StringBuilder sheets = new StringBuilder();
+        StringBuilder targets = new StringBuilder(relationships);
+        for (int i = 1; i <= 500; i++) {
+            sheets.append("<sheet name=\"Sheet ").append(i).append("\" r:id=\"rId").append(i).append("\"/>");
+            targets.append("<Relationship Id=\"rId").append(i).append("\" Type=\"").append(type).append("/worksheet\" Target=\"worksheets/sheet")
+                    .append(i).append(".xml\"/>");
+            parts.put("xl/worksheets/sheet" + i + ".xml", "<worksheet xmlns=\"" + S + "\"><sheetData><row r=\"1\"><c r=\"A1\"><v>" + i
+                    + "</v></c></row></sheetData></worksheet>");
+            StringBuilder tables = new StringBuilder(relationships);
+            for (int table = 1; table <= 2; table++) {
+                String name = "table" + i + "_" + table + ".xml";
+                tables.append("<Relationship Id=\"t").append(table).append("\" Type=\"").append(type).append("/table\" Target=\"../tables/")
+                        .append(name).append("\"/>");
+                parts.put("xl/tables/" + name, "<table xmlns=\"" + S + "\"/>");
+            }
+            parts.put("xl/worksheets/_rels/sheet" + i + ".xml.rels", tables + "</Relationships>");
+        }
+        parts.put("xl/workbook.xml", "<workbook xmlns=\"" + S + "\" xmlns:r=\"" + type + "\"><sheets>" + sheets + "</sheets></workbook>");
+        parts.put("xl/_rels/workbook.xml.rels", targets + "</Relationships>");
+        return OfficeFixtures.zip(parts);
     }
 
     private static byte[] workbook(String string, String row) {
