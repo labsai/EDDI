@@ -26,9 +26,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <em>version the conversation runs on</em>, read once per version and cached,
  * because versions are immutable.
  * <p>
- * A setting that could not be read is treated as off and is <em>not</em>
- * cached, so a store that blinked refuses ratings for that one request rather
- * than for half an hour.
+ * A setting that could not be read is <em>not</em> cached, so a store that
+ * blinked affects that one request rather than half an hour. Reads
+ * ({@link #ratingConfigOf}) treat it as off; writes
+ * ({@link #requireRatingConfig}) fail with a 500.
  */
 @ApplicationScoped
 public class ConversationRatingPolicy {

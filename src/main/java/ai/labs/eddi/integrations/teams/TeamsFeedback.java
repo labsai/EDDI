@@ -247,6 +247,15 @@ public class TeamsFeedback {
      * answered with an error then, so the user can try again.
      */
     void handleFeedback(String appId, String tenantId, Activity activity) {
+        try {
+            file(appId, tenantId, activity);
+        } catch (RuntimeException e) {
+            metrics.activity(TeamsMetrics.FEEDBACK_FAILED);
+            throw e;
+        }
+    }
+
+    private void file(String appId, String tenantId, Activity activity) {
         Instant clickedAt = clock.instant();
         JsonNode value = activity.raw().path("value");
         if (!ACTION_FEEDBACK.equals(text(value, "actionName"))) {

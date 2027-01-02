@@ -36,7 +36,7 @@ Citations are not part of it (see below).
   ignores expired rows itself, a Mongo TTL index and an hourly sweep (`TeamsReplyMaintenance`) remove them. The row
   names the owner, so `TeamsReplyMaintenance` is also the GDPR participant `teamsReplies` (erase, export).
 - **Metrics.** New outcomes on `eddi_teams_activities_total`: `feedback_recorded`, `feedback_refused`,
-  `feedback_not_owner`, `feedback_unknown_message`, `feedback_invalid`; the dashboard panel's description lists them
+  `feedback_not_owner`, `feedback_unknown_message`, `feedback_invalid`, `feedback_failed`; the dashboard panel's description lists them
   (split k8s copy regenerated).
 - **Docs.** `teams-integration.md` (new section "AI label and feedback buttons", the `aiLabel` key, two
   troubleshooting rows), `conversation-ratings.md` (Teams captures reply ratings now), `metrics.md`.
@@ -118,7 +118,12 @@ Citations are not part of it (see below).
   a click was handled counted as "not the owner", "ratings off" or "erased", and Teams was told the click had been
   taken. It is answered with an error now, so the user can click again. A rating over REST gets 500 instead of 409
   `RATING_DISABLED` in that case (`ConversationRatingPolicy.requireRatingConfig`).
-- A refused click no longer risks deleting the user's earlier rating.
+- A click that is refused, or that fails before the store is reached, no longer risks deleting the user's earlier rating:
+  `ConversationRatingWriter.rate` reports every failure of its checks as such, and only a failure of the store itself is
+  taken back.
+- Known limit: when the tombstones cannot be read after a write *and* taking the rating back fails too, a removal stays
+  owed until the next maintenance run (five minutes at most). A rating the same user gives for that reply over REST in
+  between is removed with it; one given in Teams is not.
 - **EDDI's own notices** ("produced no text", "was not stored") no longer carry the AI label or buttons.
 - A reply's row outlives the rating window by 30 days, because the window moves with the conversation's last activity.
 - The turn is matched on every key its snapshot shows, not only on the keys both have. Storing the row is tried three times.

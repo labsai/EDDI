@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.teams.feedback;
 
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
@@ -70,9 +71,9 @@ public class TeamsFeedbackErasureWriter implements AsyncErasureWriter {
      * Runs {@code write} unless the user or the conversation was erased, and takes
      * the row back when an erasure began meanwhile. A write that throws is checked
      * too: it may have reached the store. A write that <em>refuses</em> (a
-     * {@link WebApplicationException} or {@link ProcessingRestrictedException}, as
-     * the rating writer throws before it stores) is not: the row there, if any, is
-     * an older one.
+     * {@link WebApplicationException} or an exception of the processing
+     * restriction, as the rating writer throws before it stores) is not: the row
+     * there, if any, is an older one.
      *
      * @param capturedAt
      *            when the content arose, not when it is written
@@ -90,9 +91,13 @@ public class TeamsFeedbackErasureWriter implements AsyncErasureWriter {
                 requireErased(admission);
                 return;
             }
+            // An earlier attempt whose check failed may have left a removal of this row
+            // behind; its retry would delete what is stored now. Cleared first, so the
+            // retry cannot run between the write and the clearing.
+            guard.cancelPendingRemoval(NAME, rowId);
             try {
                 write.run();
-            } catch (WebApplicationException | ProcessingRestrictedException refused) {
+            } catch (WebApplicationException | ProcessingRestrictedException | ProcessingRestrictionUnavailableException refused) {
                 throw refused;
             } catch (RuntimeException e) {
                 guard.afterWrite(NAME, rowId, admission, () -> removeRow(rowId));
@@ -102,9 +107,6 @@ public class TeamsFeedbackErasureWriter implements AsyncErasureWriter {
                 requireErased(guard.beforeWrite(userId, eddiConversationId, capturedAt));
                 return;
             }
-            // An earlier attempt whose check failed may have left a removal of this row
-            // behind; its retry would delete what was just stored.
-            guard.cancelPendingRemoval(NAME, rowId);
             kept[0] = true;
         });
         return kept[0];

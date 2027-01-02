@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration.MessageRatingSetting
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -56,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -444,6 +446,27 @@ class TeamsFeedbackTest {
         verify(ratingStore, never()).upsert(any());
         assertEquals(0, count(TeamsMetrics.FEEDBACK_REFUSED));
         assertEquals(0, count(TeamsMetrics.FEEDBACK_NOT_OWNER));
+        assertEquals(3, count(TeamsMetrics.FEEDBACK_FAILED));
+    }
+
+    @Test
+    @DisplayName("an outage before the store is reached leaves the user's earlier rating alone, whatever the checks throw")
+    void outageBeforeTheStoreKeepsTheEarlierRating() throws Exception {
+        rememberLatestReply();
+        var click = click(USER, "like", null);
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenAnswer(inv -> {
+            tombstones.failReads = true;
+            throw new IllegalStateException("connection pool exhausted");
+        });
+        assertThrows(InternalServerErrorException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+
+        tombstones.failReads = false;
+        when(gdpr.isProcessingRestricted(OWNER)).thenAnswer(inv -> {
+            tombstones.failReads = true;
+            throw new ProcessingRestrictionUnavailableException("down", null);
+        });
+        assertThrows(ProcessingRestrictionUnavailableException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+        verify(ratingStore, never()).delete(any(), anyInt());
     }
 
     @Test

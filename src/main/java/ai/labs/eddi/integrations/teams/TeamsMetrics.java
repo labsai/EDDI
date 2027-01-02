@@ -27,7 +27,8 @@ import java.util.Locale;
  * de-duplication could not be checked)), and feedback clicks by what became of
  * them ({@code feedback_recorded}, {@code feedback_refused} (the rating checks
  * said no), {@code feedback_not_owner}, {@code feedback_unknown_message},
- * {@code feedback_invalid}).</li>
+ * {@code feedback_invalid}, {@code feedback_failed} (an outage kept it from
+ * being stored; answered with 503)).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -57,6 +58,8 @@ public class TeamsMetrics {
     public static final String FEEDBACK_NOT_OWNER = "feedback_not_owner";
     public static final String FEEDBACK_UNKNOWN_MESSAGE = "feedback_unknown_message";
     public static final String FEEDBACK_INVALID = "feedback_invalid";
+    /** Answered with 503: an outage kept the click from being stored. */
+    public static final String FEEDBACK_FAILED = "feedback_failed";
 
     private final MeterRegistry meterRegistry;
 

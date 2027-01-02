@@ -12,6 +12,7 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IRestConversationRating.RatingRequest;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.ConversationDescriptorMemo;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -111,9 +112,29 @@ public class ConversationRatingWriter {
      *
      * @return the stored rating, with its triage fields
      * @throws WebApplicationException
-     *             a {@link RatingErrors} status for every refusal
+     *             a {@link RatingErrors} status for every refusal, and a 500 when
+     *             the checks before the store could not be made. Any other
+     *             exception but those of the processing restriction comes from the
+     *             store itself, so only then may the rating have been written
      */
     public ConversationRating rate(String owner, String conversationId, int stepIndex, RatingRequest request) {
+        ConversationRating rating;
+        try {
+            rating = checked(owner, conversationId, stepIndex, request);
+        } catch (WebApplicationException | ProcessingRestrictedException | ProcessingRestrictionUnavailableException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check a rating of conversation %s: %s", sanitize(conversationId), sanitize(e.toString()));
+            throw new InternalServerErrorException("Could not check the rating", e);
+        }
+        ConversationRating stored = ratingStore.upsert(rating);
+        metrics.recordRating(stored);
+        announce(stored);
+        return stored;
+    }
+
+    /** Everything before the store: the rating to write, or the refusal. */
+    private ConversationRating checked(String owner, String conversationId, int stepIndex, RatingRequest request) {
         if (gdprComplianceService.isProcessingRestricted(owner)) {
             throw new ProcessingRestrictedException("Processing is restricted for this user (GDPR Art. 18)");
         }
@@ -149,13 +170,9 @@ public class ConversationRatingWriter {
         List<String> tags = validTags(config, request.tags());
         String comment = validComment(config, request.comment());
 
-        ConversationRating rating = new ConversationRating(null, conversationId, stepIndex, agentId, agentVersion,
+        return new ConversationRating(null, conversationId, stepIndex, agentId, agentVersion,
                 environmentOf(snapshot, descriptor), channelOf(request.channel()), owner, scale, request.score(),
                 RatingScales.normalize(scale, request.score()), tags, comment, null, null);
-        ConversationRating stored = ratingStore.upsert(rating);
-        metrics.recordRating(stored);
-        announce(stored);
-        return stored;
     }
 
     /**

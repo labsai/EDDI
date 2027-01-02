@@ -114,8 +114,8 @@ class TeamsFeedbackErasureTest {
         assertEquals(1, tombstones.pendingCount());
 
         tombstones.failReads = false;
-        assertTrue(writer.guarded(guard, USER, "conv-1", Instant.now(), "rating:conv-1|2", () -> {
-        }));
+        // Cleared before the write: a retry in between would delete the new row.
+        assertTrue(writer.guarded(guard, USER, "conv-1", Instant.now(), "rating:conv-1|2", () -> assertEquals(0, tombstones.pendingCount())));
         assertEquals(0, tombstones.pendingCount());
     }
 
