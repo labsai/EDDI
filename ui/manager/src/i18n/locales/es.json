@@ -5667,6 +5667,14 @@
     "autoCheckLocked": "Desactivado por la configuración de este despliegue (EDDI_UPDATE_CHECK_ENABLED=false). Elimina ese ajuste y reinicia para permitirlo.",
     "autoCheckAdminOnly": "Solo un administrador puede cambiar esto."
   },
+  "userSurvey": {
+    "title": "¿Cómo usa {{productName}}?",
+    "description": "{{productName}} no recopila datos de uso, así que solo sabemos quién lo usa si usted nos lo cuenta. La encuesta dura unos dos minutos y todas las preguntas son opcionales. Se abre en eddi.technology y este servidor no envía nada.",
+    "take": "Responder la encuesta",
+    "later": "Más tarde",
+    "never": "No volver a preguntar",
+    "link": "Cuéntenos cómo usa {{productName}}"
+  },
   "landing": {
     "hint": "Recordaremos tu elección y te llevaremos allí automáticamente la próxima vez.",
     "manager": {

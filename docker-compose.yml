@@ -40,6 +40,9 @@ services:
       # entirely, including the first check after the first boot; that also wins
       # over the switch on the Manager's Updates page.
       - "EDDI_UPDATE_CHECK_ENABLED=${EDDI_UPDATE_CHECK_ENABLED:-true}"
+      # The Manager's link to the EDDI user survey, shown to administrators after
+      # a week. EDDI sends nothing. false in .env never shows it.
+      - "EDDI_USER_SURVEY_ENABLED=${EDDI_USER_SURVEY_ENABLED:-true}"
       # Web search provider. DuckDuckGo needs no key; with brave and a key set
       # the websearch tool uses the Brave Search API. Brave without a key falls
       # back to DuckDuckGo (see docs/langchain.md).

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle } from "lucide-react";
+import { ArrowUpCircle, ExternalLink } from "lucide-react";
 import { UpdateCheckCard } from "@/components/shared/update-check-card";
+import { USER_SURVEY_URL } from "@/lib/api/user-survey";
 
 /**
  * "Is a newer EDDI out, and how do I get it?"
@@ -35,6 +36,21 @@ export function UpdatesPage() {
       </div>
 
       <UpdateCheckCard />
+
+      {/* The way back to the survey once its dashboard card is gone. */}
+      <p className="text-sm text-muted-foreground">
+        <a
+          href={USER_SURVEY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-2 hover:no-underline"
+          data-testid="updates-survey-link"
+        >
+          {t("userSurvey.link", "Tell us how you use {{productName}}")}
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          <span className="sr-only">({t("common.opensNewTab", "opens in new tab")})</span>
+        </a>
+      </p>
     </div>
   );
 }

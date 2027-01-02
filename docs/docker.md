@@ -250,6 +250,18 @@ EDDI looks for a newer release once a day and puts a notification in the adminis
 
 Administrators can also turn it off on the Manager's **Updates** page; that is stored in the database, so it survives restarts and applies to every node. A white-labelled deployment that has not set `eddi.branding.show-update-check` neither checks nor notifies. `eddi.update-check.interval` (default `24h`) changes the cadence.
 
+### User survey
+
+EDDI has no telemetry, so the people who make it do not know who uses it. From a week after an administrator first opened the Manager, its dashboard shows administrators a card that links to a short, voluntary survey at [eddi.technology/survey](https://eddi.technology/survey/).
+
+- **EDDI sends nothing.** The card is a plain link. The page opens only when an administrator clicks it, and the link carries no deployment data, not even the address of your EDDI (`noreferrer`).
+- **One answer per deployment.** Opening the survey or choosing **Don't ask again** removes the card for every administrator. **Later** hides it for 30 days. The answer is stored in EDDI's own database.
+- **Who sees it.** Administrators on the Manager dashboard only; never Workforce, the chat widget or a white-labelled deployment.
+
+| Variable                   | Default | Description |
+| -------------------------- | ------- | ----------- |
+| `EDDI_USER_SURVEY_ENABLED` | `true`  | `false` never shows the card. Compose passes it through from `.env`; the Helm chart sets it from `eddi.userSurvey.enabled` |
+
 ### AI Tools
 
 ```bash

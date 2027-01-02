@@ -84,7 +84,10 @@ type: application
 # change a value holding "$$" or "\$", or a backslash together with "${" (see the
 # helper's comment in _helpers.tpl). A blank or tab at the end of these and the
 # in-chart logins reaches EDDI now, and so do U+0085, U+2028 and U+2029.
-version: 3.3.3
+#
+# 3.4.0: eddi.userSurvey.enabled (default true) sets EDDI_USER_SURVEY_ENABLED,
+# the Manager's link to the EDDI user survey. Needs no change on upgrade.
+version: 3.4.0
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:

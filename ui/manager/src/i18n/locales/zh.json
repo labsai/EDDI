@@ -5613,6 +5613,14 @@
     "autoCheckLocked": "已被此部署的配置关闭（EDDI_UPDATE_CHECK_ENABLED=false）。删除该设置并重启后才能启用。",
     "autoCheckAdminOnly": "只有管理员可以更改此设置。"
   },
+  "userSurvey": {
+    "title": "您如何使用 {{productName}}？",
+    "description": "{{productName}} 不收集任何使用数据，因此只有您告诉我们，我们才知道谁在使用它。问卷大约需要两分钟，所有问题均为选填。问卷会在 eddi.technology 上打开，本服务器不会发送任何内容。",
+    "take": "参加问卷调查",
+    "later": "稍后",
+    "never": "不再询问",
+    "link": "告诉我们您如何使用 {{productName}}"
+  },
   "landing": {
     "hint": "我们会记住您的选择，下次自动带您前往。",
     "manager": {

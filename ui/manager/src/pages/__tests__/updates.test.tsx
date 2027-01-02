@@ -36,6 +36,14 @@ describe("UpdatesPage", () => {
     );
   });
 
+  it("keeps a link to the user survey that does not reveal this deployment", () => {
+    renderWithProviders(<UpdatesPage />);
+
+    const link = screen.getByTestId("updates-survey-link");
+    expect(link).toHaveAttribute("href", "https://eddi.technology/survey/");
+    expect(link.getAttribute("rel")?.split(" ")).toContain("noreferrer");
+  });
+
   it("says the title once — the card no longer repeats it", async () => {
     renderWithProviders(<UpdatesPage />);
 

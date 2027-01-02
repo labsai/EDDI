@@ -570,6 +570,10 @@ altogether. The shipped defaults cover
 
 `eddi.updateCheck.enabled` (default `true`) becomes `EDDI_UPDATE_CHECK_ENABLED`. The check — one anonymous request a day to `api.github.com`, and a notification for the administrators when a newer release exists — is on unless you set it to `false`, which stops it entirely, even the first check after the first start, and locks the switch on the Manager's Updates page. See [Docker → Update check](docker.md#update-check).
 
+### User survey (Helm)
+
+`eddi.userSurvey.enabled` (default `true`) becomes `EDDI_USER_SURVEY_ENABLED`. `false` never shows administrators the Manager's link to the EDDI user survey. EDDI sends nothing either way; see [Docker → User survey](docker.md#user-survey).
+
 ### Large uploads (Helm)
 
 PDFs above the ordinary 20 MB limit ([Large uploads](attachments-guide.md#large-uploads)) are off by default, and the chart then renders nothing for them. To accept PDFs up to 512 MiB:

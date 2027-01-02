@@ -79,7 +79,8 @@ class OrgEntryPointBindingTest {
      */
     private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestAuditCheckpoints",
             "RestBuildInfo",
-            "RestClusterAdmin", "RestCoordinatorAdmin", "RestDocs", "RestTenantQuota", "RestUpdateCheck");
+            "RestClusterAdmin", "RestCoordinatorAdmin", "RestDocs", "RestTenantQuota", "RestUpdateCheck",
+            "RestUserSurvey");
 
     private record Source(String name, String text) {
     }

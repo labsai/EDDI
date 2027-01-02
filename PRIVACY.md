@@ -93,6 +93,21 @@ For AI-orchestrated compliance workflows:
   protection
 - **PII-safe logging**: GDPR operations log pseudonyms, never raw user IDs
 
+## What EDDI Sends to Its Makers
+
+Nothing. EDDI has no telemetry and no usage statistics.
+
+- **Update check.** Once a day the server, and the Manager in an administrator's
+  browser, ask `api.github.com` for the latest release. GitHub sees the request as
+  any web server would; it carries nothing about your deployment's use. Switch it
+  off with `EDDI_UPDATE_CHECK_ENABLED=false`
+  ([details](docs/docker.md#update-check)).
+- **User survey.** After a week the Manager shows administrators a link to a
+  voluntary survey. EDDI sends nothing: the page opens only when someone clicks
+  the link, and the link does not reveal your deployment's address. What you enter
+  there is covered by the survey's own privacy notice. Hide the link with
+  `EDDI_USER_SURVEY_ENABLED=false` ([details](docs/docker.md#user-survey)).
+
 ## Third-Party Data Transfers (GDPR Art. 44-49)
 
 EDDI sends conversation content to configured LLM providers during AI

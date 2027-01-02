@@ -5613,6 +5613,14 @@
     "autoCheckLocked": "このデプロイの設定により無効化されています (EDDI_UPDATE_CHECK_ENABLED=false)。許可するには、この設定を削除して再起動してください。",
     "autoCheckAdminOnly": "この設定を変更できるのは管理者のみです。"
   },
+  "userSurvey": {
+    "title": "{{productName}} をどのように使っていますか？",
+    "description": "{{productName}} は利用データを収集しないため、どなたが使っているかは教えていただかないと分かりません。アンケートは約 2 分で、すべての質問が任意です。eddi.technology で開き、このサーバーからは何も送信されません。",
+    "take": "アンケートに答える",
+    "later": "後で",
+    "never": "今後表示しない",
+    "link": "{{productName}} の使い方を教えてください"
+  },
   "landing": {
     "hint": "選択内容を記憶し、次回は自動的にそちらへご案内します。",
     "manager": {

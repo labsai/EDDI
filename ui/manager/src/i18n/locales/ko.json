@@ -5613,6 +5613,14 @@
     "autoCheckLocked": "이 배포의 구성으로 꺼져 있습니다(EDDI_UPDATE_CHECK_ENABLED=false). 허용하려면 해당 설정을 제거하고 다시 시작하세요.",
     "autoCheckAdminOnly": "관리자만 변경할 수 있습니다."
   },
+  "userSurvey": {
+    "title": "{{productName}}를 어떻게 사용하고 계신가요?",
+    "description": "{{productName}}는 사용 데이터를 수집하지 않으므로, 알려 주셔야만 누가 사용하는지 알 수 있습니다. 설문은 약 2분이 걸리며 모든 질문은 선택 사항입니다. eddi.technology에서 열리고, 이 서버는 아무것도 전송하지 않습니다.",
+    "take": "설문 참여하기",
+    "later": "나중에",
+    "never": "다시 묻지 않기",
+    "link": "{{productName}}를 어떻게 사용하는지 알려 주세요"
+  },
   "landing": {
     "hint": "선택을 기억해 두었다가 다음에는 자동으로 이동해 드립니다.",
     "manager": {

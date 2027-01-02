@@ -68,7 +68,7 @@ class ManagerPermissionMapPinTest {
             Map.entry("conversations.purge", "IRestConversationStore#permanentlyDeleteEndedConversationLogs"),
             Map.entry("approvals.decide", "IRestAgentEngine#getApprovalStatus"),
             Map.entry("modelPrices.manage", "IRestModelPriceCatalog#replaceCatalog"),
-            Map.entry("updates.read", "IRestUpdateCheck#read"),
+            Map.entry("updates.read", "IRestUpdateCheck#read"), Map.entry("userSurvey.answer", "IRestUserSurvey#read"),
             Map.entry("teamBudgets.transfer", "IRestTeamBudgets#transfer"), Map.entry("hitl.analyticsRebuild", "IRestApprovalAnalytics#rebuild")));
 
     @Test
