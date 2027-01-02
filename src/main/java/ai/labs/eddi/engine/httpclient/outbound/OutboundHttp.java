@@ -752,8 +752,9 @@ public class OutboundHttp {
                                                    Duration hopTimeout, URI uri)
             throws IOException {
         long cap = mode.maxBytes();
+        Duration budget = mode.readBudget() != null ? mode.readBudget() : BoundedBodyReader.readBudget(hopTimeout);
         if (mode.onOverflow() == BodyMode.OnOverflow.TRUNCATE) {
-            return BoundedBodyReader.read(body, cap, hopTimeout, watchdog);
+            return BoundedBodyReader.readWithin(body, cap, budget, watchdog);
         }
         OptionalLong declared = contentLength(headers);
         if (declared.isPresent() && declared.getAsLong() > cap) {
@@ -761,8 +762,7 @@ public class OutboundHttp {
             throw new BodyTooLargeException(cap);
         }
         // One byte past the cap tells "exactly at the cap" from "over it".
-        BoundedBodyReader.Bounded bounded = BoundedBodyReader.read(body, cap == Long.MAX_VALUE ? cap : cap + 1, hopTimeout,
-                watchdog);
+        BoundedBodyReader.Bounded bounded = BoundedBodyReader.readWithin(body, cap == Long.MAX_VALUE ? cap : cap + 1, budget, watchdog);
         if (bounded.bytes().length > cap) {
             throw new BodyTooLargeException(cap);
         }

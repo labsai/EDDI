@@ -61,6 +61,15 @@ public final class BodyMode<T> {
         return new BodyMode<>(Kind.STRING, positive(maxBytes), Objects.requireNonNull(onOverflow), null, null);
     }
 
+    /**
+     * As {@link #string(long, OnOverflow)}, with the time the body may take from
+     * when the headers arrived. For a caller with a deadline of its own; without it
+     * the body gets a multiple of the request timeout.
+     */
+    public static BodyMode<String> string(long maxBytes, OnOverflow onOverflow, Duration readBudget) {
+        return new BodyMode<>(Kind.STRING, positive(maxBytes), Objects.requireNonNull(onOverflow), null, Objects.requireNonNull(readBudget));
+    }
+
     public static BodyMode<byte[]> bytes(long maxBytes, OnOverflow onOverflow) {
         return new BodyMode<>(Kind.BYTES, positive(maxBytes), Objects.requireNonNull(onOverflow), null, null);
     }
@@ -111,7 +120,10 @@ public final class BodyMode<T> {
         return target;
     }
 
-    Duration readBudget() {
+    /**
+     * The time the whole body may take, when the caller set one; otherwise null.
+     */
+    public Duration readBudget() {
         return readBudget;
     }
 

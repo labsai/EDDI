@@ -27,6 +27,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Locale;
@@ -101,6 +102,12 @@ public class TeamsActivityHandler {
     private final ChatThreadConversations threads;
     private final IConversationService conversationService;
     private final TeamsConnectorClient connector;
+    /**
+     * How long an unchanged conversation reference goes without being written
+     * again; it is rewritten once a day so its {@code updatedAt} stays meaningful.
+     */
+    static final Duration REFERENCE_REFRESH = Duration.ofDays(1);
+
     private final ITeamsConversationReferenceStore references;
     private final int requestTimeoutSeconds;
     private final TeamsMetrics metrics;
@@ -550,10 +557,21 @@ public class TeamsActivityHandler {
             return;
         }
         try {
-            references.delete(appId, activity.conversationId());
+            // The whole conversation: in a channel every thread has its own row.
+            references.deleteConversation(appId, activity.baseConversationId());
         } catch (RuntimeException e) {
-            LOGGER.warnf("[TEAMS] Could not delete the conversation reference: %s", e.getMessage());
+            LOGGER.warnf("[TEAMS] Could not delete the conversation references: %s", e.getMessage());
         }
+    }
+
+    /**
+     * Whether the stored reference already says what the activity would write. A
+     * missing user id never counts as a change: the store keeps the one it has.
+     */
+    private static boolean sameReference(TeamsConversationReference stored, Activity activity, String tenantId, String userId) {
+        return Objects.equals(stored.conversationType(), activity.conversationType()) && Objects.equals(stored.serviceUrl(), activity.serviceUrl())
+                && Objects.equals(stored.tenantId(), tenantId) && Objects.equals(stored.botId(), activity.recipientId())
+                && (userId == null || userId.equals(stored.userId()));
     }
 
     private void rememberConversation(String appId, String tenantId, Activity activity) {
@@ -565,8 +583,15 @@ public class TeamsActivityHandler {
                 ? TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId())
                 : null;
         try {
+            Instant now = Instant.ofEpochMilli(clock.getAsLong());
+            var stored = references.find(appId, activity.conversationId());
+            if (stored.isPresent() && sameReference(stored.get(), activity, tenantId, userId)
+                    && stored.get().updatedAt() != null && stored.get().updatedAt().plus(REFERENCE_REFRESH).isAfter(now)) {
+                // Nothing changed and the row is recent: no write on every message.
+                return;
+            }
             references.upsert(new TeamsConversationReference(appId, activity.conversationId(), activity.conversationType(),
-                    activity.serviceUrl(), tenantId, activity.recipientId(), userId, Instant.now()));
+                    activity.serviceUrl(), tenantId, activity.recipientId(), userId, now));
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Could not store the conversation reference: %s", e.getMessage());
         }

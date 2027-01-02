@@ -163,11 +163,14 @@ most three digits each, without leading zeros.
    whose text renders empty is replaced by a short "finished without a text reply" notice, so the user is not left
    waiting.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
-   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff, as is a connection that could not be made.
-   A connection lost after the request may have left is not retried, because Teams may have posted the message already;
-   the user is told to ask again if the answer is not there. The token comes from the connection
-   on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
-   it may go.
+   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff, as is a connection that could not be
+   made; a `Retry-After` is waited out in full, never cut short. A connection lost after the request may have left is not
+   retried, because Teams may have posted the message already; the user is told to ask again if the answer is not there.
+   Delivering one message — pacing, attempts and waits together — takes at most 60 seconds; a wait that would end
+   later is not started and that message is not posted (logged as a delivery failure). A long answer split into
+   several messages gets 60 seconds per message. Obtaining the token counts toward that time, but a slow sign-in
+   endpoint is cut off only by its own timeout. The token comes from the connection on every send, with the
+   activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where it may go.
 
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
 decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
@@ -182,7 +185,21 @@ is posted: the user sees the waiting notice again with their next message.
 Group-discussion targets are not supported in Teams yet. Being added to a conversation posts a short welcome.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
-sent later, such as the outcome of an approval. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
+sent later, such as the outcome of an approval: one row per chat, and in a channel one row per thread. A row is written when something in it changes, and
+otherwise at most once a day, not on every message. When the bot is removed from a conversation, all of its rows go,
+the channel's thread rows included. There is no expiry by age: a row stays until the bot is removed, so a channel with
+many threads keeps a row for each. A personal chat's record names its user and is removed with that user's data on a
+GDPR erasure.
+
+### Known limits
+
+- **An accepted activity can still be lost.** Once an activity has been answered 200, Teams does not send it again.
+  If the sender's identity proof then cannot be obtained (`identity_unverified`, Entra unreachable) or the node shuts
+  down while the activity is processed, nothing answers, and the user has to send the message again. Its
+  de-duplication key also stays until it expires (10 minutes), so a manual redelivery within that time is dropped.
+- **Some state is per node.** The pacing windows and the remembered proof of possession are kept on each node. In
+  cluster mode two nodes answering the same conversation pace independently, so Teams may answer 429 now and then;
+  that is retried as above. Each node also obtains its own proof from Entra after a restart.
 
 ## Settings
 

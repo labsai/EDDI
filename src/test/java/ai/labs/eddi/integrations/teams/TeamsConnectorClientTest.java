@@ -10,7 +10,9 @@ import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundTimeoutException;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -25,6 +27,10 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -125,7 +131,7 @@ class TeamsConnectorClientTest {
         // the
         // whole request (a TLS 1.2 renegotiation that fails), so it proves nothing.
         for (IOException lost : List.of(new IOException("Connection reset"), new HttpTimeoutException("request timed out"),
-                new IOException("send failed", new SocketException("Broken pipe")),
+                new OutboundTimeoutException("Body read timeout exceeded"), new IOException("send failed", new SocketException("Broken pipe")),
                 new SSLHandshakeException("Remote host terminated the handshake"))) {
             reset(http);
             when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(lost);
@@ -213,16 +219,111 @@ class TeamsConnectorClientTest {
             client.sendText(integration, SERVICE_URL, "a:" + i, null, "hi");
             assertTrue(sleeps.get(0) >= 10_000 && sleeps.get(0) <= 12_000, "waited " + sleeps);
         }
-        for (String asked : List.of("45", "9223372036854776")) {
+        // past the general backoff cap, but inside the delivery budget
+        sleeps.clear();
+        reset(http);
+        respondWithRetryAfter("45");
+        client.sendText(integration, SERVICE_URL, "a:x", null, "hi");
+        assertTrue(sleeps.get(0) >= 45_000 && sleeps.get(0) <= 54_000, "waited " + sleeps);
+    }
+
+    @Test
+    @DisplayName("a Retry-After past the delivery deadline gives up rather than retrying early; a huge value does not wrap")
+    void retryAfterPastTheDeadline() throws Exception {
+        // no jitter: a Retry-After past the budget must give up on its own, not because
+        // jitter adds to it
+        client.jitter = () -> 0;
+        for (String asked : List.of("61", "9223372036854776", "99999999999999999999",
+                DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(now.get() + 61_000).atZone(ZoneOffset.UTC)))) {
             sleeps.clear();
             reset(http);
             respondWithRetryAfter(asked);
-            client.sendText(integration, SERVICE_URL, "a:x", null, "hi");
-            // past the general backoff cap, and a huge value is capped at a minute, not
-            // wrapped to zero
-            long expected = "45".equals(asked) ? 45_000 : TeamsConnectorClient.MAX_RETRY_AFTER_SECONDS * 1000;
-            assertTrue(sleeps.get(0) >= expected && sleeps.get(0) <= expected * 6 / 5, asked + " waited " + sleeps);
+            assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:" + asked, null, "hi"));
+            assertTrue(sleeps.isEmpty(), asked + " slept " + sleeps);
+            verify(http, times(1)).send(any(), any());
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("waits and attempts together stay inside one delivery budget")
+    void oneBudgetPerActivity() throws Exception {
+        var limited = new OutboundResponse<>(429, "", Map.of("Retry-After", List.of("40")), URI.create(SERVICE_URL), List.of(), "", false);
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenReturn(limited, limited,
+                new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+        // 40 s fits the 60 s budget once; a second 40 s wait would end past it
+        assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+        assertEquals(1, sleeps.size(), "slept " + sleeps);
+        verify(http, times(2)).send(any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("each attempt's timeout is the shorter of the default and the budget left")
+    void attemptTimeoutShrinks() throws Exception {
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class)))
+                .thenReturn(new OutboundResponse<>(429, "", Map.of("Retry-After", List.of("46")), URI.create(SERVICE_URL), List.of(), "", false))
+                .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http, times(2)).send(request.capture(), any());
+        assertEquals(OutboundHttp.DEFAULT_REQUEST_TIMEOUT, request.getAllValues().get(0).timeoutOverride());
+        long left = 60_000 - sleeps.get(0);
+        assertEquals(Duration.ofMillis(left), request.getAllValues().get(1).timeoutOverride());
+        // The answer's body shares the same budget, with a second at least.
+        ArgumentCaptor<BodyMode<String>> mode = ArgumentCaptor.forClass(BodyMode.class);
+        verify(http, times(2)).send(any(), mode.capture());
+        assertEquals(Duration.ofSeconds(60).minus(OutboundHttp.DEFAULT_REQUEST_TIMEOUT), mode.getAllValues().get(0).readBudget());
+        assertEquals(Duration.ofMillis(TeamsConnectorClient.MIN_BODY_WAIT_MS), mode.getAllValues().get(1).readBudget());
+    }
+
+    @Test
+    @DisplayName("an HTTP-date Retry-After is a floor too; an unreadable one falls back to the computed backoff")
+    void retryAfterAsADate() throws Exception {
+        String inThirty = DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(now.get() + 30_000).atZone(ZoneOffset.UTC));
+        respondWithRetryAfter(inThirty);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        assertTrue(sleeps.get(0) >= 30_000 && sleeps.get(0) <= 36_000, "waited " + sleeps);
+        assertEquals(-1, TeamsConnectorClient.retryAfterMillis("soon", now.get()));
+        assertEquals(5_000, TeamsConnectorClient.retryAfterMillis("0000000000000000000005", now.get()), "leading zeros do not make it long");
+        assertEquals(0, TeamsConnectorClient.retryAfterMillis("0000000000000000000000", now.get()));
+        assertEquals(0, TeamsConnectorClient.retryAfterMillis("Thu, 01 Jan 1970 00:00:00 GMT", now.get()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the token fetch spends the same delivery budget as the attempt")
+    void tokenFetchSpendsTheBudget() throws Exception {
+        when(credentials.resolve(any(), any())).thenAnswer(inv -> {
+            now.addAndGet(50_000);
+            return new ResolvedCredential("Authorization", "Bearer t");
+        });
+        respond(200);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http).send(request.capture(), any());
+        assertEquals(Duration.ofSeconds(10), request.getValue().timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("a cyclic cause chain ends the search rather than looping")
+    void cyclicCauseChain() {
+        var a = new IOException("a");
+        var b = new IOException("b", a);
+        a.initCause(b);
+        assertTrue(RequestDelivery.mayHaveBeenAccepted(a));
+    }
+
+    @Test
+    @DisplayName("a pacing wait that would end past the deadline is refused, not started")
+    void pacingRespectsTheDeadline() {
+        for (int i = 0; i < 7; i++) {
+            client.pace("k");
+        }
+        assertThrows(TeamsDeliveryException.class, () -> client.pace("k", now.get() + 500));
+        assertTrue(sleeps.isEmpty());
+        client.pace("k", now.get() + 5_000);
+        assertEquals(1, sleeps.size());
     }
 
     @Test

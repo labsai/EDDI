@@ -122,6 +122,47 @@ class OutboundHttpTest {
     class Time {
 
         @Test
+        @DisplayName("a body with a read budget of its own is cut off at that, not at a multiple of the request timeout")
+        void bodyReadBudget() throws Exception {
+            // One byte every 20 ms, for about 20 s unless someone stops it.
+            InputStream slow = new InputStream() {
+                private int left = 1_000;
+
+                @Override
+                public int read() throws IOException {
+                    if (left-- <= 0) {
+                        return -1;
+                    }
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                    return 'x';
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws IOException {
+                    int next = read();
+                    if (next < 0) {
+                        return -1;
+                    }
+                    b[off] = (byte) next;
+                    return 1;
+                }
+            };
+            ScriptedEngine engine = new ScriptedEngine().respond(200, Map.of(), slow);
+            long start = System.nanoTime();
+            OutboundResponse<String> response = facade(engine).send(get(ORIGIN).build(),
+                    BodyMode.string(10_000, BodyMode.OnOverflow.TRUNCATE, Duration.ofMillis(200)));
+            long tookMs = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+            assertTrue(response.truncated());
+            assertTrue(tookMs < 10_000, "took " + tookMs + " ms");
+        }
+
+        @Test
         @DisplayName("a request with no timeout reaches the engine with the 15s default — never unbounded")
         void defaultHopTimeout() throws Exception {
             ScriptedEngine engine = new ScriptedEngine().respond(200, Map.of(), "ok");

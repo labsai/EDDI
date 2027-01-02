@@ -30,7 +30,9 @@ public final class RequestDelivery {
      * the server read the request.
      */
     public static boolean mayHaveBeenAccepted(Throwable failure) {
-        for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
+        // Bounded, so a cyclic chain of causes cannot loop.
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 16; depth++, t = t.getCause()) {
             if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException
                     || t instanceof HttpConnectTimeoutException) {
                 return false;
