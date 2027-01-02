@@ -33,7 +33,7 @@ export function showHiddenCharacters(text: string): string {
   });
 }
 
-const PICTOGRAPHIC_BEFORE = /\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]?$/u;
+const PICTOGRAPHIC_BEFORE = /\p{Extended_Pictographic}(?:\u{FE0F}|[\u{1F3FB}-\u{1F3FF}])?$/u;
 const PICTOGRAPHIC_AFTER = /^\p{Extended_Pictographic}/u;
 
 /** Whether the U+200D at `offset` joins two emoji (a family, a profession), which is ordinary text. */
