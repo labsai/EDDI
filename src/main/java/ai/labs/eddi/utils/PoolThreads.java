@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the owner of that conversation could read those lines through
  * {@code read_agent_logs}. Threads made here inherit none. Work that should log
  * under a conversation sets the MDC itself and clears it in a {@code finally}.
+ * The same goes for the org: this class makes threads and hands no work over,
+ * so whoever submits work wraps it with {@code OrgPropagation}.
  * <p>
  * A thread per task (a virtual-thread-per-task executor) needs none of this: it
  * lives as long as the work it inherited its context for.
