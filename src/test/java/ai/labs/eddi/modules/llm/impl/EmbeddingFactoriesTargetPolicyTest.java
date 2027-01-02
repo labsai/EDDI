@@ -246,7 +246,7 @@ class EmbeddingFactoriesTargetPolicyTest {
         @DisplayName("protection off: the metadata service is refused in its IPv6 and IPv4-mapped forms too")
         void offRefusesIpv6MetadataForms() {
             var factory = new EmbeddingStoreFactory(gvr, sr, OFF);
-            for (String host : new String[]{"::ffff:a9fe:a9fe", "fd00:ec2::254"}) {
+            for (String host : new String[]{"::ffff:a9fe:a9fe", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254"}) {
                 var e = assertThrows(IllegalArgumentException.class,
                         () -> factory.getOrCreate("kb-q-meta6", store("qdrant", Map.of("host", host)), SecretAccess.outsideAgentGrants("test")),
                         host);

@@ -150,6 +150,11 @@ class ApiCallTargetDeployCheckTest {
             var inPath = assertThrows(WorkflowConfigurationException.class,
                     () -> deploy(ssrfProtection, null, "https://93.184.216.34", "http://[fd00:ec2::254]/latest"));
             assertTrue(inPath.getMessage().contains("never allowed"), inPath.getMessage());
+            for (String host : new String[]{"[fd20:ce::254]", "[fd00:ec2::23]"}) {
+                var ipv6 = assertThrows(WorkflowConfigurationException.class,
+                        () -> deploy(ssrfProtection, host, "http://" + host, "/computeMetadata/v1/"), host);
+                assertTrue(ipv6.getMessage().contains("never allowed"), ipv6.getMessage());
+            }
         }
 
         @Test
