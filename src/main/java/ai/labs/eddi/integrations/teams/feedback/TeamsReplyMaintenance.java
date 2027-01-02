@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.teams.feedback;
 
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.integrations.teams.TeamsUserIdentity;
@@ -30,10 +31,12 @@ public class TeamsReplyMaintenance implements IGdprParticipant {
     private static final Logger LOGGER = Logger.getLogger(TeamsReplyMaintenance.class);
 
     private final ITeamsReplyStore store;
+    private final ErasureGuard erasureGuard;
 
     @Inject
-    public TeamsReplyMaintenance(ITeamsReplyStore store) {
+    public TeamsReplyMaintenance(ITeamsReplyStore store, ErasureGuard erasureGuard) {
         this.store = store;
+        this.erasureGuard = erasureGuard;
     }
 
     @Scheduled(every = "1h", delayed = "10m", identity = "teams-reply-retention")
@@ -54,12 +57,18 @@ public class TeamsReplyMaintenance implements IGdprParticipant {
 
     @Override
     public String name() {
-        return "teamsReplies";
+        return TeamsFeedbackErasureWriter.NAME;
     }
 
     @Override
     public long erase(String userId) {
-        return TeamsUserIdentity.isTeamsPrincipal(userId) ? store.deleteByUser(userId) : 0;
+        if (!TeamsUserIdentity.isTeamsPrincipal(userId)) {
+            return 0;
+        }
+        long deleted = store.deleteByUser(userId);
+        // No row left and no removal pending, or the step fails.
+        erasureGuard.verifyUserErased(TeamsFeedbackErasureWriter.NAME, userId, () -> store.countByUser(userId));
+        return deleted;
     }
 
     @Override

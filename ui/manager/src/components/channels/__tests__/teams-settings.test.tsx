@@ -7,8 +7,11 @@ describe("teams settings", () => {
   it("labels answers as AI-generated unless aiLabel is false", () => {
     const { rerender } = renderWithProviders(<TeamsPlatformFields platformConfig={{}} onChange={() => {}} />);
     expect((screen.getByTestId("teams-aiLabel") as HTMLInputElement).checked).toBe(true);
-    rerender(<TeamsPlatformFields platformConfig={{ aiLabel: "false" }} onChange={() => {}} />);
-    expect((screen.getByTestId("teams-aiLabel") as HTMLInputElement).checked).toBe(false);
+    // The backend reads the value trimmed and in any case, so the form must too.
+    for (const aiLabel of ["false", "FALSE", " False "]) {
+      rerender(<TeamsPlatformFields platformConfig={{ aiLabel }} onChange={() => {}} />);
+      expect((screen.getByTestId("teams-aiLabel") as HTMLInputElement).checked).toBe(false);
+    }
   });
 
   it("stores only the opt-out: unchecking writes false, checking removes the key", async () => {

@@ -4,18 +4,18 @@
  */
 package ai.labs.eddi.integrations.teams.feedback;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,8 +35,6 @@ import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
 @DefaultBean
 public class PostgresTeamsReplyStore implements ITeamsReplyStore {
 
-    private static final Logger LOGGER = Logger.getLogger(PostgresTeamsReplyStore.class);
-
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS teams_replies (
                 app_id VARCHAR(64) NOT NULL,
@@ -52,6 +50,8 @@ public class PostgresTeamsReplyStore implements ITeamsReplyStore {
 
     private static final String CREATE_USER_INDEX = "CREATE INDEX IF NOT EXISTS idx_teams_reply_user ON teams_replies (user_id)";
     private static final String CREATE_EXPIRY_INDEX = "CREATE INDEX IF NOT EXISTS idx_teams_reply_expires ON teams_replies (expires_at)";
+
+    private static final String CREATE_CONVERSATION_INDEX = "CREATE INDEX IF NOT EXISTS idx_teams_reply_eddi_conversation ON teams_replies (eddi_conversation_id)";
 
     static final String UPSERT = """
             INSERT INTO teams_replies
@@ -75,20 +75,23 @@ public class PostgresTeamsReplyStore implements ITeamsReplyStore {
 
     @Inject
     public PostgresTeamsReplyStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(CREATE_USER_INDEX);
-            statement.execute(CREATE_EXPIRY_INDEX);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamsReplyStore", statement -> {
+                statement.execute(CREATE_TABLE);
+                statement.execute(CREATE_USER_INDEX);
+                statement.execute(CREATE_EXPIRY_INDEX);
+                statement.execute(CREATE_CONVERSATION_INDEX);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.errorf(e, "Failed to create the teams_replies schema");
+            throw new IllegalStateException("Failed to create the teams_replies schema", e);
         }
     }
 
@@ -149,16 +152,50 @@ public class PostgresTeamsReplyStore implements ITeamsReplyStore {
 
     @Override
     public long deleteByUser(String userId) {
-        if (userId == null) {
-            return 0;
-        }
+        return userId == null ? 0 : delete("DELETE FROM teams_replies WHERE user_id = ?", userId);
+    }
+
+    @Override
+    public long countByUser(String userId) {
+        return userId == null ? 0 : count("SELECT count(*) FROM teams_replies WHERE user_id = ?", userId);
+    }
+
+    @Override
+    public void deleteMessage(String eddiConversationId, String messageId) {
+        delete("DELETE FROM teams_replies WHERE eddi_conversation_id = ? AND message_id = ?", eddiConversationId, messageId);
+    }
+
+    @Override
+    public long deleteByConversation(String eddiConversationId) {
+        return delete("DELETE FROM teams_replies WHERE eddi_conversation_id = ?", eddiConversationId);
+    }
+
+    @Override
+    public long countByConversation(String eddiConversationId) {
+        return count("SELECT count(*) FROM teams_replies WHERE eddi_conversation_id = ?", eddiConversationId);
+    }
+
+    private long delete(String sql, String... parameters) {
         createSchema();
-        try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement("DELETE FROM teams_replies WHERE user_id = ?")) {
-            statement.setString(1, userId);
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setString(i + 1, parameters[i]);
+            }
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Could not delete the Teams replies", e);
+        }
+    }
+
+    private long count(String sql, String parameter) {
+        createSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, parameter);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Could not count the Teams replies", e);
         }
     }
 
@@ -170,8 +207,7 @@ public class PostgresTeamsReplyStore implements ITeamsReplyStore {
             setUtc(statement, 1, Instant.now());
             return statement.executeUpdate();
         } catch (SQLException e) {
-            LOGGER.warnf(e, "Failed to delete expired Teams replies");
-            return 0;
+            throw new IllegalStateException("Could not delete the expired Teams replies", e);
         }
     }
 

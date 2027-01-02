@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.teams.feedback;
 
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
@@ -53,6 +55,7 @@ public class MongoTeamsReplyStore implements ITeamsReplyStore {
         replies.createIndex(Indexes.compoundIndex(Indexes.ascending(APP_ID), Indexes.ascending(CONVERSATION_ID), Indexes.ascending(MESSAGE_ID)),
                 new IndexOptions().name("idx_teams_reply_key").unique(true));
         replies.createIndex(Indexes.ascending(USER_ID), new IndexOptions().name("idx_teams_reply_user"));
+        replies.createIndex(Indexes.ascending(EDDI_CONVERSATION_ID), new IndexOptions().name("idx_teams_reply_eddi_conversation"));
         replies.createIndex(Indexes.ascending(EXPIRES_AT), new IndexOptions().name("idx_teams_reply_ttl").expireAfter(0L, TimeUnit.SECONDS));
     }
 
@@ -92,6 +95,31 @@ public class MongoTeamsReplyStore implements ITeamsReplyStore {
             return 0;
         }
         return replies.deleteMany(Filters.eq(USER_ID, userId)).getDeletedCount();
+    }
+
+    @Override
+    public long countByUser(String userId) {
+        return userId == null ? 0 : committed().countDocuments(Filters.eq(USER_ID, userId));
+    }
+
+    @Override
+    public void deleteMessage(String eddiConversationId, String messageId) {
+        replies.deleteMany(Filters.and(Filters.eq(EDDI_CONVERSATION_ID, eddiConversationId), Filters.eq(MESSAGE_ID, messageId)));
+    }
+
+    @Override
+    public long deleteByConversation(String eddiConversationId) {
+        return replies.deleteMany(Filters.eq(EDDI_CONVERSATION_ID, eddiConversationId)).getDeletedCount();
+    }
+
+    @Override
+    public long countByConversation(String eddiConversationId) {
+        return committed().countDocuments(Filters.eq(EDDI_CONVERSATION_ID, eddiConversationId));
+    }
+
+    /** For the erasure's verification: no lagging read may say "gone". */
+    private MongoCollection<Document> committed() {
+        return replies.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);
     }
 
     @Override

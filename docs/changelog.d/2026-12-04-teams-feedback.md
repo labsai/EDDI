@@ -15,8 +15,7 @@ Citations are not part of it (see below).
   when the agent version that answered takes reply ratings (`ratingConfig.messageRating.enabled`), so the agent
   designer decides. A click arrives as an `invoke` named `message/submitAction` (`actionName: "feedback"`,
   `actionValue.reaction` `like`/`dislike`, `actionValue.feedback` a JSON string with `feedbackText`); the webhook
-  answers `200 {}` at once and files it in the background, after the same tenant and connection-identity checks as a
-  message. Like is score 1, dislike 0, `channel: "teams"`.
+  answers `200 {}` once the rating is stored, after the same tenant and connection-identity checks as a message. Like is score 1, dislike 0, `channel: "teams"`.
 - **One place for rating checks: `ConversationRatingWriter`.** Everything `RestConversationRating.rate` checked after
   "who is rating" (live conversation, the version takes this kind of rating, window open, the step holds an agent reply,
   score/tags/comment valid, processing not restricted) and everything after (store, metrics, alert hook) moved into
@@ -33,7 +32,7 @@ Citations are not part of it (see below).
   answer is posted and taken only when that output is the turn's own; that is exactly what the rating check indexes
   (a test runs greeting + two turns through the real writer). Keyed by app,
   conversation (without a channel thread's `;messageid=`) and message id. A row is written only for an answer that
-  carried buttons, and expires with the agent's rating window, or after 30 days when the agent sets none; `find`
+  carried buttons, and expires 30 days after the agent's rating window; `find`
   ignores expired rows itself, a Mongo TTL index and an hourly sweep (`TeamsReplyMaintenance`) remove them. The row
   names the owner, so `TeamsReplyMaintenance` is also the GDPR participant `teamsReplies` (erase, export).
 - **Metrics.** New outcomes on `eddi_teams_activities_total`: `feedback_recorded`, `feedback_refused`,
@@ -105,3 +104,17 @@ Citations are not part of it (see below).
   base cannot use the table `teams_replies`, and both stores are on the list of those still to be routed per
   organisation, next to the Teams conversation references.
 - A click of a user whose processing is restricted is refused and counted instead of logged as an error.
+
+### Review fixes (2027-01-02)
+
+- **Erasure.** A reply's row, or a rating from a click, could be written just after the user's data was erased. Both
+  writes now go through `ErasureGuard` (`TeamsFeedbackErasureWriter`, an `AsyncErasureWriter`): refused after an erasure,
+  taken back when one began meanwhile, waited for by the drain barrier, and verified by the `teamsReplies` step.
+- **A click is stored before it is answered** (`TeamsActivityHandler.handleNow`), and a redelivered one is
+  de-duplicated like a message. Before, `200 {}` went out first, so a failed write was lost silently and two quick
+  clicks could be stored in the wrong order.
+- **EDDI's own notices** ("produced no text", "was not stored") no longer carry the AI label or buttons.
+- A reply's row outlives the rating window by 30 days, because the window moves with the conversation's last activity.
+- The turn is matched on every key its snapshot shows, not only on the keys both have. Storing the row is tried three times.
+- `PostgresTeamsReplyStore` creates its table through `PostgresSchema.runOnce` and reports a failure, like its siblings.
+- The Manager's checkbox reads `aiLabel` trimmed and in any case, as the backend does.

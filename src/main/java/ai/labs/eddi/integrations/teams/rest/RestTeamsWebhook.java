@@ -50,7 +50,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * 401 (403 for a key not endorsed for the channel) otherwise. A verified
  * activity is de-duplicated by (app id, conversation, activity id),
  * acknowledged with 200 at once, and processed in the background — the Bot
- * Connector expects a prompt answer and retries a delivery it saw fail.
+ * Connector expects a prompt answer and retries a delivery it saw fail. A
+ * feedback click is the exception: it is stored before it is acknowledged.
  *
  * @since 6.8.0
  */
@@ -151,21 +152,8 @@ public class RestTeamsWebhook {
         if (activity == null || !activity.isObject()) {
             return Response.status(400).build();
         }
-        if ("invoke".equals(text(activity, "type"))) {
-            // An invoke expects its answer in this response. A feedback click needs
-            // none beyond an empty object; it is filed in the background, and filing
-            // it twice is harmless (a rating replaces the earlier one).
-            if (TeamsFeedback.INVOKE_NAME.equals(text(activity, "name"))) {
-                try {
-                    handler.handleAsync(verification.appId(), activity);
-                } catch (RuntimeException e) {
-                    // Every processing slot is busy or the node is shutting down: Teams
-                    // tells the user the click did not go through, rather than a 500.
-                    LOGGER.debugf("Teams feedback click refused: %s", e.getMessage());
-                    return Response.status(503).build();
-                }
-                return Response.ok(Map.of(), MediaType.APPLICATION_JSON).build();
-            }
+        boolean invoke = "invoke".equals(text(activity, "type"));
+        if (invoke && !TeamsFeedback.INVOKE_NAME.equals(text(activity, "name"))) {
             return Response.ok().build();
         }
         String activityId = text(activity, "id");
@@ -193,15 +181,22 @@ public class RestTeamsWebhook {
             if (claimed != null) {
                 LOGGER.debugf("Duplicate Teams activity %s — skipping", sanitize(activityId));
                 metrics.activity(TeamsMetrics.DUPLICATE);
-                return Response.ok().build();
+                return accepted(invoke);
             }
         }
         try {
-            handler.handleAsync(verification.appId(), activity);
-        } catch (RuntimeException e) {
+            if (invoke) {
+                // A feedback click: the user is shown what this request answers, so the
+                // rating is stored before it does, and a later click cannot overtake it.
+                handler.handleNow(verification.appId(), activity);
+            } else {
+                handler.handleAsync(verification.appId(), activity);
+            }
+        } catch (Exception e) {
             // Nothing took the activity (every processing slot is busy, or the node is
-            // shutting down): release the key so a redelivery, perhaps on another
-            // node, is handled, not dropped as a duplicate.
+            // shutting down), or a click could not be stored: release the key so a
+            // redelivery, perhaps on another node, is handled, not dropped as a
+            // duplicate.
             if (key != null) {
                 try {
                     dedup.remove(key, Boolean.TRUE);
@@ -219,7 +214,12 @@ public class RestTeamsWebhook {
             }
             return Response.status(503).build();
         }
-        return Response.ok().build();
+        return accepted(invoke);
+    }
+
+    /** An invoke expects a body, empty or not; any other activity none. */
+    private static Response accepted(boolean invoke) {
+        return invoke ? Response.ok(Map.of(), MediaType.APPLICATION_JSON).build() : Response.ok().build();
     }
 
     private static String text(JsonNode node, String field) {

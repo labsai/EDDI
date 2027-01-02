@@ -105,26 +105,33 @@ class RestTeamsWebhookTest {
     }
 
     @Test
-    @DisplayName("a feedback invoke is answered with an empty object at once and handed on, every time it comes")
-    void feedbackInvoke() {
+    @DisplayName("a feedback invoke is stored before it is answered with an empty object; a redelivery is not stored again")
+    void feedbackInvoke() throws Exception {
         byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"message/submitAction\",\"id\":\"i1\",\"channelId\":\"msteams\","
                 + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"a:1\"}}").getBytes(StandardCharsets.UTF_8);
         when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
         var response = webhook.messages("Bearer x", invoke);
         assertEquals(200, response.getStatus());
         assertEquals(Map.of(), response.getEntity());
-        webhook.messages("Bearer x", invoke);
-        verify(handler, times(2)).handleAsync(eq(APP), any());
+        response = webhook.messages("Bearer x", invoke);
+        assertEquals(200, response.getStatus());
+        assertEquals(Map.of(), response.getEntity());
+        verify(handler, times(1)).handleNow(eq(APP), any());
+        verify(handler, never()).handleAsync(any(), any());
     }
 
     @Test
-    @DisplayName("a feedback click nothing could take is answered 503, not 500")
-    void busyFeedbackInvoke() {
+    @DisplayName("a feedback click that could not be taken or stored is answered 503, and may be sent again")
+    void busyFeedbackInvoke() throws Exception {
         byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"message/submitAction\",\"id\":\"i1\",\"channelId\":\"msteams\","
                 + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"a:1\"}}").getBytes(StandardCharsets.UTF_8);
         when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
-        doThrow(new RejectedExecutionException("busy")).when(handler).handleAsync(any(), any());
+        doThrow(new RejectedExecutionException("busy")).doThrow(new IllegalStateException("store down")).doNothing()
+                .when(handler).handleNow(any(), any());
         assertEquals(503, webhook.messages("Bearer x", invoke).getStatus());
+        assertEquals(503, webhook.messages("Bearer x", invoke).getStatus());
+        assertEquals(200, webhook.messages("Bearer x", invoke).getStatus());
+        verify(handler, times(3)).handleNow(any(), any());
     }
 
     @Test

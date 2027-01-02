@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
+import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
+import ai.labs.eddi.integrations.teams.feedback.TeamsFeedbackErasureWriter;
+import jakarta.ws.rs.InternalServerErrorException;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.CommentSettings;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.MessageRatingSettings;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig;
@@ -43,6 +49,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.Mockito.doThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -78,6 +86,9 @@ class TeamsFeedbackTest {
     private ITeamsReplyStore replies;
     private SimpleMeterRegistry registry;
     private TeamsFeedback feedback;
+    private final InMemoryErasureTombstoneStore tombstones = new InMemoryErasureTombstoneStore();
+    private TeamsFeedbackErasureWriter erasureWriter;
+    private ErasureGuard guard;
     private final GdprComplianceService gdpr = mock(GdprComplianceService.class);
     private ConversationDescriptor descriptor;
     private ConversationMemorySnapshot snapshot;
@@ -129,7 +140,13 @@ class TeamsFeedbackTest {
         registry = new SimpleMeterRegistry();
         var writer = new ConversationRatingWriter(descriptorStore, null, memoryStore, policy, ratingStore, gdpr,
                 new ConversationRatingMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
-        feedback = new TeamsFeedback(writer, replies, memoryStore, MAPPER, new TeamsMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
+        doAnswer(inv -> rows.values().removeIf(row -> row.eddiConversationId().equals(inv.getArgument(0))
+                && row.messageId().equals(inv.getArgument(1)))).when(replies).deleteMessage(any(), any());
+        erasureWriter = new TeamsFeedbackErasureWriter(replies, ratingStore);
+        guard = new ErasureGuard(tombstones, List.of(erasureWriter), new ErasureMetrics(registry), Duration.ofDays(400), Duration.ofSeconds(5),
+                Duration.ZERO, Clock.fixed(NOW, ZoneOffset.UTC));
+        feedback = new TeamsFeedback(writer, replies, memoryStore, MAPPER, new TeamsMetrics(registry), guard, erasureWriter,
+                Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static ConversationOutput output(String text) {
@@ -207,7 +224,8 @@ class TeamsFeedbackTest {
         TeamsReply row = rows.values().iterator().next();
         assertEquals(2, row.stepIndex());
         assertEquals("19:chan@thread.tacv2", row.conversationId(), "keyed without the thread's messageid");
-        assertEquals(NOW.plus(Duration.ofHours(24)), row.expiresAt());
+        assertEquals(NOW.plus(Duration.ofHours(24)).plus(Duration.ofDays(30)), row.expiresAt(),
+                "the window moves with the conversation, so the row outlives it");
 
         feedback.handleFeedback(APP, TENANT, click(USER, "like", null));
 
@@ -304,14 +322,15 @@ class TeamsFeedbackTest {
     @DisplayName("nothing is remembered for a reply posted without feedback buttons")
     void noRowWithoutButtons() {
         feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER,
-                new TeamsFeedback.ReplyOptions(true, false, 24, -1));
+                new TeamsFeedback.ReplyOptions(true, false, 24, -1, NOW));
         assertTrue(rows.isEmpty());
     }
 
     @Test
     @DisplayName("an agent without a rating window still gets an expiry: thirty days")
     void unlimitedWindowIsCapped() {
-        feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER, new TeamsFeedback.ReplyOptions(true, true, 0, 2));
+        feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER,
+                new TeamsFeedback.ReplyOptions(true, true, 0, 2, NOW));
         assertEquals(NOW.plus(Duration.ofDays(30)), rows.values().iterator().next().expiresAt());
     }
 
@@ -326,14 +345,91 @@ class TeamsFeedbackTest {
         assertTrue(options.feedback());
         assertEquals(24, options.ratingWindowHours());
 
+        turn.setAgentVersion(3);
+        assertFalse(feedback.optionsFor(integration, CONVERSATION, turn).feedback(), "a version without ratings gets no buttons");
+        turn.setAgentVersion(2);
+
         config.getMessageRating().setEnabled(false);
         integration.setPlatformConfig(new HashMap<>(Map.of("appId", APP, "aiLabel", "false")));
         options = feedback.optionsFor(integration, CONVERSATION, turn);
         assertFalse(options.aiLabel());
         assertFalse(options.feedback());
+    }
 
-        turn.setAgentVersion(3);
-        assertFalse(feedback.optionsFor(integration, CONVERSATION, turn).feedback(), "a version without ratings gets no buttons");
+    @Test
+    @DisplayName("a reply remembered after its user's erasure, or its conversation's delete, leaves no row")
+    void erasedBeforeRemembering() {
+        var options = feedback.optionsFor(integration(), CONVERSATION, turnShowing("Second answer"));
+        guard.tombstoneUser(OWNER, List.of());
+        feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER, options);
+        guard.tombstoneConversation("conv-2");
+        feedback.remember(APP, activity("message", OTHER_USER, Map.of()), "msg-2", "conv-2", OWNER + "x", options);
+        verify(replies, never()).put(any());
+    }
+
+    @Test
+    @DisplayName("an erasure that begins while a reply's row is being written takes the row back")
+    void erasedWhileRemembering() {
+        var options = feedback.optionsFor(integration(), CONVERSATION, turnShowing("Second answer"));
+        doAnswer(inv -> {
+            TeamsReply reply = inv.getArgument(0);
+            rows.put("row", reply);
+            guard.tombstoneUser(OWNER, List.of());
+            return null;
+        }).when(replies).put(any());
+        feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER, options);
+        verify(replies).put(any());
+        assertTrue(rows.isEmpty(), "the row of an erased user stays: " + rows);
+    }
+
+    @Test
+    @DisplayName("a click on an erased conversation stores no rating, and one overtaken by the erasure is taken back")
+    void erasedWhileRating() {
+        rememberLatestReply();
+        when(ratingStore.upsert(any())).thenAnswer(inv -> {
+            guard.tombstoneConversation(CONVERSATION);
+            return inv.getArgument(0);
+        });
+        feedback.handleFeedback(APP, TENANT, click(USER, "like", null));
+        verify(ratingStore).delete(CONVERSATION, 2);
+
+        feedback.handleFeedback(APP, TENANT, click(USER, "dislike", null));
+        verify(ratingStore, times(1)).upsert(any());
+        assertEquals(2, count(TeamsMetrics.FEEDBACK_REFUSED));
+        assertEquals(0, count(TeamsMetrics.FEEDBACK_RECORDED));
+    }
+
+    @Test
+    @DisplayName("a store that fails for a moment still remembers the reply; one that stays down is given up without an error")
+    void rememberRetries() {
+        var options = feedback.optionsFor(integration(), CONVERSATION, turnShowing("Second answer"));
+        doThrow(new IllegalStateException("down")).doAnswer(inv -> rows.put("row", inv.getArgument(0))).when(replies).put(any());
+        feedback.remember(APP, activity("message", USER, Map.of()), "msg-1", CONVERSATION, OWNER, options);
+        assertEquals(1, rows.size());
+
+        doThrow(new IllegalStateException("down")).when(replies).put(any());
+        feedback.remember(APP, activity("message", USER, Map.of()), "msg-2", CONVERSATION, OWNER, options);
+        verify(replies, times(2 + TeamsFeedback.REMEMBER_ATTEMPTS)).put(any());
+    }
+
+    @Test
+    @DisplayName("a click that cannot be stored is an error for its sender, not a refusal")
+    void storeFailureIsThrown() throws Exception {
+        rememberLatestReply();
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        var click = click(USER, "like", null);
+        assertThrows(InternalServerErrorException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+        assertEquals(0, count(TeamsMetrics.FEEDBACK_REFUSED));
+    }
+
+    @Test
+    @DisplayName("a stored output without a key the turn shows is not the turn's; the derived finish reason does not count")
+    void everyShownKeyCounts() {
+        ConversationOutput shown = output("Second answer");
+        shown.put("finishReason", "length");
+        assertTrue(feedback.sameTurn(shown, output("Second answer")));
+        shown.put("actions", List.of("a"));
+        assertFalse(feedback.sameTurn(shown, output("Second answer")));
     }
 
     @Test

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -186,6 +187,25 @@ public class TeamsActivityHandler {
         } catch (RuntimeException e) {
             inFlight.release();
             throw e;
+        }
+    }
+
+    /**
+     * Handles an activity whose sender waits for the result, on the calling thread;
+     * it takes a processing slot like any other.
+     *
+     * @throws RejectedExecutionException
+     *             when every slot is taken
+     */
+    public void handleNow(String verifiedAppId, JsonNode activity) throws Exception {
+        if (!inFlight.tryAcquire()) {
+            metrics.activity(TeamsMetrics.BUSY);
+            throw new RejectedExecutionException("Too many Teams activities in progress");
+        }
+        try {
+            handle(verifiedAppId, activity);
+        } finally {
+            inFlight.release();
         }
     }
 
@@ -508,7 +528,11 @@ public class TeamsActivityHandler {
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
         boolean hasText = response != null && !response.isBlank();
         if (!paused) {
-            if (hasText) {
+            if (hasText && isNotice(snapshot, response)) {
+                // A placeholder or "your turn was not stored": EDDI's words, not the
+                // agent's, and no reply to rate.
+                reply(integration, activity, response);
+            } else if (hasText) {
                 answer(integration, activity, answered, snapshot, response);
             } else {
                 // A text template that rendered empty: the connector posts nothing for
@@ -516,12 +540,17 @@ public class TeamsActivityHandler {
                 // waiting. There is no answer to rate, so no feedback buttons.
                 reply(integration, activity, NO_TEXT_REPLY);
             }
-        } else if (hasText && !SlackHitlSupport.producedNoText(response)) {
+        } else if (hasText && !isNotice(snapshot, response)) {
             answer(integration, activity, answered, snapshot, response);
         }
         if (paused) {
             reply(integration, activity, AWAITING_NOTICE);
         }
+    }
+
+    /** Whether the text shown for a turn is EDDI's own and not the agent's. */
+    private static boolean isNotice(SimpleConversationMemorySnapshot snapshot, String response) {
+        return SlackHitlSupport.producedNoText(response) || (snapshot != null && TurnNotStored.isNotStored(snapshot.getError()));
     }
 
     private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt) throws Exception {

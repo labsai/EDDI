@@ -1051,7 +1051,7 @@ consequence of a deployment condition the guarantee states it relies on:
    rollback that did not wait, start a node of this release again: it finishes the runs whose records are still stored.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health,
-document spend and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
+document spend, [Teams feedback](teams-integration.md) and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
 covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer

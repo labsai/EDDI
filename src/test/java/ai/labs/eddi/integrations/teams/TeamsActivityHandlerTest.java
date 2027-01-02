@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import ai.labs.eddi.engine.internal.TurnNotStored;
+import ai.labs.eddi.engine.model.TurnError;
+import java.time.Instant;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -606,7 +609,7 @@ class TeamsActivityHandlerTest {
     void answerWithFeedback() throws Exception {
         integration("dm", APP, null, "agent-dm");
         TeamsFeedback feedback = mock(TeamsFeedback.class);
-        var options = new TeamsFeedback.ReplyOptions(true, true, 24, 2);
+        var options = new TeamsFeedback.ReplyOptions(true, true, 24, 2, Instant.now());
         when(feedback.optionsFor(any(), eq("conv-1"), any())).thenReturn(options);
         when(connector.sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean())).thenReturn("msg-9");
         handler.feedback = feedback;
@@ -615,6 +618,25 @@ class TeamsActivityHandlerTest {
 
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"), eq(true), eq(true));
         verify(feedback).remember(eq(APP), any(), eq("msg-9"), eq("conv-1"), eq("teams:" + APP + ":" + TENANT + ":" + USER), eq(options));
+    }
+
+    @Test
+    @DisplayName("a turn that was not stored, or that gave no text, is answered without the AI label and buttons")
+    void noticesAreNotAnswers() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        handler.feedback = mock(TeamsFeedback.class);
+        var notStored = new SimpleConversationMemorySnapshot();
+        notStored.setError(new TurnError(TurnNotStored.ERROR_CODE, false, null, "not stored"));
+        for (var snapshot : List.of(notStored, new SimpleConversationMemorySnapshot())) {
+            doAnswer(inv -> {
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        }
+        verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), anyString());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+        verify(handler.feedback, never()).remember(any(), any(), any(), any(), any(), any());
     }
 
     @Test

@@ -50,7 +50,7 @@ export function TeamsPlatformFields({ platformConfig, onChange }: TeamsPlatformF
           <input
             type="checkbox"
             data-testid="teams-aiLabel"
-            checked={platformConfig.aiLabel !== "false"}
+            checked={platformConfig.aiLabel?.trim().toLowerCase() !== "false"}
             onChange={(e) => {
               const next = { ...platformConfig };
               if (e.target.checked) delete next.aiLabel;

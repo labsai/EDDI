@@ -49,5 +49,17 @@ final class TeamsReplyStoreContract {
         assertEquals(1, store.deleteByUser("teams:app-1:t:u1"));
         assertTrue(store.find("app-1", "a:chat-1", "m1").isEmpty());
         assertEquals(List.of(other), store.findByUser("teams:app-1:t:u2"), "another user's row stays");
+
+        // What the erasure guarantee asks for.
+        assertEquals(0, store.countByUser("teams:app-1:t:u1"));
+        assertEquals(1, store.countByUser("teams:app-1:t:u2"));
+        store.put(reply("app-1", "m3", 2, "teams:app-1:t:u2", Duration.ofHours(1)));
+        store.put(new TeamsReply("app-1", "a:chat-1", "m4", "conv-2", 1, "teams:app-1:t:u2", NOW.plus(Duration.ofHours(1))));
+        store.deleteMessage("conv-1", "m3");
+        store.deleteMessage("conv-1", "m4");
+        assertEquals(1, store.countByConversation("conv-1"));
+        assertEquals(1, store.deleteByConversation("conv-1"));
+        assertEquals(0, store.countByConversation("conv-1"));
+        assertEquals(1, store.countByConversation("conv-2"), "another conversation's row stays");
     }
 }

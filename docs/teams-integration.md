@@ -189,16 +189,20 @@ replaces the first rating.
 - **Only the conversation's owner counts.** In a channel or a group chat anyone can click the buttons under any message;
   a click from someone other than the person the answer was for is ignored and counted (`feedback_not_owner`).
 - **Which reply a click rates** is remembered when the answer is posted (`teams_replies`: app, conversation, message
-  id, EDDI conversation, step, owner). A row expires when the agent's rating window closes, or after 30 days when the
-  agent sets no window; a click after that does nothing. The rows name the owner and are erased and exported with that
-  user's data (GDPR participant `teamsReplies`).
+  id, EDDI conversation, step, owner). A row expires 30 days after the agent's rating window, counted from when
+  the answer was posted, or after 30 days when the agent sets no window; a click after that does nothing, even in a
+  conversation that is still active. The rows name the owner and are erased and exported with that user's data (GDPR
+  participant `teamsReplies`); an erasure also holds for a row or a rating that was just being written.
 - **The step is fixed before the answer is posted.** Right after the turn EDDI reads the conversation's last reply and
   checks that it is this turn's. When another turn was stored in between (a second quick message, the same conversation
   in the Chat UI), the answer is posted **without** buttons rather than with buttons that would rate a different reply.
 - **Known limits.** The row is written just after the message is posted, so a click in that instant finds no row
-  (`feedback_unknown_message`). A step is a position in the conversation, as in every rating: if a reply is undone
+  (`feedback_unknown_message`). The write is tried three times; if the database stays down, that answer's buttons
+  store nothing. A step is a position in the conversation, as in every rating: if a reply is undone
   in another client and a new turn takes its place, a later click on the old Teams message rates the new reply.
-- Teams answers the click itself at once; whether it was stored shows only in the metrics and the log.
+- **A click is answered once its rating is stored.** When EDDI cannot take or store it, Teams tells the user, who can
+  click again. A click that is refused (not the owner, window closed, ratings off) is acknowledged all the same; that
+  shows only in the metrics and the log.
 
 Citations (Teams' numbered sources under an answer) are not sent yet: the knowledge-base sources of an answer are not
 recorded in a form a channel can read.

@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import java.time.Instant;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.integrations.teams.feedback.TeamsFeedbackErasureWriter;
+import jakarta.ws.rs.InternalServerErrorException;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.api.IRestConversationRating.RatingRequest;
@@ -13,7 +18,6 @@ import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.ratings.ConversationRatingWriter;
 import ai.labs.eddi.engine.ratings.RatingLimits;
-import ai.labs.eddi.engine.ratings.model.ConversationRating;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler.Activity;
 import ai.labs.eddi.integrations.teams.feedback.ITeamsReplyStore;
@@ -64,17 +68,28 @@ public class TeamsFeedback {
     static final String ACTION_FEEDBACK = "feedback";
 
     /**
-     * How long a reply stays ratable from Teams when its agent sets no rating
-     * window ({@code ratingWindowHours} 0): the row has to expire some time.
+     * How long a reply's row outlives its agent's rating window, counted from when
+     * the reply was posted. The window itself is checked by the rating writer and
+     * moves with the conversation's last activity, so a row that ended with the
+     * window would end too early in a conversation that went on. Without a window
+     * ({@code ratingWindowHours} 0) this is the row's whole life: it has to expire
+     * some time.
      */
-    static final Duration UNLIMITED_WINDOW_CAP = Duration.ofDays(30);
+    static final Duration ROW_LIFE_PAST_WINDOW = Duration.ofDays(30);
+
+    /**
+     * How often storing a reply's row is tried; without it its buttons are dead.
+     */
+    static final int REMEMBER_ATTEMPTS = 3;
+    private static final long REMEMBER_RETRY_MS = 200;
 
     /**
      * How a reply is to be posted. {@code stepIndex} is the step the reply is, as
      * the rating endpoints count it; -1 when there are no feedback buttons.
+     * {@code boundAt} is when that was settled, before the reply was posted.
      */
-    public record ReplyOptions(boolean aiLabel, boolean feedback, int ratingWindowHours, int stepIndex) {
-        public static final ReplyOptions PLAIN = new ReplyOptions(false, false, 0, -1);
+    public record ReplyOptions(boolean aiLabel, boolean feedback, int ratingWindowHours, int stepIndex, Instant boundAt) {
+        public static final ReplyOptions PLAIN = new ReplyOptions(false, false, 0, -1, null);
     }
 
     private final ConversationRatingWriter ratings;
@@ -82,21 +97,25 @@ public class TeamsFeedback {
     private final IConversationMemoryStore memoryStore;
     private final ObjectMapper objectMapper;
     private final TeamsMetrics metrics;
+    private final ErasureGuard erasureGuard;
+    private final TeamsFeedbackErasureWriter erasureWriter;
     private final Clock clock;
 
     @Inject
     public TeamsFeedback(ConversationRatingWriter ratings, ITeamsReplyStore replies, IConversationMemoryStore memoryStore,
-            ObjectMapper objectMapper, TeamsMetrics metrics) {
-        this(ratings, replies, memoryStore, objectMapper, metrics, Clock.systemUTC());
+            ObjectMapper objectMapper, TeamsMetrics metrics, ErasureGuard erasureGuard, TeamsFeedbackErasureWriter erasureWriter) {
+        this(ratings, replies, memoryStore, objectMapper, metrics, erasureGuard, erasureWriter, Clock.systemUTC());
     }
 
     TeamsFeedback(ConversationRatingWriter ratings, ITeamsReplyStore replies, IConversationMemoryStore memoryStore, ObjectMapper objectMapper,
-            TeamsMetrics metrics, Clock clock) {
+            TeamsMetrics metrics, ErasureGuard erasureGuard, TeamsFeedbackErasureWriter erasureWriter, Clock clock) {
         this.ratings = ratings;
         this.replies = replies;
         this.memoryStore = memoryStore;
         this.objectMapper = objectMapper;
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
+        this.erasureGuard = erasureGuard;
+        this.erasureWriter = erasureWriter;
         this.clock = clock;
     }
 
@@ -107,16 +126,17 @@ public class TeamsFeedback {
      */
     public ReplyOptions optionsFor(ChannelIntegrationConfiguration integration, String eddiConversationId,
                                    SimpleConversationMemorySnapshot snapshot) {
+        Instant boundAt = clock.instant();
         boolean aiLabel = TeamsChannelType.aiLabel(integration.getPlatformConfig());
         Optional<RatingConfig> config = snapshot == null
                 ? Optional.empty()
                 : ratings.ratingConfigOf(snapshot.getAgentId(), snapshot.getAgentVersion());
         int window = config.map(RatingConfig::getRatingWindowHours).orElse(0);
         if (!config.map(RatingConfig::isMessageRatingEnabled).orElse(false)) {
-            return new ReplyOptions(aiLabel, false, window, -1);
+            return new ReplyOptions(aiLabel, false, window, -1, boundAt);
         }
         int stepIndex = stepIndexOf(eddiConversationId, snapshot);
-        return new ReplyOptions(aiLabel, stepIndex >= 0, window, stepIndex);
+        return new ReplyOptions(aiLabel, stepIndex >= 0, window, stepIndex, boundAt);
     }
 
     /**
@@ -152,8 +172,9 @@ public class TeamsFeedback {
      * Whether a stored output is the one a turn's snapshot shows. The snapshot
      * holds a filtered copy (input, actions, output, quick replies, plus a derived
      * finish reason), and its values may still be the objects the pipeline wrote
-     * where the stored ones were read back as maps; so the keys both have are
-     * compared as JSON, and at least one must be there.
+     * where the stored ones were read back as maps; so the values are compared as
+     * JSON. Every key shown must be stored with the same value, except the finish
+     * reason, which the snapshot derives.
      */
     boolean sameTurn(ConversationOutput shown, ConversationOutput stored) {
         if (shown == null || stored == null) {
@@ -161,10 +182,11 @@ public class TeamsFeedback {
         }
         int compared = 0;
         for (Map.Entry<String, Object> entry : shown.entrySet()) {
-            if (!stored.containsKey(entry.getKey())) {
+            if (MemoryKeys.TURN_FINISH_REASON.equals(entry.getKey())) {
                 continue;
             }
-            if (!objectMapper.valueToTree(entry.getValue()).equals(objectMapper.valueToTree(stored.get(entry.getKey())))) {
+            if (!stored.containsKey(entry.getKey())
+                    || !objectMapper.valueToTree(entry.getValue()).equals(objectMapper.valueToTree(stored.get(entry.getKey())))) {
                 return false;
             }
             compared++;
@@ -182,21 +204,50 @@ public class TeamsFeedback {
         if (!options.feedback() || options.stepIndex() < 0 || messageId == null || eddiConversationId == null || userId == null) {
             return;
         }
-        int stepIndex = options.stepIndex();
+        Duration life = Duration.ofHours(Math.max(0, options.ratingWindowHours())).plus(ROW_LIFE_PAST_WINDOW);
+        TeamsReply reply = new TeamsReply(appId, activity.baseConversationId(), messageId, eddiConversationId, options.stepIndex(), userId,
+                clock.instant().plus(life));
         try {
-            Duration window = options.ratingWindowHours() > 0 ? Duration.ofHours(options.ratingWindowHours()) : UNLIMITED_WINDOW_CAP;
-            replies.put(new TeamsReply(appId, activity.baseConversationId(), messageId, eddiConversationId, stepIndex, userId,
-                    clock.instant().plus(window)));
-        } catch (Exception e) {
-            LOGGER.warnf("[TEAMS] Could not remember reply %s for feedback: %s", sanitize(messageId), e.getMessage());
+            if (!erasureWriter.guarded(erasureGuard, userId, eddiConversationId, options.boundAt(),
+                    TeamsFeedbackErasureWriter.replyRowId(eddiConversationId, messageId), () -> putWithRetry(reply))) {
+                LOGGER.debugf("[TEAMS] Reply %s is not remembered: its user or conversation was erased", sanitize(messageId));
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[TEAMS] Could not remember reply %s for feedback; clicks on its buttons will store nothing: %s", sanitize(messageId),
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * The message is out with its buttons, and Teams names it only now, so the row
+     * cannot be stored first; a store that fails for a moment is asked again.
+     */
+    private void putWithRetry(TeamsReply reply) {
+        for (int attempt = 1;; attempt++) {
+            try {
+                replies.put(reply);
+                return;
+            } catch (RuntimeException e) {
+                if (attempt >= REMEMBER_ATTEMPTS) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(REMEMBER_RETRY_MS * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
 
     /**
      * Files a feedback click as a rating of the reply it was on. Every refusal is a
-     * log line and a counter; the click itself has already been answered.
+     * log line and a counter. A failure to read or store is thrown: the click is
+     * answered with an error then, so the user can try again.
      */
     void handleFeedback(String appId, String tenantId, Activity activity) {
+        Instant clickedAt = clock.instant();
         JsonNode value = activity.raw().path("value");
         if (!ACTION_FEEDBACK.equals(text(value, "actionName"))) {
             return;
@@ -227,10 +278,14 @@ public class TeamsFeedback {
         }
         try {
             String comment = commentFor(rated.eddiConversationId(), feedbackText(text(actionValue, "feedback")));
-            ConversationRating stored = ratings.rate(clicker, rated.eddiConversationId(), rated.stepIndex(),
-                    new RatingRequest(score, List.of(), comment, TeamsChannelType.ID));
-            LOGGER.debugf("[TEAMS] Feedback on message %s stored as rating %s", sanitize(messageId), sanitize(stored.id()));
-            metrics.activity(TeamsMetrics.FEEDBACK_RECORDED);
+            boolean kept = erasureWriter.guarded(erasureGuard, clicker, rated.eddiConversationId(), clickedAt,
+                    TeamsFeedbackErasureWriter.ratingRowId(rated.eddiConversationId(), rated.stepIndex()),
+                    () -> ratings.rate(clicker, rated.eddiConversationId(), rated.stepIndex(),
+                            new RatingRequest(score, List.of(), comment, TeamsChannelType.ID)));
+            LOGGER.debugf("[TEAMS] Feedback on message %s %s", sanitize(messageId), kept ? "stored" : "dropped: its user or conversation was erased");
+            metrics.activity(kept ? TeamsMetrics.FEEDBACK_RECORDED : TeamsMetrics.FEEDBACK_REFUSED);
+        } catch (InternalServerErrorException e) {
+            throw e;
         } catch (WebApplicationException | ProcessingRestrictedException e) {
             // Ratings switched off since, the window closed, the step gone, or the
             // user's processing restricted: the same refusals the REST endpoint gives.
