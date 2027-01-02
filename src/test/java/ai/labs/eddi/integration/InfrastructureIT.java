@@ -322,7 +322,7 @@ public class InfrastructureIT {
         // the rejection is indistinguishable from an unreachable host — so tightening
         // this back kills the feature quietly rather than loudly.
         var connectSrc = extractDirective(csp, "connect-src");
-        Assertions.assertTrue(allowsSource(connectSrc, "https://api.github.com"),
+        Assertions.assertTrue(allowsSource(connectSrc, "https://api.github.com/repos/labsai/EDDI/releases/latest"),
                 "Non-Swagger connect-src must allow the Manager's release check: " + connectSrc);
     }
 

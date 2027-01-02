@@ -37,3 +37,11 @@ import drops the marker; the import says so in its warnings. Any case and whites
 - An editor's merge import over the operator itself leaves its description alone.
 - `OperatorMarkerTest` fails when the constant and the Manager's `operator-marker.ts` drift.
 - Markers stored before this change are not removed.
+
+### The CSP names the one GitHub URL, not the host (A10-2)
+
+`connect-src` allowed all of `https://api.github.com`, every path and method, for the Manager's update check. It now
+names the exact URL, and `/workforce`, which never calls it, has its own policy without it. `CspPolicyTest` reads the
+URL from `updates.ts`, so the two cannot drift. Per CSP Level 3 (§6.7.2.8, §7.6) the path is not checked after a
+redirect, so a renamed repository still works, and the comment in `application.properties` no longer promises more than
+the directive gives: navigation stays open. Not tried in a browser.
