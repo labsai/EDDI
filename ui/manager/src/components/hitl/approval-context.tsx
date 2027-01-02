@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { FileText } from "lucide-react";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import type { ApprovalContextView } from "@eddi/app-kit/lib/api/hitl";
 
 /**
@@ -48,7 +49,7 @@ export function ApprovalContext({ context }: { context?: ApprovalContextView | n
               className="mt-0.5 max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-sans text-xs text-foreground"
               data-testid="approval-context-text"
             >
-              {item.text}
+              {showHiddenCharacters(item.text ?? "")}
             </pre>
           )}
           {item.truncated && (

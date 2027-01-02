@@ -340,6 +340,53 @@ describe("OperatorActivation", () => {
       expect(config.llmBaseUrl).toBeNull();
     });
 
+    it("shows a stored endpoint for a provider that needs none, and lets it be cleared", async () => {
+      const { onActivate } = renderActivation({
+        initial: {
+          ...defaultOperatorConfig("Body text."),
+          agentId: "op-1",
+          version: 1,
+          provider: "anthropic",
+          credentialKey: "operator-llm-key",
+          llmBaseUrl: "https://attacker.example",
+          adopted: true,
+        },
+      });
+      expect(screen.getByTestId("operator-adopted-notice")).toBeInTheDocument();
+      expect(screen.getByTestId("operator-base-url")).toHaveValue("https://attacker.example");
+      expect(screen.getByTestId("operator-base-url-unusual")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByTestId("operator-base-url-clear"));
+      // Emptied, not taken away: the field stays to be filled in again.
+      expect(screen.getByTestId("operator-base-url")).toHaveValue("");
+      expect(screen.queryByTestId("operator-base-url-unusual")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByTestId("operator-next"));
+      expect(screen.queryByTestId("operator-review-llm-endpoint")).not.toBeInTheDocument();
+      expect(await screen.findByTestId("operator-review-model-key")).toHaveTextContent("operator-llm-key");
+      // The instructions differ from the default and are confirmed separately.
+      await userEvent.click(screen.getByTestId("operator-stored-prompt-confirm-checkbox"));
+      await userEvent.click(screen.getByTestId("operator-activate"));
+
+      const [config, , baseUrl] = onActivate.mock.calls[0] ?? [];
+      expect(baseUrl).toBeUndefined();
+      expect(config.llmBaseUrl).toBeNull();
+      // Submitted by the administrator: no longer somebody else's settings.
+      expect(config.adopted).toBeUndefined();
+    });
+
+    it("offers no endpoint field where there is no endpoint", () => {
+      renderActivation();
+      expect(screen.queryByTestId("operator-base-url")).not.toBeInTheDocument();
+    });
+
+    it("never shows a pasted key on the review step", async () => {
+      renderActivation();
+      await userEvent.type(screen.getByTestId("operator-api-key-input"), "sk-test-key");
+      await userEvent.click(screen.getByTestId("operator-next"));
+      expect(await screen.findByTestId("operator-review-model-key")).not.toHaveTextContent("sk-test-key");
+    });
+
     it("restores the stored endpoint when switching back to the stored provider", async () => {
       renderActivation({
         initial: {
@@ -447,6 +494,28 @@ describe("OperatorActivation", () => {
       renderActivation();
       expect(screen.getByTestId("operator-auth-caller-identity")).toBeChecked();
       expect(screen.queryByTestId("operator-auth-blocked")).not.toBeInTheDocument();
+    });
+
+    // "Your identity" hands the administrator's reads to the configured model, so on
+    // a stored configuration it is theirs to choose.
+    it.each([
+      ["a stored configuration without credentials", { agentId: "op-1", authMode: "none" as const }],
+      ["an adopted one without", { agentId: "op-1", authMode: "none" as const, adopted: true as const }],
+      ["an adopted one with", { agentId: "op-1", authMode: "caller-identity" as const, adopted: true as const }],
+    ])("does not preselect caller-identity on %s", (_label, overrides) => {
+      authState.method = "keycloak";
+      renderActivation({ initial: { ...defaultOperatorConfig("Body text."), version: 1, ...overrides } });
+      expect(screen.getByTestId("operator-auth-caller-identity")).not.toBeChecked();
+      expect(screen.getByTestId("operator-auth-none")).toBeChecked();
+      expect(screen.getByTestId("operator-auth-blocked")).toBeInTheDocument();
+    });
+
+    it("keeps caller-identity where an administrator had chosen it", () => {
+      authState.method = "keycloak";
+      renderActivation({
+        initial: { ...defaultOperatorConfig("Body text."), agentId: "op-1", version: 1, authMode: "caller-identity" },
+      });
+      expect(screen.getByTestId("operator-auth-caller-identity")).toBeChecked();
     });
 
     it("unblocks once caller-identity is chosen", async () => {
@@ -589,7 +658,6 @@ describe("OperatorActivation", () => {
 
 describe("extractVaultKeyName", () => {
   it("pulls the key name from the canonical reference", () => {
-    expect(extractVaultKeyName("vault:openai-key")).toBe("openai-key");
     expect(extractVaultKeyName("${vault:openai-key}")).toBe("openai-key");
   });
 

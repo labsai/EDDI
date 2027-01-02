@@ -750,7 +750,7 @@ The Manager tracks this with a **provisioning revision**: a base number (`ui/man
 - **In the Manager**, the operator page shows an *Upgrade* banner listing the tools the upgrade adds and removes; the docked operator drawer and the dashboard show a short hint; and the browser console logs one warning.
 - **In the server log**, EDDI logs a `WARN` at startup (`[OPERATOR] The Platform Operator on this deployment was set up by an older Manager…`), so it is visible without opening the UI. The backend computes the same revision from the files Maven puts on its classpath.
 
-*Upgrade* rebuilds the operator with the same model, key, environment and access settings. Like *Reconfigure*, it is a replacement: the new operator passes every activation check before the old one is removed. The open operator chat ends, and conversations with the old operator no longer appear in its history. Instructions the admin never edited are replaced with the new default; edited ones are kept unless the admin chooses the new default. An operator whose model key was entered as plain text (never stored), or whose model-server address was not recorded, opens the activation form prefilled instead.
+*Upgrade* rebuilds the operator with the same model, key, environment and access settings, and its confirmation lists them, the model endpoint included. Like *Reconfigure*, it is a replacement: the new operator passes every activation check before the old one is removed. The open operator chat ends, and conversations with the old operator no longer appear in its history. Instructions the admin never edited are replaced with the new default; edited ones are kept unless the admin chooses the new default. An operator whose model key was entered as plain text (never stored), or whose model-server address was not recorded, opens the activation form prefilled instead.
 
 ### A restricted model key, and operators the Manager did not register
 
@@ -763,8 +763,8 @@ The Manager tracks this with a **provisioning revision**: a base number (`ui/man
 
 Each listed agent shows its deployment status and, for a refused deploy, the reason. The actions are:
 
-- **Adopt** writes `platform.operator` from the agent's own configuration, after verifying its gate.
-- **Fix grant and deploy** opens the grant dialog.
+- **Review and adopt** opens a dialog and writes nothing by itself. The dialog lists every setting that adopting would store in `platform.operator`, read from the agent's own documents: the model endpoint first, then provider, model, model key name, platform base URL, environment, capability and how it authenticates. It also shows the agent's owner and whether an administrator last saved it. Confirming stores exactly what was shown, after verifying the gate of an operator with write tools; an agent that was changed while the dialog was open is refused. With sign-in on, an agent that an administrator did not save (the `callerTokenAuthor` mark the server sets on the agent version and on each of its workflows) cannot be adopted: the row says so and offers only *Details*. Where the server has no such mark (a version saved before 6.8, or sign-in off), the administrator has to tick that they know the agent and that the endpoint is right.
+- **Fix grant and deploy** opens the grant dialog. It is not offered for an agent an administrator did not save.
 - **Remove** undeploys and deletes the agent.
 
 The reverse case gets a banner: `platform.operator` names an agent that no longer exists, or one that is enabled but not deployed.

@@ -14,6 +14,8 @@ export interface WorkflowExtension {
 
 export interface WorkflowConfiguration {
   workflowSteps: WorkflowExtension[];
+  /** As on `Agent`: whether an author role saved this version. Set by the server. */
+  callerTokenAuthor?: boolean;
 }
 
 // API functions

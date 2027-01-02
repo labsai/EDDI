@@ -41,7 +41,9 @@ import {
   findUnregisteredOperators,
   isPreMarkerOperator,
   removeOperatorAgent,
+  reviewOperatorAdoption,
   type DiscoveredOperator,
+  type OperatorAdoptionReview,
 } from "@/lib/api/operator-discovery";
 import {
   runDeployWithGrants,
@@ -1027,8 +1029,9 @@ export function useOperatorTrust(
 
 /**
  * Operator agents on this deployment that `platform.operator` does not point
- * at — see `findUnregisteredOperators` for how they are recognised. One cheap
- * listing per load, so it runs on every visit to the operator screen.
+ * at — see `findUnregisteredOperators` for how they are recognised. One listing
+ * per load, plus a few reads for each agent it finds (normally none), so it runs
+ * on every visit to the operator screen.
  */
 export function useUnregisteredOperators(config: OperatorConfig | null | undefined, enabled = true) {
   return useQuery({
@@ -1040,12 +1043,30 @@ export function useUnregisteredOperators(config: OperatorConfig | null | undefin
   });
 }
 
-/** Register an existing operator agent as THE operator (writes `platform.operator`). */
+/**
+ * What adopting this agent would store, for the dialog that asks. Read anew each
+ * time the dialog opens and then left alone, so the values cannot change between
+ * being read by the administrator and being confirmed.
+ */
+export function useOperatorAdoptionReview(candidate: DiscoveredOperator | null, environment: string) {
+  return useQuery({
+    queryKey: [...operatorKeys.all, "adoption-review", candidate?.agentId, candidate?.version, environment],
+    queryFn: () => reviewOperatorAdoption(candidate!, environment),
+    enabled: candidate !== null,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+}
+
+/** Register a reviewed agent as THE operator (writes `platform.operator`). */
 export function useAdoptOperator() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ candidate, environment }: { candidate: DiscoveredOperator; environment?: string }) =>
-      adoptOperatorAgent(candidate, environment),
+    mutationFn: ({ review, authEnabled }: { review: OperatorAdoptionReview; authEnabled: boolean }) =>
+      adoptOperatorAgent(review, authEnabled),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: operatorKeys.all });
     },

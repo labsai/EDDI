@@ -60,6 +60,7 @@ import {
   useApprovalStatus,
 } from "@eddi/app-kit/hooks/use-hitl";
 import type { DecisionReview, HitlVerdict, ToolCallDecision, PendingToolCallView } from "@eddi/app-kit/lib/api/hitl";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import { isPauseChanged, shownPauseOf } from "@eddi/app-kit/lib/hitl-pause-binding";
 import { ConversationRatingPanel, StepRatingBadge } from "@/components/feedback/conversation-rating-panel";
 import { useConversationRatings } from "@/hooks/use-ratings";
@@ -299,6 +300,18 @@ export function ConversationDetailPage() {
             {conversation.agentId} v{conversation.agentVersion}
           </span>
 
+          {conversation.userId && (
+            <span
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-sm font-medium text-secondary-foreground"
+              data-testid="conversation-user"
+            >
+              <User className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-all">
+                {t("hitl.conversationUser", "User: {{user}}", { user: showHiddenCharacters(conversation.userId) })}
+              </span>
+            </span>
+          )}
+
           {/* Step count */}
           <span className="rounded-full bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary">
             {stepCount} {t("conversationDetail.steps", "steps")}
@@ -378,6 +391,7 @@ export function ConversationDetailPage() {
            which it genuinely does carry. */
         <ApprovalCard
           surface="regular"
+          conversationUser={conversation.userId ?? null}
           cardKey={`${id}:${conversation.hitlPausedAt ?? ""}`}
           // The decision is in flight, or went through and the page has not yet
           // refetched the resumed state.

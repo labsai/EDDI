@@ -124,6 +124,8 @@ export interface SimpleConversationMemorySnapshot {
   conversationId: string;
   conversationState: ConversationState;
   environment: string;
+  /** Whose conversation this is. */
+  userId?: string | null;
   conversationSteps: SimpleConversationStep[];
   conversationOutputs?: ConversationOutput[];
   conversationProperties?: Record<string, unknown>;

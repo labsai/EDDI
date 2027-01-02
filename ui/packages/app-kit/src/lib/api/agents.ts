@@ -50,6 +50,12 @@ export interface TitleGeneration {
 
 export interface Agent {
   workflows?: string[];
+  /**
+   * Whether whoever saved this version held an author role (`eddi-admin` unless
+   * widened). Set by the server on every write, whatever the body says. Absent on
+   * a version saved before 6.8; always `false` while authorization is off.
+   */
+  callerTokenAuthor?: boolean;
   channels?: ChannelConnector[];
   a2aEnabled?: boolean;
   description?: string;

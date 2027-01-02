@@ -33,6 +33,8 @@ import {
 } from "@/lib/operator/tool-scopes";
 import { extractVaultKeyName, toVaultRef } from "@/lib/operator/vault-ref";
 import { isOriginOnlyBaseUrl, normalizeBaseUrl, type OperatorConfig, type OperatorAuthMode } from "@/lib/api/operator";
+import { UnusualEndpointNote } from "@/components/operator/operator-settings-list";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import type { ActivationStage } from "@/hooks/use-operator";
 import { cn } from "@eddi/app-kit/lib/utils";
 
@@ -77,6 +79,11 @@ export function OperatorActivation({
   // unless the stored provider fell back above, whose endpoint is not this one's.
   const [baseUrl, setBaseUrl] = useState(keepsStoredProvider ? (initial.llmBaseUrl ?? "") : "");
   /**
+   * Keeps the endpoint field of a provider that needs none on screen once there
+   * was something in it, so that emptying it does not take it away mid-edit.
+   */
+  const [endpointShown, setEndpointShown] = useState(false);
+  /**
    * The address EDDI can reach ITSELF at — what the generated tools will target.
    *
    * Surfaced as a field at all because the value that broke a staging deployment
@@ -100,17 +107,28 @@ export function OperatorActivation({
   }, [selfUrl, apiBaseUrlTouched, initial.apiBaseUrl, apiBaseUrl]);
   const [environment, setEnvironment] = useState(initial.environment);
   // With authentication on, "No credentials" cannot work (every tool call would be
-  // refused, and the form blocks it), so the safe choice is preselected instead of
-  // the stored default: the form used to open on the one option it then warned about.
-  const [authMode, setAuthMode] = useState<OperatorAuthMode>(() =>
-    method === "keycloak" && initial.authMode === "none" ? "caller-identity" : initial.authMode,
-  );
+  // refused, and the form blocks it), so a FIRST activation preselects the choice
+  // that does: every other value on the form is the administrator's own there. A
+  // stored configuration is not. "Your identity" hands the administrator's reads to
+  // whatever model endpoint it names, so it is preselected only where it was stored,
+  // and never on settings that came from an adopted agent.
+  const [authMode, setAuthMode] = useState<OperatorAuthMode>(() => {
+    if (initial.adopted) return "none";
+    return method === "keycloak" && initial.authMode === "none" && !initial.agentId
+      ? "caller-identity"
+      : initial.authMode;
+  });
 
   const providerConfig = getProviderConfig(provider);
   const needsKey = providerConfig?.needsKey ?? true;
   // A self-hosted server takes a key only if it checks one: offered, never required.
   const optionalKey = acceptsOptionalApiKey(provider);
   const baseUrlRequired = isBaseUrlRequired(provider);
+  // An endpoint in the form is always in a field. It used to have one only for a
+  // provider that needs it, and any other was submitted without being shown.
+  const showEndpoint = baseUrlRequired || endpointShown || Boolean(baseUrl.trim());
+  // The same for a key stored with a provider that takes none.
+  const showKey = needsKey || optionalKey || Boolean(apiKey);
   const suggestions = useMemo(() => MODEL_SUGGESTIONS[provider] ?? [], [provider]);
   const vaultDown = vaultHealth != null && vaultHealth.available === false;
   /*
@@ -275,6 +293,7 @@ export function OperatorActivation({
     // submitted with openai. So any switch clears it, and switching back to the
     // stored provider restores the stored endpoint.
     setBaseUrl(next === initial.provider && supportsBaseUrl(next) ? (initial.llmBaseUrl ?? "") : "");
+    setEndpointShown(false);
     // A key is provider-specific, so carrying it across a provider switch would
     // silently send the wrong credential.
     setApiKey(next === initial.provider && initial.credentialKey ? toVaultRef(initial.credentialKey) : "");
@@ -296,6 +315,8 @@ export function OperatorActivation({
         // Persisted so a later reconfigure shows (and keeps) the region.
         llmBaseUrl: baseUrl.trim() || null,
         scope,
+        // Submitted from this form, so these are the administrator's settings now.
+        adopted: undefined,
       },
       apiKey,
       baseUrl.trim() || undefined,
@@ -331,6 +352,14 @@ export function OperatorActivation({
             <CardTitle>{t("operator.activation.modelStep", "Model")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
+            {initial.adopted && (
+              <Notice tone="warning" icon={AlertTriangle} testId="operator-adopted-notice">
+                {t(
+                  "operator.activation.adoptedNotice",
+                  "These settings were read from the agent you adopted, not entered here. Check the model endpoint and the key before you choose how the operator authenticates.",
+                )}
+              </Notice>
+            )}
             <Field label={t("operator.activation.provider", "Provider")} htmlFor="operator-provider">
               <ProviderSelect
                 value={provider}
@@ -381,45 +410,74 @@ export function OperatorActivation({
               />
             </Field>
 
-            {baseUrlRequired && (
+            {showEndpoint && (
               <Field
-                label={t("operator.activation.baseUrl", "Base URL")}
+                label={
+                  baseUrlRequired
+                    ? t("operator.activation.baseUrl", "Base URL")
+                    : t("operator.activation.llmEndpoint", "Model endpoint")
+                }
                 htmlFor="operator-base-url"
                 hint={
-                  provider === SELF_HOSTED_PROVIDER_ID
-                    ? t(
-                        "setupWizard.baseUrlHintSelfHosted",
-                        "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network.",
-                      )
-                    : provider === "azure-openai"
-                      ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
-                          example: AZURE_EXAMPLE_BASE_URL,
-                        })
-                      : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
+                  !baseUrlRequired
+                    ? t("operator.activation.endpointHint", "Optional. Leave it empty to use the provider's own address.")
+                    : provider === SELF_HOSTED_PROVIDER_ID
+                      ? t(
+                          "setupWizard.baseUrlHintSelfHosted",
+                          "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network.",
+                        )
+                      : provider === "azure-openai"
+                        ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
+                            example: AZURE_EXAMPLE_BASE_URL,
+                          })
+                        : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
                 }
               >
                 <input
                   value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  onChange={(e) => {
+                    setEndpointShown(true);
+                    setBaseUrl(e.target.value);
+                  }}
                   placeholder={
-                    provider === SELF_HOSTED_PROVIDER_ID
-                      ? SELF_HOSTED_EXAMPLES.baseUrl
-                      : provider === "azure-openai"
-                        ? AZURE_EXAMPLE_BASE_URL
-                        : "http://localhost:11434"
+                    !baseUrlRequired
+                      ? undefined
+                      : provider === SELF_HOSTED_PROVIDER_ID
+                        ? SELF_HOSTED_EXAMPLES.baseUrl
+                        : provider === "azure-openai"
+                          ? AZURE_EXAMPLE_BASE_URL
+                          : "http://localhost:11434"
                   }
                   className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   id="operator-base-url"
                   aria-describedby="operator-base-url-hint"
                   data-testid="operator-base-url"
                 />
+                <UnusualEndpointNote
+                  config={{ provider, llmBaseUrl: baseUrl }}
+                  testId="operator-base-url-unusual"
+                />
+                {!baseUrlRequired && baseUrl.trim() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEndpointShown(true);
+                      setBaseUrl("");
+                    }}
+                    data-testid="operator-base-url-clear"
+                  >
+                    {t("operator.activation.endpointClear", "Use the provider's default")}
+                  </Button>
+                )}
               </Field>
             )}
 
-            {(needsKey || optionalKey) && (
+            {showKey && (
               <Field
                 label={
-                  optionalKey
+                  optionalKey || !needsKey
                     ? t("operator.activation.apiKeyOptional", "Model API key (optional)")
                     : t("operator.activation.apiKey", "Model API key")
                 }
@@ -566,7 +624,16 @@ export function OperatorActivation({
               {baseUrl.trim() && (
                 <Summary
                   label={t("operator.activation.llmEndpoint", "Model endpoint")}
-                  value={baseUrl.trim()}
+                  value={showHiddenCharacters(baseUrl.trim())}
+                  testId="operator-review-llm-endpoint"
+                />
+              )}
+              {apiKey.trim() && (
+                <Summary
+                  label={t("operator.settings.modelKey", "Model key")}
+                  // The name of a vault key, never what was pasted.
+                  value={pickedKeyName ?? t("operator.settings.keyEntered", "Entered on this form")}
+                  testId="operator-review-model-key"
                 />
               )}
               <Summary label={t("operator.activation.environment", "Environment")} value={environment} />
@@ -922,11 +989,13 @@ function Field({
   );
 }
 
-function Summary({ label, value }: { label: string; value: string }) {
+function Summary({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
     <div>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="font-medium">{value}</dd>
+      <dd className="break-words font-medium" data-testid={testId}>
+        {value}
+      </dd>
     </div>
   );
 }

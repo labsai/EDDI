@@ -4839,7 +4839,10 @@
     "argsViewJson": "JSON",
     "argsViewRaw": "Brut",
     "amendRedactedMarker": "Les arguments modifiés contiennent encore <REDACTED>. Remplacez-le par la vraie valeur, ou approuvez sans modification : une modification est envoyée telle quelle.",
-    "sendOutTruncated": "Le texte du message est plus long que l'aperçu ; il ne peut pas être approuvé sans être vu."
+    "sendOutTruncated": "Le texte du message est plus long que l'aperçu ; il ne peut pas être approuvé sans être vu.",
+    "conversationUser": "Utilisateur : {{user}}",
+    "sentWithYourCredentials": "En approuvant, vous envoyez cette requête avec vos identifiants.",
+    "maybeSentWithYourCredentials": "En approuvant, vous envoyez peut-être cette requête avec vos identifiants : son en-tête de connexion est masqué."
   },
   "hitlReview": {
     "approveEdited": "Approuver avec modifications",
@@ -5300,7 +5303,10 @@
       "llmEndpoint": "Point de terminaison du modèle",
       "promptBodyDiffers": "Ces instructions diffèrent de la valeur par défaut actuelle — elles ont été modifiées ou écrites par une version antérieure du Manager.",
       "promptBodyReset": "Rétablir la valeur par défaut",
-      "keyRestricted": "« {{key}} » est réservée à certains agents. L'opérateur sera ajouté à l'autorisation de {{key}} — une confirmation vous sera demandée avant son déploiement."
+      "keyRestricted": "« {{key}} » est réservée à certains agents. L'opérateur sera ajouté à l'autorisation de {{key}} — une confirmation vous sera demandée avant son déploiement.",
+      "adoptedNotice": "Ces paramètres proviennent de l'agent que vous avez adopté et n'ont pas été saisis ici. Vérifiez le point de terminaison du modèle et la clé avant de choisir comment l'opérateur s'authentifie.",
+      "endpointHint": "Facultatif. Laissez vide pour utiliser l'adresse propre au fournisseur.",
+      "endpointClear": "Utiliser la valeur par défaut du fournisseur"
     },
     "authMode": {
       "none": {
@@ -5537,7 +5543,8 @@
       "confirm": "Mettre à jour maintenant",
       "hintAction": "Mettre à jour",
       "keepCurrent": "Conserver le texte actuel (il n'apprendra pas ce qu'ajoute la nouvelle valeur par défaut)",
-      "title": "Une mise à jour du Platform Operator est disponible"
+      "title": "Une mise à jour du Platform Operator est disponible",
+      "keptSettings": "Paramètres repris"
     },
     "unregistered": {
       "title": "Agents opérateurs non gérés par cet écran",
@@ -5554,7 +5561,10 @@
         "IN_PROGRESS": "Déploiement en cours",
         "ERROR": "Erreur",
         "NOT_FOUND": "Non déployé"
-      }
+      },
+      "notByAdmin": "Non enregistré par un administrateur",
+      "reviewAdopt": "Vérifier et adopter",
+      "details": "Détails"
     },
     "health": {
       "missing": "La configuration de l'opérateur pointe vers l'agent {{id}}, qui n'existe plus.",
@@ -5562,6 +5572,25 @@
       "clear": "Effacer la configuration",
       "notDeployed": "L'opérateur est activé, mais son agent n'est pas déployé.",
       "deploy": "Redéployer"
+    },
+    "settings": {
+      "endpointDefault": "Valeur par défaut du fournisseur",
+      "endpointUnusual": "{{provider}} n'a normalement pas besoin d'un point de terminaison. Chaque message, et tout ce que l'opérateur lit, est envoyé à cette adresse.",
+      "modelKey": "Clé du modèle",
+      "noKey": "Aucune enregistrée",
+      "keyEntered": "Saisie dans ce formulaire"
+    },
+    "adopt": {
+      "title": "Adopter cet agent opérateur ?",
+      "description": "Ces paramètres proviennent de l'agent lui-même. Toute personne pouvant modifier un agent peut les écrire ; vérifiez-les donc un par un : ils deviennent la configuration de l'opérateur.",
+      "otherEndpoints": "Cet agent envoie aussi des messages à : {{endpoints}}",
+      "owner": "Propriétaire",
+      "notRecorded": "Non enregistré",
+      "savedBy": "Dernier enregistrement par",
+      "savedByAdmin": "Un administrateur",
+      "savedByOther": "Pas un administrateur",
+      "refused": "Cet agent, ou un workflow qu'il exécute, n'a pas été enregistré par un administrateur ; il ne peut donc pas être adopté. Activez plutôt un nouvel opérateur.",
+      "confirmUnknown": "Le serveur ne peut pas dire qui a enregistré cet agent. Je le connais, et le point de terminaison du modèle ci-dessus est correct."
     }
   },
   "groupWorkspace": {

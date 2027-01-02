@@ -4836,7 +4836,10 @@
     "argsViewJson": "JSON",
     "argsViewRaw": "Raw",
     "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written.",
-    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen."
+    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen.",
+    "conversationUser": "User: {{user}}",
+    "sentWithYourCredentials": "Approving sends this request with your credentials.",
+    "maybeSentWithYourCredentials": "Approving may send this request with your credentials: its sign-in header is hidden."
   },
   "hitlReview": {
     "approveEdited": "Approve with edits",
@@ -5251,7 +5254,10 @@
       "llmEndpoint": "Model endpoint",
       "promptBodyDiffers": "These instructions differ from the current default — they were edited, or written by an earlier version of the Manager.",
       "promptBodyReset": "Reset to default",
-      "keyRestricted": "\"{{key}}\" is restricted to specific agents. The operator will be added to the grant of {{key}} — you will be asked to confirm before it is deployed."
+      "keyRestricted": "\"{{key}}\" is restricted to specific agents. The operator will be added to the grant of {{key}} — you will be asked to confirm before it is deployed.",
+      "adoptedNotice": "These settings were read from the agent you adopted, not entered here. Check the model endpoint and the key before you choose how the operator authenticates.",
+      "endpointHint": "Optional. Leave it empty to use the provider's own address.",
+      "endpointClear": "Use the provider's default"
     },
     "authMode": {
       "none": {
@@ -5484,7 +5490,8 @@
       "confirm": "Upgrade now",
       "hintAction": "Upgrade",
       "keepCurrent": "Keep the current text (it will not learn what the new default adds)",
-      "title": "An update for the Platform Operator is available"
+      "title": "An update for the Platform Operator is available",
+      "keptSettings": "Settings carried over"
     },
     "unregistered": {
       "title": "Operator agents this screen does not manage",
@@ -5501,7 +5508,10 @@
         "IN_PROGRESS": "Deploying",
         "ERROR": "Error",
         "NOT_FOUND": "Not deployed"
-      }
+      },
+      "notByAdmin": "Not saved by an administrator",
+      "reviewAdopt": "Review and adopt",
+      "details": "Details"
     },
     "health": {
       "missing": "The operator configuration points at agent {{id}}, which no longer exists.",
@@ -5509,6 +5519,25 @@
       "clear": "Clear configuration",
       "notDeployed": "The operator is switched on, but its agent is not deployed.",
       "deploy": "Deploy again"
+    },
+    "settings": {
+      "endpointDefault": "Provider's default",
+      "endpointUnusual": "{{provider}} does not normally need an endpoint. Every message, and everything the operator reads, is sent to this address.",
+      "modelKey": "Model key",
+      "noKey": "None stored",
+      "keyEntered": "Entered on this form"
+    },
+    "adopt": {
+      "title": "Adopt this operator agent?",
+      "description": "These settings were read from the agent itself. Anyone who can edit an agent can write them, so check each one: they become the operator's configuration.",
+      "otherEndpoints": "This agent also sends messages to: {{endpoints}}",
+      "owner": "Owner",
+      "notRecorded": "Not recorded",
+      "savedBy": "Last saved by",
+      "savedByAdmin": "An administrator",
+      "savedByOther": "Not an administrator",
+      "refused": "This agent, or a workflow it runs, was not saved by an administrator, so it cannot be adopted. Activate a new operator instead.",
+      "confirmUnknown": "The server cannot say who saved this agent. I know it, and the model endpoint above is right."
     }
   },
   "groupWorkspace": {

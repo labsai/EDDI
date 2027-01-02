@@ -118,6 +118,14 @@ export interface OperatorConfig {
   provisionedRevision?: number;
   /** The endpoint allow-list this operator was provisioned with — what an upgrade diffs against. */
   provisionedEndpoints?: string[];
+  /**
+   * Set when these settings were read from an agent this Manager did not set up
+   * (`adoptOperatorAgent`) rather than entered by an administrator. The
+   * activation form then says so and leaves the choice of credentials open.
+   * Submitting that form clears it; an upgrade, which carries the settings over,
+   * keeps it.
+   */
+  adopted?: true;
 }
 
 /**

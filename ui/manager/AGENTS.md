@@ -324,7 +324,8 @@ what it finds. Off by default. Worth knowing before touching it:
   (every `DELETE`, and the full agent and group document PUTs, each because that
   document carries an approval gate of its own) is as deliberate as what is
   included. `llmstore` writes ARE granted — that document can carry a gate
-  (`Task.toolApprovals` fully replaces the agent's), so the grant is valid only
+  (`Task.toolApprovals`, which replaces the agent's under
+  `eddi.hitl.tool.task-approvals.mode=replace`), so the grant is valid only
   alongside `gate-guard.ts`, which refuses any llmstore write carrying that
   field. Do not separate the two. `gate-guard.ts` and `self-guard.ts` run in the
   Manager's approval UI only — defence in depth: a pause approved over REST, MCP
@@ -483,6 +484,13 @@ what it finds. Off by default. Worth knowing before touching it:
   (`operator-discovery.ts`) recognises them and the page then offers the upgrade
   and nothing else. Do not widen it: `platform.operator` can name any agent, and
   its own `apiBaseUrl` must not vouch for the agent it names.
+- **An agent on the "unregistered" list is not trusted either.** The marker is text an
+  editor can write, so adopting goes through a dialog that lists every value it would
+  store (`reviewOperatorAdoption` / `adoptOperatorAgent` in `operator-discovery.ts`),
+  and with sign-in on an agent whose `callerTokenAuthor` mark is `false` cannot be
+  adopted. Settings that came from an agent carry `adopted: true`; the form then does
+  not preselect caller-identity. Wherever the operator's settings are shown or carried
+  over, show the model endpoint (`OperatorSettingsList`).
 - **Activation runs a canary** — one probe read counting tool calls — because a
   READY deployment badge says nothing about whether the tools can authenticate.
 - **Activation is tested against a real backend, not MSW.** Every unit and

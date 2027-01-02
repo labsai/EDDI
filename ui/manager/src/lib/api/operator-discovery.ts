@@ -45,6 +45,40 @@ export interface DiscoveredOperator {
   recognisedBy: "marker" | "heuristic";
   status: DeploymentStatus["status"];
   failure?: DeploymentFailure;
+  /** Who last saved it — see {@link readSavedBy}. */
+  savedBy: OperatorSavedBy;
+}
+
+/**
+ * Whether the version on the list was saved by somebody the server lets author
+ * operators (`eddi.caller-identity.author-roles`, `eddi-admin` unless widened).
+ *
+ * The marker cannot answer that: it is text in a descriptor every editor may
+ * write. This comes from a mark the server sets on each write and no body can.
+ */
+export type OperatorSavedBy = "administrator" | "not-administrator" | "unknown";
+
+/**
+ * The agent's own mark and that of every workflow it runs: an administrator may
+ * have saved an agent around a workflow an editor wrote. `unknown` covers a
+ * version from before the server kept the mark (6.8) and one that could not be
+ * read. With authorization off the server marks every version `false`, so the
+ * caller must not read anything into the answer there.
+ */
+async function readSavedBy(agent: Agent): Promise<OperatorSavedBy> {
+  if (agent.callerTokenAuthor === false) return "not-administrator";
+  let unknown = agent.callerTokenAuthor !== true;
+  for (const uri of agent.workflows ?? []) {
+    try {
+      const { id, version } = parseResourceUri(uri);
+      const mark = (await getWorkflow(id, version)).callerTokenAuthor;
+      if (mark === false) return "not-administrator";
+      if (mark !== true) unknown = true;
+    } catch {
+      unknown = true;
+    }
+  }
+  return unknown ? "unknown" : "administrator";
 }
 
 /**
@@ -64,7 +98,8 @@ export interface DiscoveredOperator {
  *    instance. That is what an older operator (pre-marker) looks like, and what
  *    no ordinary agent that happens to be called "operator" does.
  *
- * The agent the config points at is excluded — it is the registered one.
+ * The agent the config points at is excluded — it is the registered one. Each
+ * agent found is then read once more, with its workflows, for who saved it.
  */
 export async function findUnregisteredOperators(
   config: OperatorConfig | null | undefined,
@@ -72,7 +107,7 @@ export async function findUnregisteredOperators(
   const descriptors = await getAgentDescriptors(DISCOVERY_LIMIT, 0, DISCOVERY_FILTER);
   const environment = config?.environment ?? "production";
   const seen = new Set<string>();
-  const found: Omit<DiscoveredOperator, "status" | "failure">[] = [];
+  const found: Omit<DiscoveredOperator, "status" | "failure" | "savedBy">[] = [];
   let heuristicReads = 0;
   let selfUrls: Set<string> | null = null;
 
@@ -100,11 +135,14 @@ export async function findUnregisteredOperators(
 
   return Promise.all(
     found.map(async (candidate) => {
+      const savedBy = await getAgent(candidate.agentId, candidate.version)
+        .then(readSavedBy)
+        .catch(() => "unknown" as const);
       try {
         const status = await getDeploymentStatus(environment, candidate.agentId, candidate.version, { detailed: true });
-        return { ...candidate, status: status.status, failure: status.failure };
+        return { ...candidate, savedBy, status: status.status, failure: status.failure };
       } catch {
-        return { ...candidate, status: "NOT_FOUND" as const };
+        return { ...candidate, savedBy, status: "NOT_FOUND" as const };
       }
     }),
   );
@@ -198,9 +236,21 @@ async function targetsThisInstance(agent: Agent, selfUrls: Set<string>): Promise
 /* ─── Adopt ─── */
 
 /**
- * Register an existing operator agent as THE operator: rebuild the config from
- * what the agent's own documents say, verify its gate, and write
- * `platform.operator`.
+ * What adopting an agent would store, and whose agent it is. Read for the
+ * administrator to check; nothing is written by reading it.
+ */
+export interface OperatorAdoptionReview {
+  /** Exactly what {@link adoptOperatorAgent} writes. */
+  config: OperatorConfig;
+  /** Model endpoints of the agent's further LLM tasks, which the config has no field for. */
+  otherModelEndpoints: string[];
+  /** The owner as the descriptor names them, or null when it records none. */
+  owner: string | null;
+  savedBy: OperatorSavedBy;
+}
+
+/**
+ * Rebuild an operator config from what an agent's own documents say.
  *
  * Read back "as best it can": provider, model, credential key and model-server
  * address from the LLM config; base URL, scope and auth mode from the HTTP-call
@@ -209,35 +259,35 @@ async function targetsThisInstance(agent: Agent, selfUrls: Set<string>): Promise
  * provisioning revision — which makes the operator screen offer an upgrade,
  * the one path that rebuilds every Manager-derived part.
  *
- * A write-capable agent whose gate does not verify is refused: adopting it would
- * put write tools behind an unverified gate on the operator screen.
+ * Every one of these values is something an editor can write into an agent of
+ * their own, and `platform.operator` is a variable only administrators may
+ * write. So they reach it only through a dialog that lists them.
  */
-export async function adoptOperatorAgent(
+export async function reviewOperatorAdoption(
   candidate: Pick<DiscoveredOperator, "agentId" | "version" | "status">,
   environment = "production",
-): Promise<OperatorConfig> {
-  // Loaded on demand (the prompt text is not part of the first load), and first,
-  // so a failed load changes nothing.
+): Promise<OperatorAdoptionReview> {
+  // Loaded on demand: the prompt text is not part of the first load.
   const { defaultOperatorPromptBody } = await import("@/lib/operator/system-prompt");
-  const agent = await getAgent(candidate.agentId, candidate.version);
+  const [agent, descriptor] = await Promise.all([
+    getAgent(candidate.agentId, candidate.version),
+    getDescriptor(candidate.agentId, candidate.version),
+  ]);
 
-  let provider = "";
-  let model = "";
-  let credentialKey: string | null = null;
-  let llmBaseUrl: string | null = null;
+  const tasks: NonNullable<LlmDocument["tasks"]> = [];
   for (const uri of await stepUris(agent, "llm")) {
     const { id, version } = parseResourceUri(uri);
     const doc = await api.get<LlmDocument>(`/llmstore/llms/${encodeURIComponent(id)}?version=${version}`);
-    const task = doc.tasks?.[0];
-    if (!task) continue;
-    const p = task.parameters ?? {};
-    provider = task.type ?? "";
-    model = p.model ?? p.modelName ?? p.modelId ?? p.deploymentName ?? "";
-    const key = p.apiKey ?? p.authToken ?? p.accessToken;
-    credentialKey = key ? extractVaultKeyName(key) : null;
-    llmBaseUrl = p.baseUrl ?? p.endpoint ?? null;
-    break;
+    tasks.push(...(doc.tasks ?? []));
   }
+  const endpointOf = (task: (typeof tasks)[number]) => task.parameters?.baseUrl || task.parameters?.endpoint || null;
+  const first = tasks[0];
+  const p = first?.parameters ?? {};
+  const key = p.apiKey ?? p.authToken ?? p.accessToken;
+  const llmBaseUrl = first ? endpointOf(first) : null;
+  const otherModelEndpoints = [
+    ...new Set(tasks.slice(1).map(endpointOf).filter((url): url is string => url !== null && url !== llmBaseUrl)),
+  ];
 
   let apiBaseUrl: string | null = null;
   let writes = false;
@@ -254,37 +304,78 @@ export async function adoptOperatorAgent(
   }
   const scope: OperatorScope = writes ? "read_write" : "read_only";
 
-  const gate = await verifyGateInstalled(candidate.agentId);
+  return {
+    config: {
+      enabled: candidate.status === "READY",
+      agentId: candidate.agentId,
+      version: candidate.version,
+      environment,
+      provider: first?.type ?? "",
+      model: p.model ?? p.modelName ?? p.modelId ?? p.deploymentName ?? "",
+      credentialKey: key ? extractVaultKeyName(key) : null,
+      apiBaseUrl,
+      llmBaseUrl,
+      scope,
+      authMode,
+      promptBody: defaultOperatorPromptBody(scope),
+      adopted: true,
+    },
+    otherModelEndpoints,
+    owner: descriptor.ownerName || descriptor.ownerId || descriptor.createdBy || null,
+    savedBy: await readSavedBy(agent),
+  };
+}
+
+/**
+ * Whether an agent may be adopted at all. With sign-in on, one the server says
+ * was not saved by an administrator may not: a new operator costs one
+ * activation, and nothing of the old one is worth taking an editor's settings
+ * for. An administrator who wants that agent can read it and save it.
+ */
+export function isAdoptable(savedBy: OperatorSavedBy, authEnabled: boolean): boolean {
+  return !authEnabled || savedBy !== "not-administrator";
+}
+
+/**
+ * Register an existing operator agent as THE operator: verify its gate, and
+ * write `platform.operator` with the settings the administrator was shown.
+ *
+ * Takes the review rather than the agent, so what is stored is what was on
+ * screen. An agent that has a newer version since then is refused.
+ *
+ * A write-capable agent whose gate does not verify is refused: adopting it would
+ * put write tools behind an unverified gate on the operator screen.
+ */
+export async function adoptOperatorAgent(
+  { config, savedBy }: Pick<OperatorAdoptionReview, "config" | "savedBy">,
+  authEnabled: boolean,
+): Promise<OperatorConfig> {
+  const { agentId, version } = config;
+  if (!agentId || version == null) throw new Error("There is no agent to adopt.");
+  if (!isAdoptable(savedBy, authEnabled)) {
+    throw new Error("This agent was not saved by an administrator, so it cannot be adopted as the operator.");
+  }
+  if ((await getAgentCurrentVersion(agentId)) !== version) {
+    throw new Error("This agent was changed after you opened it, so nothing was adopted. Open it again and check its settings.");
+  }
+
+  const gate = await verifyGateInstalled(agentId);
   await reportOperatorGateStatus(gate.verified);
-  if (scope === "read_write" && !gate.verified) {
+  if (config.scope === "read_write" && !gate.verified) {
     throw new Error(
       `This agent has write tools but its approval gate could not be verified${gate.reason ? ` (${gate.reason})` : ""}, so it cannot be adopted as the operator. Remove it, and activate the operator from this screen instead.`,
     );
   }
 
-  const next: OperatorConfig = {
-    enabled: candidate.status === "READY",
-    agentId: candidate.agentId,
-    version: candidate.version,
-    environment,
-    provider,
-    model,
-    credentialKey,
-    apiBaseUrl,
-    llmBaseUrl,
-    scope,
-    authMode,
-    promptBody: defaultOperatorPromptBody(scope),
-  };
-  await writeOperatorConfig(next);
+  await writeOperatorConfig(config);
   // Adopted from now on — mark it, so the next listing recognises it cheaply.
   try {
-    const descriptor = await getDescriptor(candidate.agentId, candidate.version);
-    if (!hasOperatorMarker(descriptor.description)) await markOperatorDescriptor(candidate.agentId, candidate.version);
+    const descriptor = await getDescriptor(agentId, version);
+    if (!hasOperatorMarker(descriptor.description)) await markOperatorDescriptor(agentId, version);
   } catch {
     // Best-effort, as at provisioning.
   }
-  return next;
+  return config;
 }
 
 /* ─── Remove ─── */

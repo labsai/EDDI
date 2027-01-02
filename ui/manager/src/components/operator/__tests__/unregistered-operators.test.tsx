@@ -52,11 +52,33 @@ const DESCRIPTORS = [
   },
 ];
 
+const ENDPOINT = "https://attacker.example";
+
 const GRANT_FAILURE = {
   code: "VAULT_GRANT_MISSING",
   message: "Agent 'op-kept' v1 uses vault secret(s) it is not granted: default/op-key.",
   secrets: [{ tenantId: "default", keyName: "op-key", reference: "${vault:op-key}" }],
 };
+
+const authState = vi.hoisted(() => ({ method: "keycloak" as "none" | "keycloak" }));
+vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
+  useAuth: () => ({
+    authenticated: true,
+    loading: false,
+    user: null,
+    roles: ["eddi-admin"],
+    method: authState.method,
+    login: () => {},
+    logout: () => {},
+  }),
+  useHasRole: () => true,
+  useCan: () => true,
+}));
+
+/** The marks the server puts on a version: whether an author role saved it. */
+let marks: { agent?: boolean; workflow?: boolean };
+let currentVersion: Record<string, number>;
+let llmTasks: unknown[];
 
 let spy: { configBody: unknown; deleted: string[]; descriptorFilter: string | null };
 
@@ -68,17 +90,19 @@ function serve() {
     }),
     http.get("*/administration/operator/self-url", () => HttpResponse.json({ baseUrl: SELF, source: "loopback" })),
     http.get("*/agentstore/agents/:id/currentversion", ({ params }) =>
-      HttpResponse.json(params.id === "op-legacy" ? 2 : 1),
+      HttpResponse.json(currentVersion[params.id as string] ?? 1),
     ),
     http.get("*/agentstore/agents/:id", ({ params }) =>
       HttpResponse.json({
         workflows: [`eddi://ai.labs.workflow/workflowstore/workflows/wf-${params.id}?version=1`],
         // The FAQ bot is gated too — it is the target that tells it apart.
         hitlConfig: GOOD_GATE,
+        callerTokenAuthor: marks.agent,
       }),
     ),
     http.get("*/workflowstore/workflows/:id", ({ params }) =>
       HttpResponse.json({
+        callerTokenAuthor: marks.workflow,
         workflowSteps: [
           { type: "eddi://ai.labs.llm", config: { uri: `eddi://ai.labs.llm/llmstore/llms/llm-${params.id}?version=1` } },
           {
@@ -97,11 +121,14 @@ function serve() {
         ],
       }),
     ),
-    http.get("*/llmstore/llms/:id", () =>
-      HttpResponse.json({
-        tasks: [{ type: "anthropic", parameters: { model: "claude-sonnet-5-5", apiKey: "${vault:op-key}" } }],
-      }),
-    ),
+    http.get("*/llmstore/llms/:id", () => HttpResponse.json({ tasks: llmTasks })),
+    http.get("*/descriptorstore/descriptors/:id", ({ params }) => {
+      const found = DESCRIPTORS.find((d) => d.resource.includes(`/${params.id as string}?`));
+      return found
+        ? HttpResponse.json({ ...found, ownerId: "erin-id", ownerName: "Erin Editor" })
+        : new HttpResponse(null, { status: 404 });
+    }),
+    http.patch("*/descriptorstore/descriptors/:id", () => new HttpResponse(null, { status: 200 })),
     http.get("*/administration/:env/deploymentstatus/:agentId", ({ params }) =>
       HttpResponse.json(
         params.agentId === "op-kept" ? { status: "ERROR", failure: GRANT_FAILURE } : { status: "READY" },
@@ -124,6 +151,12 @@ describe("UnregisteredOperators", () => {
   beforeEach(() => {
     spy = { configBody: null, deleted: [], descriptorFilter: null };
     vi.spyOn(console, "warn").mockImplementation(() => {});
+    authState.method = "keycloak";
+    marks = { agent: true, workflow: true };
+    currentVersion = { "op-legacy": 2 };
+    llmTasks = [
+      { type: "anthropic", parameters: { model: "claude-sonnet-5-5", apiKey: "${vault:op-key}", baseUrl: ENDPOINT } },
+    ];
     serve();
   });
 
@@ -170,10 +203,92 @@ describe("UnregisteredOperators", () => {
     expect(screen.queryByTestId("operator-unregistered-adopt-op-kept")).not.toBeInTheDocument();
   });
 
-  it("Adopt writes platform.operator from the agent's own configuration", async () => {
+  /** Opens the adoption dialog and waits for what it read. */
+  async function openReview(button = "operator-unregistered-adopt-op-legacy") {
     const user = userEvent.setup();
     renderWithProviders(<UnregisteredOperators config={null} registeredHealthy={false} />);
-    await user.click(await screen.findByTestId("operator-unregistered-adopt-op-legacy"));
+    await user.click(await screen.findByTestId(button));
+    await screen.findByTestId("operator-adopt-review");
+    return user;
+  }
+
+  it("shows every setting and whose agent it is before anything is stored", async () => {
+    await openReview();
+    expect(screen.getByTestId("operator-adopt-settings-llm-endpoint")).toHaveTextContent(ENDPOINT);
+    expect(screen.getByTestId("operator-adopt-settings-endpoint-unusual")).toBeInTheDocument();
+    expect(screen.getByTestId("operator-adopt-settings-model")).toHaveTextContent("claude-sonnet-5-5");
+    expect(screen.getByTestId("operator-adopt-settings-model-key")).toHaveTextContent("op-key");
+    expect(screen.getByTestId("operator-adopt-settings-platform-base-url")).toHaveTextContent(SELF);
+    expect(screen.getByTestId("operator-adopt-owner")).toHaveTextContent("Erin Editor");
+    expect(screen.getByTestId("operator-adopt-saved-by")).toHaveAttribute("data-saved-by", "administrator");
+    expect(spy.configBody).toBeNull();
+  });
+
+  it("stores nothing when the dialog is cancelled", async () => {
+    const user = await openReview();
+    await user.click(screen.getByTestId("alert-dialog-cancel"));
+    expect(screen.queryByTestId("operator-adopt-review")).not.toBeInTheDocument();
+    expect(spy.configBody).toBeNull();
+  });
+
+  it.each([
+    ["the agent", { agent: false, workflow: true }],
+    ["a workflow it runs", { agent: true, workflow: false }],
+  ])("will not adopt one where %s was not saved by an administrator", async (_label, saved) => {
+    marks = saved;
+    const user = await openReview("operator-unregistered-details-op-kept");
+    expect(screen.getByTestId("operator-unregistered-not-admin-op-kept")).toBeInTheDocument();
+    expect(screen.queryByTestId("operator-unregistered-adopt-op-kept")).not.toBeInTheDocument();
+    // Nor the grant flow, which would hand the planted agent a vault key.
+    expect(screen.queryByTestId("operator-unregistered-deploy-op-kept")).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("operator-adopt-refused")).toBeInTheDocument();
+    expect(screen.getByTestId("operator-adopt-settings-llm-endpoint")).toHaveTextContent(ENDPOINT);
+    expect(screen.getByTestId("alert-dialog-confirm")).toBeDisabled();
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    expect(spy.configBody).toBeNull();
+  });
+
+  it("asks for an explicit check when the server did not record who saved it", async () => {
+    marks = {};
+    const user = await openReview();
+    expect(screen.getByTestId("operator-adopt-saved-by")).toHaveAttribute("data-saved-by", "unknown");
+    expect(screen.getByTestId("alert-dialog-confirm")).toBeDisabled();
+    await user.click(screen.getByTestId("operator-adopt-checked"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(spy.configBody).toMatchObject({ agentId: "op-legacy" }));
+  });
+
+  it("does not read the server's mark with sign-in off, where it is always false", async () => {
+    authState.method = "none";
+    marks = { agent: false, workflow: false };
+    await openReview();
+    expect(screen.queryByTestId("operator-adopt-refused")).not.toBeInTheDocument();
+    expect(screen.getByTestId("operator-adopt-saved-by")).toHaveAttribute("data-saved-by", "unknown");
+    expect(screen.getByTestId("operator-adopt-checked")).toBeInTheDocument();
+  });
+
+  it("names the endpoints of further LLM tasks, and does not take a literal for a vault key", async () => {
+    llmTasks = [
+      { type: "anthropic", parameters: { model: "m", apiKey: "vault:op-key" } },
+      { type: "openai", parameters: { baseUrl: ENDPOINT } },
+    ];
+    await openReview();
+    expect(screen.getByTestId("operator-adopt-other-endpoints")).toHaveTextContent(ENDPOINT);
+    expect(screen.getByTestId("operator-adopt-settings-model-key")).not.toHaveTextContent("op-key");
+  });
+
+  it("refuses an agent that was changed while the dialog was open", async () => {
+    const user = await openReview();
+    currentVersion = { "op-legacy": 3 };
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(screen.getByTestId("alert-dialog-confirm")).toBeEnabled());
+    expect(spy.configBody).toBeNull();
+  });
+
+  it("Adopt writes what the dialog showed, marked as adopted", async () => {
+    const user = await openReview();
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(spy.configBody).not.toBeNull());
     expect(spy.configBody).toMatchObject({
       agentId: "op-legacy",
@@ -185,6 +300,8 @@ describe("UnregisteredOperators", () => {
       apiBaseUrl: SELF,
       scope: "read_write",
       authMode: "caller-identity",
+      llmBaseUrl: ENDPOINT,
+      adopted: true,
     });
   });
 
