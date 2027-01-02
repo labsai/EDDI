@@ -61,8 +61,15 @@ final class BoundedBodyReader {
      */
     static Bounded read(InputStream stream, long maxBytes, Duration requestTimeout, ScheduledExecutorService scheduler)
             throws IOException {
+        return readWithin(stream, maxBytes, readBudget(requestTimeout), scheduler);
+    }
+
+    /**
+     * As {@link #read}, with the whole budget given instead of derived from a
+     * request timeout.
+     */
+    static Bounded readWithin(InputStream stream, long maxBytes, Duration budget, ScheduledExecutorService scheduler) throws IOException {
         long cap = maxBytes > 0 ? maxBytes : Long.MAX_VALUE;
-        Duration budget = readBudget(requestTimeout);
         long deadlineNanos = System.nanoTime() + budget.toNanos();
 
         // The check in the loop only runs when a read returns, and a server that

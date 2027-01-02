@@ -270,6 +270,11 @@ class TeamsConnectorClientTest {
         assertEquals(OutboundHttp.DEFAULT_REQUEST_TIMEOUT, request.getAllValues().get(0).timeoutOverride());
         long left = 60_000 - sleeps.get(0);
         assertEquals(Duration.ofMillis(left), request.getAllValues().get(1).timeoutOverride());
+        // The answer's body shares the same budget, with a second at least.
+        ArgumentCaptor<BodyMode<String>> mode = ArgumentCaptor.forClass(BodyMode.class);
+        verify(http, times(2)).send(any(), mode.capture());
+        assertEquals(Duration.ofSeconds(60).minus(OutboundHttp.DEFAULT_REQUEST_TIMEOUT), mode.getAllValues().get(0).readBudget());
+        assertEquals(Duration.ofMillis(TeamsConnectorClient.MIN_BODY_WAIT_MS), mode.getAllValues().get(1).readBudget());
     }
 
     @Test
@@ -280,6 +285,8 @@ class TeamsConnectorClientTest {
         client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
         assertTrue(sleeps.get(0) >= 30_000 && sleeps.get(0) <= 36_000, "waited " + sleeps);
         assertEquals(-1, TeamsConnectorClient.retryAfterMillis("soon", now.get()));
+        assertEquals(5_000, TeamsConnectorClient.retryAfterMillis("0000000000000000000005", now.get()), "leading zeros do not make it long");
+        assertEquals(0, TeamsConnectorClient.retryAfterMillis("0000000000000000000000", now.get()));
         assertEquals(0, TeamsConnectorClient.retryAfterMillis("Thu, 01 Jan 1970 00:00:00 GMT", now.get()));
     }
 

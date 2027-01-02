@@ -51,3 +51,10 @@ unknown is not repeated (#1780), and the signing keys are renewed in the backgro
 Lands independently of the Teams HITL/groups/files/feedback branches. They overlap in `TeamsActivityHandler`,
 `TeamsConnectorClient` (groups, feedback) and `docs/teams-integration.md`. Whichever lands second resolves those
 conflicts.
+
+### Review fixes (2027-01-02)
+
+- **The answer's body counts against the 60 s too.** A body could take four times the request timeout after its headers
+  had arrived. `BodyMode.string` now takes a read budget, and a send passes what the wait for the headers leaves, one
+  second at least. A body cut short costs the message's id, not the delivery.
+- **`Retry-After` with leading zeros** was taken as longer than any deadline, by its length. The zeros are dropped first.

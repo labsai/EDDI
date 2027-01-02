@@ -94,6 +94,13 @@ public class TeamsConnectorClient {
     static final long MAX_RETRY_AFTER_SECONDS = 60;
     /** The most time one activity's delivery may take, waits included. */
     static final Duration DELIVERY_BUDGET = Duration.ofSeconds(60);
+
+    /**
+     * The least time the body of the service's answer gets, when waiting for its
+     * headers may take all that is left. It is a few bytes, and a send may end this
+     * much past the deadline.
+     */
+    static final long MIN_BODY_WAIT_MS = 1_000;
     static final Set<Integer> RETRYABLE = Set.of(429, 412, 502, 504);
     static final long MAX_RESPONSE_BYTES = 64L * 1024;
 
@@ -187,17 +194,21 @@ public class TeamsConnectorClient {
             if (remaining <= 0) {
                 throw new TeamsDeliveryException("The Teams delivery deadline passed before the message could be sent");
             }
+            // The answer's body counts too: it gets what the wait for the headers cannot
+            // use up. Cut short, it only costs the message's id, not the delivery.
+            long headerWait = Math.min(remaining, OutboundHttp.DEFAULT_REQUEST_TIMEOUT.toMillis());
+            Duration bodyWait = Duration.ofMillis(Math.max(MIN_BODY_WAIT_MS, remaining - headerWait));
             OutboundResponse<String> response;
             try {
                 var request = OutboundRequest.builder(Profile.DEFAULT, target)
                         .ssrf(SsrfPolicy.STRICT)
                         .redirects(RedirectPolicy.NEVER)
-                        .timeout(Duration.ofMillis(Math.min(remaining, OutboundHttp.DEFAULT_REQUEST_TIMEOUT.toMillis())))
+                        .timeout(Duration.ofMillis(headerWait))
                         .header("Content-Type", "application/json; charset=utf-8")
                         .header(credential.headerName(), credential.headerValue())
                         .method("POST", new RequestBody.StringBody(body, StandardCharsets.UTF_8))
                         .build();
-                response = http.send(request, BodyMode.string(MAX_RESPONSE_BYTES, BodyMode.OnOverflow.TRUNCATE));
+                response = http.send(request, BodyMode.string(MAX_RESPONSE_BYTES, BodyMode.OnOverflow.TRUNCATE, bodyWait));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new TeamsDeliveryException("Interrupted while sending to Teams", e);
@@ -338,6 +349,7 @@ public class TeamsConnectorClient {
         long cap = (MAX_RETRY_AFTER_SECONDS + 1) * 1000;
         String value = retryAfter.trim();
         if (!value.isEmpty() && value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            value = value.replaceFirst("^0+(?=.)", "");
             // Digits too many for a long are still an ask past the cap; the cap applies
             // in seconds, before the multiplication could overflow.
             return value.length() > 18 ? cap : Math.min(MAX_RETRY_AFTER_SECONDS + 1, Long.parseLong(value)) * 1000;
