@@ -971,7 +971,8 @@ saved. Before you upgrade, check:
   (`apiEndpoint`, `endpoint`) and **Elasticsearch** (`serverUrl`): remove a user name, query or
   fragment. An Azure endpoint copied with `?api-version=…` may have worked against a gateway; it now
   fails until the query is removed.
-- **Elasticsearch**: a path is refused too. It never worked; `http://es:9200/` now does.
+- **Elasticsearch**: a path is refused too. It never worked; `http://es:9200/` now does. A server that answers a search with a
+  `303` is no longer followed: name the final server in `serverUrl`.
 - **Chroma**: a `baseUrl` with a user name keeps running, but is refused the next time the knowledge
   base is saved or imported. The login in it was never sent, so removing it changes nothing.
 - The whole `fd00:ec2::/32` range, which AWS uses for instance metadata, is refused as a target,

@@ -33,8 +33,9 @@
   `VectorStoreRedirectTest` fails when a store or embedding model is added without being classified.
 - Endpoints with a user name, query or fragment need a change, see
   [Upgrading from 6.5](../upgrading-from-6.5.md#model-and-vector-store-endpoints-hold-only-scheme-host-port-and-path).
-  The redirect fix itself needs none: the old client did not follow `301`, `302`, `307` or `308` for a search or a bulk
-  write, so an Elasticsearch behind a redirecting proxy did not work before either.
+  The redirect fix needs one only where a server answers a search with a `303`, which the old client followed: set `serverUrl` to
+  the server it points to, without a path. `301`, `302`, `307` and `308` were not followed for a search or a bulk write before, and a
+  bulk write behind a `303` was sent on without its body.
 - AWS's prefix is refused whole because AWS reserves it. For the other clouds only the exact address
   is: the check also runs with SSRF protection off, where unique-local addresses stay reachable.
 
