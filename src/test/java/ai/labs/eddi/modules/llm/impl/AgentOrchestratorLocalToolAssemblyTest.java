@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.CallingDiscussion;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
@@ -64,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -331,8 +333,8 @@ class AgentOrchestratorLocalToolAssemblyTest {
         discussion.setMemberConversationIds(new HashMap<>(Map.of("agent-1", member)));
         discussion.setOriginGroupConversationId("gc-calling");
         var environment = mock(TeamLibraryEnvironment.class);
-        when(environment.audience(eq("gc-calling"), any()))
-                .thenReturn(Optional.of(new GroupFacts("user-1", null, List.of("user-1"), false)));
+        when(environment.callingDiscussion("gc-calling"))
+                .thenReturn(Optional.of(new CallingDiscussion(new GroupFacts("user-1", null, List.of("user-1"), false), Set.of())));
 
         var orchestrator = orchestrator();
         orchestrator.attachmentStore = store;
@@ -356,6 +358,6 @@ class AgentOrchestratorLocalToolAssemblyTest {
                         member);
 
         assertTrue(reply.startsWith("Shared with the group: report.pdf"), reply);
-        verify(environment).audience(eq("gc-calling"), any());
+        verify(environment).callingDiscussion("gc-calling");
     }
 }

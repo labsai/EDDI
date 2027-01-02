@@ -16,11 +16,13 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.CallingDiscussion;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -51,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,9 +61,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -344,7 +348,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         handedFor.put(new GroupFacts("user-1", null, List.of("user-1", "ben"), false), 0);
         handedFor.put(GroupFacts.unreadable(), 0);
         for (var expected : handedFor.entrySet()) {
-            when(environment.audience(eq("gc-calling"), any())).thenReturn(Optional.of(expected.getKey()));
+            when(environment.callingDiscussion("gc-calling")).thenReturn(Optional.of(new CallingDiscussion(expected.getKey(), Set.of())));
             handReport(environment);
             assertEquals(expected.getValue(), launched.size(), expected.getKey().toString());
         }
@@ -352,8 +356,24 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         assertEquals(0, launched.size(), "nobody to ask who reads it");
 
         store.grantAccess(REPORT, "gc-calling");
+        when(environment.callingDiscussion("gc-calling")).thenReturn(
+                Optional.of(new CallingDiscussion(GroupFacts.unreadable(), Set.of(new AttachmentSelector(REPORT, "1-2", null, null)))));
+        handReport(environment);
+        assertEquals(0, launched.size(), "they have two of its pages");
+        when(environment.callingDiscussion("gc-calling"))
+                .thenReturn(Optional.of(new CallingDiscussion(GroupFacts.unreadable(), Set.of(AttachmentSelector.wholeFile(REPORT)))));
         handReport(environment);
         assertEquals(1, launched.size(), "its people have the file already");
+    }
+
+    @Test
+    @DisplayName("the calling discussion is not read when the conversation owns every file handed on")
+    void theCallingDiscussionIsNotReadForOwnFiles() throws Exception {
+        storedGroup(GROUP, PeopleFixtures.groupOf());
+        var environment = mock(TeamLibraryEnvironment.class);
+        handReport(environment);
+        assertEquals(1, launched.size());
+        verify(environment, never()).callingDiscussion(any());
     }
 
     /** One turn of a discussion's member that hands the report to the group. */

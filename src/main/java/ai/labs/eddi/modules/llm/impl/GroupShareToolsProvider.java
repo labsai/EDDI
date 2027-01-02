@@ -68,6 +68,7 @@ class GroupShareToolsProvider implements ToolSourceProvider {
     private final IAttachmentStore attachmentStore;
     private final DocumentSettings settings;
     private final int maxAttachmentsPerTurn;
+    private TeamLibraryEnvironment teamEnvironment;
 
     GroupShareToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, AttachmentShareService shareService,
             IAttachmentStore attachmentStore, DocumentSettings settings, int maxAttachmentsPerTurn) {
@@ -80,12 +81,10 @@ class GroupShareToolsProvider implements ToolSourceProvider {
     }
 
     /**
-     * Reads who takes part in the discussion this one was started from;
-     * {@code null} (none wired) lets no library file be shared in such a
-     * discussion.
+     * Who takes part in the discussion this one was started from is read through
+     * {@code teamEnvironment}. Without one, or with {@code null}, no library file
+     * can be shared in such a discussion.
      */
-    private TeamLibraryEnvironment teamEnvironment;
-
     GroupShareToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
         this.teamEnvironment = teamEnvironment;
         return this;
@@ -175,7 +174,7 @@ class GroupShareToolsProvider implements ToolSourceProvider {
         }
         return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, people,
                 maxShared)
-                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, discussion.getOriginGroupConversationId(), memory));
+                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, discussion.getOriginGroupConversationId()));
     }
 
     /**

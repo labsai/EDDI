@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.documents.library.team;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -35,6 +37,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -393,6 +396,70 @@ class TeamLibraryEnvironmentTest {
         assertEquals(List.of("xavier", "alice"), facts.humanMemberIds(), "the humans of the discussion it came from, and its starter");
         assertFalse(facts.rosterUnreadable());
         assertTrue(TeamLibraryEnvironment.sharedWithOtherHumans(facts));
+    }
+
+    private void nestedGroup(String id, AgentGroupConfiguration config) throws Exception {
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getId()).thenReturn(id);
+        when(current.getVersion()).thenReturn(1);
+        when(groups.getCurrentResourceId(id)).thenReturn(current);
+        when(groups.read(id, 1)).thenReturn(config);
+    }
+
+    @Test
+    void peopleOfNestedGroupsReadTheAnswer_inEveryDiscussionOfTheChain() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(PeopleFixtures.subGroup("sub-1")));
+        nestedGroup("sub-1", config(PeopleFixtures.human("ben"), PeopleFixtures.subGroup(GROUP)));
+        var facts = env.callingDiscussion(GC).orElseThrow().facts();
+        assertEquals(List.of("ben"), facts.humanMemberIds());
+        assertFalse(facts.rosterUnreadable(), "a group nested in itself is complete");
+        assertEquals(List.of(), env.group(GC).orElseThrow().humanMemberIds(), "what a turn is offered is decided as before");
+
+        when(groups.read(GROUP, 1)).thenReturn(config());
+        parentDiscussion("alice", PeopleFixtures.subGroup("sub-1"));
+        discussion.setOriginGroupConversationId(PARENT_GC);
+        assertEquals(List.of("ben", "alice"), env.callingDiscussion(GC).orElseThrow().facts().humanMemberIds());
+
+        parentDiscussion("alice", PeopleFixtures.subGroup("sub-gone"));
+        assertTrue(env.callingDiscussion(GC).orElseThrow().facts().rosterUnreadable());
+        assertFalse(env.group(GC).orElseThrow().rosterUnreadable());
+    }
+
+    @Test
+    void nestedGroupsOfTheConfigurationARunningDiscussionStartedWith_count() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config());
+        nestedGroup("sub-1", config(PeopleFixtures.human("ben")));
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        var running = new GroupConversation();
+        running.setId(GC);
+        running.setGoverningConfig(config(PeopleFixtures.subGroup("sub-1")));
+        registry.register(running);
+        assertEquals(List.of("ben"), env.callingDiscussion(GC).orElseThrow().facts().humanMemberIds());
+        running.setGoverningConfig(config(PeopleFixtures.subGroup("sub-gone")));
+        assertTrue(env.callingDiscussion(GC).orElseThrow().facts().rosterUnreadable());
+    }
+
+    @Test
+    void theFilesOfTheCallingDiscussion_areTheStoredAndTheRunningOnes_eachAsItsPart() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config());
+        var page = new AttachmentSelector("file-1", "4-4", null, null);
+        discussion.setAttachmentSelectors(List.of(page));
+        assertEquals(Set.of(page), env.callingDiscussion(GC).orElseThrow().files());
+
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        var running = new GroupConversation();
+        running.setId(GC);
+        var shared = AttachmentSelector.wholeFile("file-2");
+        running.setMemberShares(List.of(new GroupConversation.MemberShare(shared, "conv-1", List.of(), 1, 2)));
+        registry.register(running);
+        assertEquals(Set.of(page, shared), env.callingDiscussion(GC).orElseThrow().files());
+
+        assertTrue(env.callingDiscussion(null).isEmpty());
+        assertTrue(env.callingDiscussion("64b7f0c2a1d3e4f5a6b7c8ff").isEmpty());
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(discussions).read(GC);
+        assertTrue(env.callingDiscussion(GC).isEmpty());
     }
 
     @Test

@@ -893,7 +893,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
                 groupWaitMillis(dynamicConfig, toolTimeoutMs))
                 .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId())).withPeople(this::peopleOf)
-                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, DiscussionAudience.idOf(memory), memory));
+                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, DiscussionAudience.idOf(memory)));
         if (shareBinding != null && hasStoredFile(memory)) {
             tools.add(new DelegateToGroupAndFilesTool(tool));
         } else {

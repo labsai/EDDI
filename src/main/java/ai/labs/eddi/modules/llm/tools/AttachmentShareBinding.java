@@ -235,7 +235,7 @@ public final class AttachmentShareBinding {
         for (ConversationListing.Entry entry : resolution.resolved()) {
             String refusal = people.mayReceiveLibraryFile(() -> store.ownerOf(entry.rootRef(), source)).verdict().text();
             if (refusal == null && readers != null) {
-                refusal = readers.refusal(store, entry.rootRef(), source);
+                refusal = readers.refusal(store, entry, source);
             }
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));

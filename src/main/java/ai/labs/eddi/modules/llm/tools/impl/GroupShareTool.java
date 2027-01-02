@@ -127,8 +127,8 @@ public class GroupShareTool {
     }
 
     /**
-     * Who reads this discussion's answer in the one it was started from, asked
-     * before a file is shared; {@code null} from it means it was started from none.
+     * Who reads this discussion's answer in the one it was started from, asked once
+     * per call; {@code null} from it means it was started from none.
      */
     public GroupShareTool withAnswerReaders(Supplier<AnswerReaders> answerReaders) {
         this.answerReaders = answerReaders;
@@ -163,11 +163,13 @@ public class GroupShareTool {
         Resolution resolution = service.resolveNames(listing, names);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
 
+        // Once for the call; it reads the calling discussion only for a library file.
+        AnswerReaders readers = answerReaders.get();
         List<ConversationListing.Entry> allowed = new ArrayList<>();
         for (ConversationListing.Entry entry : resolution.resolved()) {
             // A view (an extracted image or text stored as its own blob) is not a
             // discussion file a member can be sent; a part of a root is.
-            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry.rootRef(), source, gc);
+            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry, source, gc, readers);
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));
             } else if (GroupAttachmentBinder.isDiscussionFile(gc, entry.selector())) {
@@ -230,10 +232,9 @@ public class GroupShareTool {
      * people there is nobody it could reach outside its owner. A library file must
      * also be for those who read the discussion's answer elsewhere.
      */
-    private String humanRefusal(String rootRef, String source, GroupConversation gc) {
-        String refusal = people.with(gc).mayReceive(() -> store != null ? store.ownerOf(rootRef, source) : null).verdict().text();
-        AnswerReaders readers = refusal == null && store != null ? answerReaders.get() : null;
-        return readers == null ? refusal : readers.refusal(store, rootRef, source);
+    private String humanRefusal(ConversationListing.Entry entry, String source, GroupConversation gc, AnswerReaders readers) {
+        String refusal = people.with(gc).mayReceive(() -> store != null ? store.ownerOf(entry.rootRef(), source) : null).verdict().text();
+        return refusal != null || readers == null || store == null ? refusal : readers.refusal(store, entry, source);
     }
 
     private static String reply(ShareResult outcome) {

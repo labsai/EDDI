@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -142,6 +143,11 @@ public final class DiscussionPeople {
     /** Whether every group could be read, so that nobody is missing. */
     public boolean complete() {
         return complete;
+    }
+
+    /** The principal ids of these people. */
+    public Set<String> principalIds() {
+        return Collections.unmodifiableSet(people.keySet());
     }
 
     /** Reads groups from {@code store}; a failure is logged and answers null. */
