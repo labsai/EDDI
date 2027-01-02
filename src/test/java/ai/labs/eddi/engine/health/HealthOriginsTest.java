@@ -32,7 +32,7 @@ class HealthOriginsTest {
 
     @ParameterizedTest(name = "user {0} → {1}")
     @CsvSource({"agent-test:run1:case, agent-test", "system:scheduler, schedule", "a2a:anonymous, a2a", "email:integration:a@b.c, email",
-            "email-anon:abc, email", "slack:U123, slack", "webhook:hook1, webhook", "some-oidc-user, api"})
+            "email-anon:abc, email", "slack:U123, slack", "webhook:hook1, webhook", "watch:w1, watch", "some-oidc-user, api"})
     void byUserId(String userId, String origin) {
         assertEquals(origin, HealthOrigins.classify(userId, step()));
     }
@@ -40,7 +40,8 @@ class HealthOriginsTest {
     @ParameterizedTest(name = "context {0}={1} → {2}")
     @CsvSource({"groupConversationId, g1, group-member", "delegationDepth, 1, delegated", "schedule, x, schedule",
             "scheduleMaxCostPerFire, 0.5, schedule", "a2aTaskId, t1, a2a", "emailIntegration, i1, email", "slack, true, slack",
-            "webhookIntegration, w1, webhook", "channel, openai, v1", "channelIntent, channel:openai:agent:chat, v1", "mcp, true, mcp",
+            "webhookIntegration, w1, webhook", "watchIntegrationId, w1, watch", "channel, openai, v1", "channelIntent, channel:openai:agent:chat, v1",
+            "mcp, true, mcp",
             "channelIntent, channel:slack:C1, api", "channel, other, api", "language, en, api"})
     void byContext(String key, String value, String origin) {
         assertEquals(origin, HealthOrigins.classify("plain-user", step(key, value)));
@@ -63,7 +64,7 @@ class HealthOriginsTest {
     @Test
     @DisplayName("every origin is listed, and the interactive ones are origins")
     void lists() {
-        assertEquals(11, HealthOrigins.ALL.size());
+        assertEquals(12, HealthOrigins.ALL.size());
         assertTrue(HealthOrigins.ALL.containsAll(HealthOrigins.INTERACTIVE));
     }
 

@@ -12,6 +12,9 @@ import { EmailPlatformFields } from "./email-settings";
 import { DiscordPlatformFields } from "./discord-settings";
 import { discordConfigProblems } from "@/lib/discord-channel";
 import { TeamsPlatformFields } from "./teams-settings";
+import { WatchSourcesFields } from "./watch-settings";
+import { newWatchSettings, watchProblems, type WatchSettings } from "@/lib/watch-channel";
+import { watchProblemText } from "@/lib/watch-problem-text";
 import { teamsConfigProblems } from "@/lib/teams-channel";
 import {
   emailConfigProblems,
@@ -67,6 +70,7 @@ export function CreateChannelDialog({
   const [teamsConfig, setTeamsConfig] = useState<Record<string, string>>({});
   const [emailControl, setEmailControl] = useState<EmailControlLike | null>(null);
   const [targetAgentId, setTargetAgentId] = useState(defaultAgentId ?? "");
+  const [watch, setWatch] = useState<WatchSettings>(newWatchSettings);
 
   const reset = useCallback(() => {
     setStep("type");
@@ -82,6 +86,7 @@ export function CreateChannelDialog({
     setDiscordConfig({});
     setTeamsConfig({});
     setEmailControl(null);
+    setWatch(newWatchSettings());
     setTargetAgentId(defaultAgentId ?? "");
   }, [defaultAgentId]);
 
@@ -89,6 +94,7 @@ export function CreateChannelDialog({
   const isEmail = channelType === "email";
   const isDiscord = channelType === "discord";
   const isTeams = channelType === "teams";
+  const isWatch = channelType === "watch";
   const stepIndex = STEPS.indexOf(step);
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === STEPS.length - 1;
@@ -101,6 +107,7 @@ export function CreateChannelDialog({
       case "credentials":
         // A webhook is authenticated by its signature alone, so its secret is
         // required (the backend refuses to save one without it).
+        if (isWatch) return watchProblems(watch).length === 0;
         if (isWebhook) return signingSecret.trim().length > 0 && isEmptyOrReference(signingSecret);
         // The backend re-checks every rule; this only spares a round trip.
         if (isEmail) return emailConfigProblems(emailConfig).length === 0 && emailControlProblems(emailControl, emailRelayHost(emailConfig)).length === 0;
@@ -118,7 +125,9 @@ export function CreateChannelDialog({
     const config: ChannelIntegrationConfiguration = {
       name: name.trim(),
       channelType,
-      platformConfig: isEmail
+      platformConfig: isWatch
+        ? {}
+        : isEmail
         ? withEmailFixedKeys(emailConfig)
         : isDiscord
         ? { ...discordConfig }
@@ -135,6 +144,7 @@ export function CreateChannelDialog({
       // A new email integration holds a stranger's mail for review instead of
       // dropping it (email channel v3 §15 Q4); it can be switched back to drop.
       ...(isEmail ? { emailControl: { ...emailControl, onRefused: { notAllowlisted: "review" as const } } } : {}),
+      ...(isWatch ? { watch } : {}),
       targets: [createDefaultTarget(targetAgentId.trim(), isEmail)],
       defaultTargetName: "default",
     };
@@ -250,10 +260,23 @@ export function CreateChannelDialog({
           {step === "credentials" && isDiscord && (
             <DiscordPlatformFields platformConfig={discordConfig} onChange={setDiscordConfig} />
           )}
+          {step === "credentials" && isWatch && (
+            <>
+              <p className="text-xs text-muted-foreground">
+                {t("sourceWatch.createHint", "Add the feeds to read. Schedule, filter and delivery settings can be changed after creation.")}
+              </p>
+              <WatchSourcesFields watch={watch} onChange={setWatch} />
+              {watchProblems(watch).length > 0 && (
+                <ul className="list-disc ps-5 text-xs text-destructive" data-testid="watch-problems">
+                  {watchProblems(watch).map((problem, i) => <li key={i}>{watchProblemText(t, problem)}</li>)}
+                </ul>
+              )}
+            </>
+          )}
           {step === "credentials" && isTeams && (
             <TeamsPlatformFields platformConfig={teamsConfig} onChange={setTeamsConfig} />
           )}
-          {step === "credentials" && !isWebhook && !isEmail && !isDiscord && !isTeams && (
+          {step === "credentials" && !isWebhook && !isEmail && !isDiscord && !isTeams && !isWatch && (
             <>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground" htmlFor="create-channel-id">
@@ -285,6 +308,8 @@ export function CreateChannelDialog({
                   <p className="text-xs text-warn-700 dark:text-warn-300">
                     {isEmail
                       ? t("emailChannel.defaultTargetHint", "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.")
+                      : isWatch
+                      ? t("sourceWatch.defaultTargetHint", "The default target handles every delivery that no other target's event type matches. You can add more targets after creation.")
                       : isWebhook
                       ? t("webhook.defaultTargetHint", "The default target handles every event that no other target's event type matches. You can add more targets after creation.")
                       : t("channels.defaultTargetHint", "The default target handles all messages that don't match a trigger keyword. You can add more targets after creation.")}

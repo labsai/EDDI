@@ -82,6 +82,23 @@ describe("TeamBudgetCard", () => {
     expect(await within(history).findByText("2026-10")).toBeInTheDocument();
   });
 
+  it("shows nothing for a team without a budget, whose cap the backend leaves out", async () => {
+    const answered = vi.fn();
+    server.use(
+      http.get("*/groupstore/groups/:groupId/budget", () => {
+        answered();
+        return HttpResponse.json({
+          groupId: "free", groupName: "No Budget", month: "2026-11", adjustmentUsd: 0, spentUsd: 0, exhausted: false,
+          resetsAt: "2026-12-01T00:00:00Z", limitedBy: "NONE",
+        });
+      }),
+    );
+    const { queryClient } = renderPage("/x", <TeamBudgetCard groupId="free" />);
+    await waitFor(() => expect(answered).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("team-budget-card")).not.toBeInTheDocument();
+  });
+
   it("flags a spent budget and a tenant-limited one", async () => {
     server.use(
       http.get("*/groupstore/groups/:groupId/budget", () =>

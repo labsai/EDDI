@@ -265,10 +265,10 @@ public class FollowUpTools {
      * <p>
      * The origin taint ({@link TurnOrigin#CONTEXT_KEY}) is carried the same way:
      * the stored value is kept and a value the body brings is ignored. A booking
-     * made by a mail-started turn stays tainted when it fires, so an edit must not
-     * clear it (that would launder the fire past the escalation guard), and a
-     * check-back booked by an untainted turn does not take one from an edit either:
-     * only the booking turn decides it.
+     * made by a mail- or feed-started turn stays tainted when it fires, so an edit
+     * must not clear it (that would launder the fire past the escalation guard),
+     * and a check-back booked by an untainted turn does not take one from an edit
+     * either: only the booking turn decides it.
      * <p>
      * An update of a schedule that is not a stored check-back cannot turn it into
      * one: the body's markers are dropped ({@link #stripCheckBackMarkers}).
@@ -454,7 +454,7 @@ public class FollowUpTools {
                 metadata.put(METADATA_BOOKED_IN, booker.conversationId());
             }
             metadata.put(METADATA_DEPTH, booker.chainDepth() + 1);
-            // A check-back booked by a mail-started turn stays tainted when it fires,
+            // A check-back booked by a tainted turn stays tainted when it fires,
             // in a new conversation too (email plan v3 §5.3).
             String origin = TurnOrigin.current();
             if (origin != null) {

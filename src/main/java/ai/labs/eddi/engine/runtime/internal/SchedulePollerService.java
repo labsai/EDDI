@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -1119,6 +1120,12 @@ public class SchedulePollerService {
                 if (intervalSec != null && intervalSec > 0) {
                     Instant now = Instant.now();
                     Instant anchored = due != null ? due.plusSeconds(intervalSec) : now.plusSeconds(intervalSec);
+                    // "Poll now" on a source watch: feeds are read again one interval later.
+                    // Anchored on the due time, every click would push the next poll out by
+                    // another interval.
+                    if (WatchPollSchedules.isWatchPollSchedule(schedule.getMetadata()) && anchored.isAfter(now.plusSeconds(intervalSec))) {
+                        yield now.plusSeconds(intervalSec);
+                    }
                     // Clamp: a fire that overran a WHOLE interval would otherwise be
                     // scheduled into the past, which is a tight re-fire loop rather than
                     // catching up. Only then does the clamp engage — a fire that ran late
@@ -1419,7 +1426,8 @@ public class SchedulePollerService {
      * {@link #computeNextFire} anchors on {@code nextFire} (the drift-proof rule),
      * so firing manually while the next fire is still in the future moves it out by
      * one further interval — the cadence is not additionally advanced by the manual
-     * turn, but the fire the operator pre-empted is consumed.</li>
+     * turn, but the fire the operator pre-empted is consumed. A source watch's poll
+     * is the exception: its next fire is one interval from now.</li>
      * <li>{@code markCompleted} clears {@code failCount} and rewrites
      * {@code lastFired}: a manual fire that succeeds is a genuine successful fire,
      * so a schedule that had been failing stops being in backoff.</li>

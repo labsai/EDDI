@@ -483,7 +483,8 @@ public class TeamHandoffService {
             });
             if (existing != null) {
                 return new HandoffResult(Outcome.DUPLICATE, null, existing,
-                        "Already handed off earlier (status " + existing + ") — not filed again.");
+                        "Already handed off earlier (status " + existing + ") — not filed again.",
+                        handoffs.referenceOf(dedupeKey, taskId -> backlog.findById(taskId) != null ? taskId : null));
             }
             for (TaskItem task : backlog.getTasks()) {
                 if (subject.equalsIgnoreCase(task.subject())) {
@@ -520,12 +521,14 @@ public class TeamHandoffService {
             HandoffOrigin origin = originFor(request, handoffId, dedupeKey, mode == IntakeMode.AUTO ? Intake.AUTO : Intake.PENDING, now,
                     documents);
             String landed;
+            String reference = handoffId;
             if (mode == IntakeMode.AUTO) {
                 // The receiving team's run reads the task, so the task names the documents.
                 TaskItem task = backlog.addTask(new TaskItem(subject, WorkspaceHandoffs.withDocuments(description, origin.documents()), priority,
                         request.bet()).filedBy(writingAgentOf(request)).taintedBy(origin.turnOrigin()));
                 handoffs.putOrigin(task.id(), origin);
                 landed = "backlog";
+                reference = task.id();
             } else {
                 // A reviewer sees the filer's text as written and the documents on the origin;
                 // accepting it names them in the task.
@@ -535,9 +538,10 @@ public class TeamHandoffService {
             try {
                 if (workspaceStore.casRevision(workspace)) {
                     return mode == IntakeMode.AUTO
-                            ? new HandoffResult(Outcome.FILED, handoffId, null, "Handed off as \"" + subject + "\"; it is on that team's backlog.")
+                            ? new HandoffResult(Outcome.FILED, handoffId, null, "Handed off as \"" + subject + "\"; it is on that team's backlog.",
+                                    reference)
                             : new HandoffResult(Outcome.QUEUED_FOR_REVIEW, handoffId, null,
-                                    "Handed off as \"" + subject + "\"; it is waiting for that team's review.");
+                                    "Handed off as \"" + subject + "\"; it is waiting for that team's review.", reference);
                 }
                 LOGGER.debugf("Handoff CAS lost for '%s' (%s), attempt %d", LogSanitizer.sanitize(request.targetGroupId()), landed, attempt + 1);
             } catch (IResourceStore.ResourceStoreException e) {
@@ -642,6 +646,15 @@ public class TeamHandoffService {
         return IntakeMode.REVIEW;
     }
 
+    /**
+     * The origin taint a handoff is filed under: the filing turn's, and for a
+     * source watch's filing, which runs no turn, the feed's.
+     */
+    private static String originTaintOf(HandoffRequest request) {
+        return TurnOrigin.combine(TurnOrigin.current(),
+                request.sourceKind() == WorkspaceHandoffs.SourceKind.WATCH ? TurnOrigin.FEED : null);
+    }
+
     private HandoffOrigin originFor(HandoffRequest request, String handoffId, String dedupeKey, Intake intake, Instant now,
                                     List<HandoffDocument> documents) {
         List<String> lineage = new ArrayList<>(request.lineage());
@@ -652,7 +665,7 @@ public class TeamHandoffService {
         }
         return new HandoffOrigin(handoffId, request.sourceKind(), request.sourceId(), request.sourceVersion(), request.sourceConversationId(),
                 request.sourceMemberAgentId(), request.trigger(), request.decisionRef(), request.artifactId(), request.reference(),
-                request.hop() + 1, lineage, dedupeKey, now, intake, null, TurnOrigin.current(), documents);
+                request.hop() + 1, lineage, dedupeKey, now, intake, null, originTaintOf(request), documents);
     }
 
     // ----------------------------------------------------------------- helpers

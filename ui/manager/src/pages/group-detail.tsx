@@ -29,7 +29,7 @@ import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-
 import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { DiscussionTranscript } from "@/components/groups/discussion-transcript";
 import { DiscussionPanel } from "@eddi/app-kit/components/groups/overview/discussion-panel";
-import { DiscussionInsights } from "@eddi/conversation/team";
+import { DiscussionInsights, OriginBadge } from "@eddi/conversation/team";
 import { TaskBoard, PersistedTaskBoard } from "@eddi/conversation/team";
 import { DecisionRecordCard } from "@eddi/conversation/team";
 import { DiscussionInput } from "@/components/groups/discussion-input";
@@ -865,6 +865,7 @@ export function GroupDetailPage() {
                 {conv.originalQuestion}
               </p>
               <div className="flex items-center gap-1.5 mt-1">
+                <OriginBadge origin={conv.origin} />
                 {(() => {
                   // A COMPLETED discussion whose latest round did not answer is
                   // not shown as a green "Completed".

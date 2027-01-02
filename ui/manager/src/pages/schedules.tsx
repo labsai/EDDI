@@ -86,6 +86,15 @@ function isHitlTimeoutSchedule(s: ScheduleConfiguration): boolean {
   return s.metadata?.hitlType === "hitl_timeout";
 }
 
+/** A poll the server derives from a channel integration (a mailbox or a source
+ *  watch). Editing it answers 409: it is changed on the integration. */
+function channelPollTarget(s: ScheduleConfiguration): { kind: "watch" | "mail"; integrationId: string } | null {
+  const md = s.metadata;
+  const kind = md?.watchPoll === true ? "watch" : md?.emailPoll === true ? "mail" : null;
+  if (!kind) return null;
+  return { kind, integrationId: typeof md?.integrationId === "string" ? md.integrationId : "" };
+}
+
 /** A schedule the platform minted for itself: a HITL approval timeout, a RAG
  *  ingestion (RagIngestionSchedules), dream consolidation (DreamService) or a
  *  standing-team cadence (TeamCadenceService) — the markers the backend's
@@ -109,7 +118,9 @@ function isSystemManagedSchedule(s: ScheduleConfiguration): boolean {
     nonEmpty(md.dreamType) ||
     nonEmpty(md.teamCadenceType) ||
     nonEmpty(md.alertType) ||
-    md.followupType === "agent_followup"
+    md.followupType === "agent_followup" ||
+    md.watchPoll === true ||
+    md.emailPoll === true
   );
 }
 
@@ -1924,13 +1935,24 @@ export function SchedulesPage() {
                                       )
                                     : t(
                                         "schedules.systemManagedHint",
-                                        "Managed by {{productName}} (knowledge-base ingestion, memory consolidation or a team cadence). Change it where it is defined, not here."
+                                        "Managed by {{productName}} (knowledge-base ingestion, memory consolidation, a team cadence or a channel poll). Change it where it is defined, not here."
                                       )
                                 }
                                 data-testid={`system-schedule-badge-${s.id}`}
                               >
                                 {t("schedules.systemManaged", "System")}
                               </span>
+                            )}
+                            {channelPollTarget(s)?.integrationId && (
+                              <Link
+                                to={`/manage/channels/${encodeURIComponent(channelPollTarget(s)!.integrationId)}`}
+                                className="mt-0.5 block text-xs text-primary hover:underline"
+                                data-testid={`poll-schedule-link-${s.id}`}
+                              >
+                                {channelPollTarget(s)!.kind === "watch"
+                                  ? t("schedules.openWatch", "Source watch poll: open the watch")
+                                  : t("schedules.openMailbox", "Mailbox poll: open the channel")}
+                              </Link>
                             )}
                             {/* An ingestion schedule is changed on its knowledge
                                 base's source card, so say which one and go there. */}

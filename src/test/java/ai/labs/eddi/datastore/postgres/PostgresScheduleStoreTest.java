@@ -187,6 +187,39 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("origin taint — feed is kept like email, and no write lowers email to feed")
+        void originIsOnlyEverRaised() throws Exception {
+            String id = store.createSchedule(createCronSchedule("Feed", "agent1", "t"));
+            var body = store.readSchedule(id);
+            body.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.FEED)));
+            store.updateSchedule(id, body);
+
+            var clean = store.readSchedule(id);
+            clean.setMetadata(new HashMap<>(Map.of("note", "clean")));
+            store.updateSchedule(id, clean);
+            assertEquals(TurnOrigin.FEED, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()), "feed is sticky");
+            assertEquals("clean", store.readSchedule(id).getMetadata().get("note"));
+
+            store.setTurnOrigin(id, TurnOrigin.EMAIL);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+            store.setTurnOrigin(id, TurnOrigin.FEED);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()), "set does not lower");
+
+            var lower = store.readSchedule(id);
+            lower.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.FEED)));
+            store.updateSchedule(id, lower);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()), "an edit does not lower");
+
+            assertTrue(store.enableIfTimingUnchanged(id, Instant.now().plusSeconds(60),
+                    ScheduleTiming.of(store.readSchedule(id)), TurnOrigin.FEED));
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()), "enable does not lower");
+
+            String fresh = store.createSchedule(createCronSchedule("Fresh", "agent1", "t"));
+            store.setTurnOrigin(fresh, TurnOrigin.FEED);
+            assertEquals(TurnOrigin.FEED, TurnOrigin.fromMetadata(store.readSchedule(fresh).getMetadata()));
+        }
+
+        @Test
         @DisplayName("update — a clean schedule's clean write stays clean")
         void updateOfCleanScheduleStaysClean() throws Exception {
             String id = store.createSchedule(createCronSchedule("Taint", "agent1", "t"));

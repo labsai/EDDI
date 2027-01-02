@@ -96,13 +96,16 @@ export function throttleProblems(throttle: AlertRule["throttle"]): ("windowMinut
 export function ruleProblems(rule: AlertRule): string[] {
   const problems: string[] = [];
   if (!rule.name.trim()) problems.push("name");
-  if (!rule.scope.allAgents && rule.scope.agentIds.length === 0) problems.push("scope");
+  // A watch rule has no agents to name.
+  if (rule.source !== "WATCH" && !rule.scope.allAgents && rule.scope.agentIds.length === 0) problems.push("scope");
   if (rule.source === "RATING") {
     const c = rule.condition;
     const any = c.maxNormalizedScore != null || c.onComment === true || (c.tags?.length ?? 0) > 0;
     if (!any) problems.push("condition");
   } else if (rule.source === "OUTPUT_MATCH") {
     if (outputMatchProblems(rule.condition).length > 0) problems.push("condition");
+  } else if (rule.source === "WATCH") {
+    if (!rule.condition.watchEvents?.length) problems.push("condition");
   } else if (rule.source === "HEALTH") {
     if (!rule.condition.healthTriggers?.length) problems.push("condition");
   } else if (!rule.condition.errorKinds?.length) {

@@ -70,6 +70,20 @@ describe("GroupWorkspacePage — cross-team handoff", () => {
     expect(screen.getByTestId("backlog-task-t2").querySelector('[data-testid^="handoff-origin-"]')).toBeNull();
   });
 
+  it("names the source watch that filed a task", async () => {
+    const data = workspace(true);
+    data.handoffs!.origins = { t1: { ...ORIGIN, sourceKind: "WATCH", sourceId: "ch-watch", trigger: "WATCH" } };
+    server.use(
+      http.get("*/groupstore/groups/:groupId/workspace", () => HttpResponse.json(data)),
+      http.get("*/channelstore/channels/descriptors", () =>
+        HttpResponse.json([{ resource: "eddi://ai.labs.channel/channelstore/channels/ch-watch?version=1", name: "City news wire" }]),
+      ),
+      http.get("*/channelstore/channels/ch-watch", () => HttpResponse.json({ name: "City news wire", channelType: "watch", platformConfig: {}, targets: [] })),
+    );
+    renderWorkspacePage();
+    await waitFor(() => expect(screen.getByTestId("handoff-origin-h-1")).toHaveTextContent("from City news wire"));
+  });
+
   it("hides the inbox decisions and the backlog delete from a caller without EDIT", async () => {
     server.use(
       http.get("*/groupstore/groups/:groupId/workspace", () => HttpResponse.json(workspace(true))),

@@ -1,10 +1,11 @@
 import { api } from "@eddi/app-kit/lib/api-client";
 import type { AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { WatchSettings } from "@/lib/watch-channel";
 
 // ─── Types ──────────────────────────────────────────────────────
 
-export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams", "discord"] as const;
+export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams", "discord", "watch"] as const;
 
 /** Signature schemes of a `webhook` channel integration (backend default: eddi-v1). */
 export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] as const;
@@ -96,7 +97,13 @@ export async function registerDiscordCommands(id: string, expectedVersion?: numb
   return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands${query}`, {});
 }
 
-export type TargetType = "AGENT" | "GROUP";
+/**
+ * What a target starts. `AGENT` and `GROUP` have their own editors; any other
+ * value (a newer backend's) is shown as it is and saved back unchanged.
+ */
+/** `BACKLOG` (watch only): one task per item in the backlog of the group `targetId`. */
+export type KnownTargetType = "AGENT" | "GROUP" | "BACKLOG";
+export type TargetType = KnownTargetType | (string & {});
 
 /**
  * Observe mode configuration — controls when a passive observer target
@@ -228,6 +235,8 @@ export interface ChannelIntegrationConfiguration {
   platformConfig: Record<string, string>;
   /** Email integrations only; absent means every default. */
   emailControl?: EmailControl | null;
+  /** `watch` integrations only: the feeds and how they are delivered. */
+  watch?: WatchSettings;
   targets: ChannelTarget[];
   defaultTargetName: string;
 }
@@ -731,8 +740,43 @@ export async function getEnrichedChannelDescriptors(
   index = 0,
   filter = "",
 ): Promise<EnrichedChannelDescriptor[]> {
-  const descriptors = await getChannelDescriptors(limit, index, filter);
+  return enrichChannelDescriptors(await getChannelDescriptors(limit, index, filter));
+}
 
+const ALL_PAGE_SIZE = 100;
+/** A stop for a server that never ends its pages; far past any picker. */
+const ALL_MAX_PAGES = 100;
+/** Configs read at once while enriching every integration. */
+const ENRICH_BATCH = 20;
+
+/**
+ * Every integration the caller may list, for a picker that must be able to
+ * reach all of them. Pages end at an empty page or one that repeats what was
+ * already read.
+ */
+export async function getAllEnrichedChannelDescriptors(): Promise<EnrichedChannelDescriptor[]> {
+  const all: ChannelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < ALL_MAX_PAGES; page++) {
+    const fresh = (await getChannelDescriptors(ALL_PAGE_SIZE, page)).filter((d) => !seen.has(d.resource));
+    if (fresh.length === 0) break;
+    for (const d of fresh) seen.add(d.resource);
+    all.push(...fresh);
+  }
+  const enriched: EnrichedChannelDescriptor[] = [];
+  for (let from = 0; from < all.length; from += ENRICH_BATCH) {
+    enriched.push(...(await enrichChannelDescriptors(all.slice(from, from + ENRICH_BATCH))));
+  }
+  // A version listed on two pages was enriched once per batch: keep the latest.
+  const latest = new Map<string, EnrichedChannelDescriptor>();
+  for (const d of enriched) {
+    const known = latest.get(d.id);
+    if (!known || d.version > known.version) latest.set(d.id, d);
+  }
+  return [...latest.values()];
+}
+
+async function enrichChannelDescriptors(descriptors: ChannelDescriptor[]): Promise<EnrichedChannelDescriptor[]> {
   // Deduplicate by ID (keep latest version)
   const grouped = new Map<
     string,

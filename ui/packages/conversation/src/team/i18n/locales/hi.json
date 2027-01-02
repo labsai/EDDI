@@ -242,6 +242,10 @@
       "SKIPPED": "छोड़ा गया",
       "FAILED": "विफल",
       "TIMED_OUT": "समय समाप्त"
+    },
+    "turnOrigin": {
+      "email": "ईमेल से",
+      "feed": "फ़ीड से"
     }
   },
   "taskBoard": {

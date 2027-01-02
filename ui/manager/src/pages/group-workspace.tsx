@@ -12,6 +12,9 @@ import { BackLink } from "@/components/shared/back-link";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { HandoffInbox } from "@/components/groups/handoff-inbox";
 import { HandoffOriginBadge } from "@/components/groups/handoff-origin-badge";
+import { OriginBadge } from "@eddi/conversation/team";
+import { useAllEnrichedChannelDescriptors } from "@/hooks/use-channels";
+import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { cn, formatUsd } from "@eddi/app-kit/lib/utils";
 import { TeamBudgetCard } from "@eddi/app-kit/components/workforce/team-budget-card";
@@ -158,7 +161,14 @@ export function GroupWorkspacePage() {
   const deleteCadence = useDeleteWorkspaceCadence(groupId);
   const deleteTask = useDeleteWorkspaceBacklogTask(groupId);
   const reviewBet = useReviewBet(groupId);
-  const { nameOf } = useAgentNames();
+  const { nameOf: agentName } = useAgentNames();
+  // A task a source watch filed names the watch by its integration id: read the watches' names only then.
+  const fromWatch = [...(workspace?.handoffs?.inbox ?? []).map((item) => item.origin), ...Object.values(workspace?.handoffs?.origins ?? {})].some(
+    (origin) => origin?.sourceKind === "WATCH",
+  );
+  const { canAuthor } = useWorkforceAccess();
+  const watches = useAllEnrichedChannelDescriptors(fromWatch && canAuthor);
+  const nameOf = (id: string) => watches.data?.find((channel) => channel.id === id)?.name || agentName(id);
 
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
@@ -431,6 +441,7 @@ export function GroupWorkspacePage() {
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-xs font-medium text-foreground">{task.subject}</span>
                   <HandoffOriginBadge origin={workspace.handoffs?.origins?.[task.id]} nameOf={nameOf} />
+                  <OriginBadge origin={task.origin} />
                   <span className={cn("rounded-full px-1.5 py-0 text-[9px] font-medium", STATUS_BADGE[task.status] ?? "bg-muted")}>
                     {t(`groups.taskStatus.${task.status}`, STATUS_FALLBACK[task.status] ?? task.status)}
                   </span>

@@ -23,6 +23,9 @@ import java.util.List;
  * <h3>{@link AlertSource#CONVERSATION_ERROR}</h3> The turn's outcome is one of
  * {@code errorKinds} (at least one).
  *
+ * <h3>{@link AlertSource#WATCH}</h3> One of {@code watchEvents} happened to one
+ * of {@code watchIds}.
+ *
  * <h3>{@link AlertSource#HEALTH}</h3> One or more of {@code healthTriggers}:
  * {@code STATUS_CHANGE} (the status entered one of {@code healthStatuses},
  * default {@code WATCH} and {@code NEEDS_ATTENTION}), {@code BURN_RATE} (the
@@ -56,10 +59,16 @@ import java.util.List;
  * @param healthStatuses
  *            HEALTH {@code STATUS_CHANGE}: the statuses whose entry fires it
  *            ({@code WATCH}, {@code NEEDS_ATTENTION}); {@code null} for both
+ * @param watchIds
+ *            WATCH: the watch integrations to report; empty or null for all,
+ *            which is an administrator's rule
+ * @param watchEvents
+ *            WATCH: what to report (at least one)
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AlertCondition(Double maxNormalizedScore, Boolean onComment, List<String> tags, List<ErrorKind> errorKinds, String path,
-        MatchOp op, Object value, Boolean includeValue, List<HealthTrigger> healthTriggers, List<String> healthStatuses) {
+        MatchOp op, Object value, Boolean includeValue, List<HealthTrigger> healthTriggers, List<String> healthStatuses, List<String> watchIds,
+        List<WatchAlertEvent> watchEvents) {
 
     /** What makes a {@link AlertSource#HEALTH} rule fire. */
     public enum HealthTrigger {
@@ -78,6 +87,23 @@ public record AlertCondition(Double maxNormalizedScore, Boolean onComment, List<
         // fail deserialization.
         healthTriggers = healthTriggers == null ? null : Collections.unmodifiableList(new ArrayList<>(healthTriggers));
         healthStatuses = healthStatuses == null ? null : Collections.unmodifiableList(new ArrayList<>(healthStatuses));
+        watchIds = watchIds == null ? null : Collections.unmodifiableList(new ArrayList<>(watchIds));
+        watchEvents = watchEvents == null ? null : Collections.unmodifiableList(new ArrayList<>(watchEvents));
+    }
+
+    /** A condition of any source but WATCH. */
+    public AlertCondition(Double maxNormalizedScore, Boolean onComment, List<String> tags, List<ErrorKind> errorKinds, String path, MatchOp op,
+            Object value, Boolean includeValue, List<HealthTrigger> healthTriggers, List<String> healthStatuses) {
+        this(maxNormalizedScore, onComment, tags, errorKinds, path, op, value, includeValue, healthTriggers, healthStatuses, null, null);
+    }
+
+    /** A WATCH condition. */
+    public static AlertCondition watch(List<String> watchIds, List<WatchAlertEvent> watchEvents) {
+        return new AlertCondition(null, null, null, null, null, null, null, null, null, null, watchIds, watchEvents);
+    }
+
+    public boolean hasWatchFields() {
+        return (watchIds != null && !watchIds.isEmpty()) || (watchEvents != null && !watchEvents.isEmpty());
     }
 
     /** A condition of any source but HEALTH. */

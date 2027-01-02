@@ -16,6 +16,7 @@ import ai.labs.eddi.integrations.email.EmailInboundProcessor;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.openai.OpenAiMessageMapper;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.watch.WatchDelivery;
 import ai.labs.eddi.integrations.webhook.WebhookEventHandler;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 
@@ -54,12 +55,13 @@ public final class HealthOrigins {
     public static final String EMAIL = "email";
     public static final String SLACK = "slack";
     public static final String WEBHOOK = "webhook";
+    public static final String WATCH = "watch";
     public static final String V1 = "v1";
     public static final String MCP = "mcp";
     public static final String API = "api";
 
     /** Every origin, in classification order. */
-    public static final List<String> ALL = List.of(AGENT_TEST, GROUP_MEMBER, DELEGATED, SCHEDULE, A2A, EMAIL, SLACK, WEBHOOK, V1, MCP, API);
+    public static final List<String> ALL = List.of(AGENT_TEST, GROUP_MEMBER, DELEGATED, SCHEDULE, A2A, EMAIL, SLACK, WEBHOOK, WATCH, V1, MCP, API);
 
     /**
      * Origins whose conversations are people talking to the agent — the ones
@@ -111,6 +113,9 @@ public final class HealthOrigins {
         }
         if (user.startsWith(WebhookEventHandler.USER_PREFIX) || has(step, CONTEXT_WEBHOOK_INTEGRATION)) {
             return WEBHOOK;
+        }
+        if (user.startsWith(WatchDelivery.USER_PREFIX) || has(step, WatchDelivery.INTEGRATION_CONTEXT_KEY)) {
+            return WATCH;
         }
         if (OpenAiMessageMapper.CHANNEL_NAME.equals(contextValue(step, OpenAiMessageMapper.CONTEXT_CHANNEL))
                 || startsWith(contextValue(step, CONTEXT_CHANNEL_INTENT), OPENAI_INTENT_PREFIX)) {

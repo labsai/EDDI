@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
+import ai.labs.eddi.integrations.watch.WatchViews;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.*;
@@ -36,7 +37,7 @@ import java.util.List;
  * @since 6.1.0
  */
 @Path("/channelstore/channels")
-@Tag(name = "Integrations / Channels", description = "Channel integration configuration (Slack, webhook, email)")
+@Tag(name = "Integrations / Channels", description = "Channel integration configuration (Slack, webhook, email, watch)")
 @RolesAllowed({"eddi-admin", "eddi-editor"})
 public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     String resourceBaseType = "eddi://ai.labs.channel";
@@ -298,4 +299,35 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
             + "A change is a new version of the integration, audited with its reason. 409 with the current settings when "
             + "expectedVersion is not the current version; 400 for an invalid setting. Needs edit access.")
     Response updateEmailSendOut(@PathParam("id") String id, EmailSendOut.UpdateRequest request);
+
+    @GET
+    @Path("/{id}/watch/status")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "State of a source watch: each source's last poll, failures, back-off, possible gaps and TDM reservation, "
+            + "today's deliveries and spend, pending items and the next poll. Needs view access.")
+    WatchViews.Status readWatchStatus(@PathParam("id") String id);
+
+    @GET
+    @Path("/{id}/watch/items")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Items a source watch has seen, newest first, with their state and the conversation or group discussion "
+            + "they started. Filters: sourceId, state (BASELINE|FILTERED|PENDING|CLAIMED|DELIVERED|FAILED); limit (default 50, at "
+            + "most 200); pass nextCursor as 'after' for the next page. Titles are text from the feed. Needs view access.")
+    WatchViews.ItemPage readWatchItems(@PathParam("id") String id, @QueryParam("sourceId") String sourceId,
+                                       @QueryParam("state") String state, @QueryParam("limit") Integer limit,
+                                       @QueryParam("after") String after);
+
+    @POST
+    @Path("/{id}/watch/poll")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Poll a source watch now, through its schedule, at most once a minute. 409 when a poll is already "
+            + "running, 429 within a minute of the last one. Sources that are backing off stay skipped. Needs edit access.")
+    Response pollWatch(@PathParam("id") String id);
+
+    @POST
+    @Path("/{id}/watch/items/{itemKey: .+}/redeliver")
+    @Operation(description = "Make one item of a source watch pending again, also a delivered, filtered or baseline one; the next poll "
+            + "delivers it. itemKey is URL-encoded; sourceId is required. 404 for an unknown item, 409 while it is being delivered. "
+            + "Needs edit access.")
+    Response redeliverWatchItem(@PathParam("id") String id, @PathParam("itemKey") String itemKey, @QueryParam("sourceId") String sourceId);
 }

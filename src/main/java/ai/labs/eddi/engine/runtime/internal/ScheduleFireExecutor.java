@@ -38,6 +38,8 @@ import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPoller;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
@@ -183,6 +185,12 @@ public class ScheduleFireExecutor {
     EmailMailboxPoller emailMailboxPoller;
 
     /**
+     * Polls a source watch; null only in unit tests that never fire one.
+     */
+    @Inject
+    WatchPoller watchPoller;
+
+    /**
      * Re-checks, on every agent fire, that the schedule's creator may still use the
      * agent. Null only in unit tests that do not exercise the check.
      */
@@ -321,6 +329,11 @@ public class ScheduleFireExecutor {
             // agent's USE grant, so it runs before the creator check. Same machinery
             // (claim, lease, fire log) as the ingestion fast-path.
             return fireEmailPoll(schedule, instanceId, attemptNumber);
+        }
+        if (WatchPollSchedules.isWatchPollSchedule(md)) {
+            // Source watch fast-path, governed by its channel integration like a
+            // mailbox poll.
+            return fireWatchPoll(schedule, instanceId, attemptNumber);
         }
         if (AlertSchedules.isMaintenanceSchedule(md)) {
             // Alert maintenance fast-path — a system job (delivery retries, digests,
@@ -1166,6 +1179,39 @@ public class ScheduleFireExecutor {
 
         return logIngestionFire(schedule, instanceId, attemptNumber, startedAt, status, errorMessage, cost,
                 interrupted);
+    }
+
+    /**
+     * Polls one source watch. A feed outage is recorded on the source and the fire
+     * counts as COMPLETED: the poller backs off per source, and the retry ladder
+     * here would dead-letter the watch.
+     */
+    private ScheduleFireLog fireWatchPoll(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        String integrationId = WatchPollSchedules.integrationId(schedule.getMetadata());
+        if (integrationId == null || schedule.getName() == null || !schedule.getName().equals(WatchPollSchedules.scheduleName(integrationId))) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = "This watch poll schedule's name does not match the integration in its metadata";
+        } else if (watchPoller == null) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = "Source watches are not available on this node";
+        } else {
+            var report = watchPoller.poll(integrationId);
+            if (report.failed()) {
+                errorMessage = report.message();
+            }
+            LOGGER.debugf("[SCHEDULE] Watch poll for schedule '%s': %s", schedule.getName(), report.message());
+        }
+        var fireLog = new ScheduleFireLog(UUID.randomUUID().toString(), schedule.getId(), schedule.getFireId(), schedule.getNextFire(), startedAt,
+                Instant.now(), status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        try {
+            scheduleStore.logFire(fireLog);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "[SCHEDULE] Failed to log watch poll fire for schedule %s", schedule.getId());
+        }
+        return fireLog;
     }
 
     /**

@@ -113,7 +113,7 @@ export function AlertsPage() {
         ) : tab === "inbox" ? (
           <Inbox key={agentId} agentId={agentId} params={params} setParam={setParam} />
         ) : (
-          <Rules agentId={agentId} isAdmin={isAdmin} />
+          <Rules agentId={agentId} isAdmin={isAdmin} newWatch={params.get("newWatch") ?? ""} onNewWatchOpened={() => setParam("newWatch", "")} />
         )}
       </div>
     </div>
@@ -186,6 +186,7 @@ function Inbox({ agentId, params, setParam }: { agentId: string; params: URLSear
           <option value="CONVERSATION_ERROR">{t("alerts.sourceErrorShort", "Failed turns")}</option>
           <option value="OUTPUT_MATCH">{t("alerts.sourceOutputShort", "Turn results")}</option>
           <option value="HEALTH">{t("alerts.sourceHealthShort", "Agent health")}</option>
+          <option value="WATCH">{t("alerts.sourceWatchShort", "Source watches")}</option>
         </select>
         <label className="flex items-center gap-2 text-sm">
           <input
@@ -249,11 +250,18 @@ function Inbox({ agentId, params, setParam }: { agentId: string; params: URLSear
   );
 }
 
-function Rules({ agentId, isAdmin }: { agentId: string; isAdmin: boolean }) {
+/** A new WATCH rule for one watch, as the watch's status card asks for. */
+function watchRule(watchId: string): AlertRule {
+  const rule = blankRule("WATCH", "");
+  return { ...rule, condition: { ...rule.condition, watchIds: [watchId] } };
+}
+
+function Rules({ agentId, isAdmin, newWatch, onNewWatchOpened }: { agentId: string; isAdmin: boolean; newWatch: string; onNewWatchOpened: () => void }) {
   const { t } = useTranslation();
   const rules = useAlertRules(agentId || undefined);
   const remove = useDeleteAlertRule();
-  const [editing, setEditing] = useState<AlertRule | null>(null);
+  // A watch's "new alert" link opens the editor for that watch.
+  const [editing, setEditing] = useState<AlertRule | null>(() => (newWatch && isAdmin ? watchRule(newWatch) : null));
   const [deleting, setDeleting] = useState<AlertRule | null>(null);
 
   const doDelete = async (rule: AlertRule) => {
@@ -272,7 +280,16 @@ function Rules({ agentId, isAdmin }: { agentId: string; isAdmin: boolean }) {
   };
 
   if (editing) {
-    return <AlertRuleEditor initial={editing} isAdmin={isAdmin} onDone={() => setEditing(null)} />;
+    return (
+      <AlertRuleEditor
+        initial={editing}
+        isAdmin={isAdmin}
+        onDone={() => {
+          setEditing(null);
+          if (newWatch) onNewWatchOpened();
+        }}
+      />
+    );
   }
 
   const list = rules.data?.rules ?? [];
@@ -307,11 +324,17 @@ function Rules({ agentId, isAdmin }: { agentId: string; isAdmin: boolean }) {
                       ? t("alerts.sourceOutputShort", "Turn results")
                       : rule.source === "HEALTH"
                         ? t("alerts.sourceHealthShort", "Agent health")
-                        : t("alerts.sourceErrorShort", "Failed turns")}{" "}
+                        : rule.source === "WATCH"
+                          ? t("alerts.sourceWatchShort", "Source watches")
+                          : t("alerts.sourceErrorShort", "Failed turns")}{" "}
                   ·{" "}
-                  {rule.scope.allAgents
-                    ? t("alerts.allAgents", "Every agent")
-                    : t("alerts.agentCount", { n: rule.scope.agentIds.length, defaultValue: "Agents: {{n}}" })}{" "}
+                  {rule.source === "WATCH"
+                    ? rule.condition.watchIds?.length
+                      ? t("alerts.watchCount", { n: rule.condition.watchIds.length, defaultValue: "Watches: {{n}}" })
+                      : t("alerts.allWatches", "Every watch")
+                    : rule.scope.allAgents
+                      ? t("alerts.allAgents", "Every agent")
+                      : t("alerts.agentCount", { n: rule.scope.agentIds.length, defaultValue: "Agents: {{n}}" })}{" "}
                   · {t("alerts.targetCount", { n: rule.delivery.length, defaultValue: "Targets besides the inbox: {{n}}" })}
                 </p>
               </div>

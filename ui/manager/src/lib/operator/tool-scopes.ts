@@ -208,6 +208,16 @@ export const READ_ENDPOINTS: readonly string[] = [
   // The policy in plain words (email plan v3 §11): derived from the stored
   // version, read-only by construction — the endpoint has no write.
   "GET /channelstore/channels/{id}/email-policy",
+  // Source watch: why did nothing arrive. The status only: engine text and the
+  // admin's own settings. Deliberately NOT granted:
+  // - `GET …/watch/items`: titles and URLs written by outside publishers, which
+  //   must not enter the context of an agent holding admin tools (the same rule
+  //   that excludes the held-mail preview above);
+  // - `POST /channelstore/watch/preview` (returns feed text too, fetches URLs
+  //   named in the call, and is a POST);
+  // - `POST …/watch/poll` and `POST …/watch/items/{itemKey}/redeliver` (they
+  //   start agent turns and spend budget).
+  "GET /channelstore/channels/{id}/watch/status",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",

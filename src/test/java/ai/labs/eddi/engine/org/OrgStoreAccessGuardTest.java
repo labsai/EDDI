@@ -138,6 +138,8 @@ class OrgStoreAccessGuardTest {
             // attachments: the blob backends' shared interface, which passes a connection
             // on
             "BlobBackend",
+            // source watch state and item ledger: rows belong to a channel integration
+            "MongoWatchItemLedger", "MongoWatchStateStore", "PostgresWatchItemLedger", "PostgresWatchStateStore",
             // the email ledger's index builder
             "PostgresLateIndexes",
             // the pgvector embedding store and its schema: with the vector stores

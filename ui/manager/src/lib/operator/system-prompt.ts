@@ -892,7 +892,8 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   with a constant: \`path\` is properties.<name>, output.json.<a.b.c> or
   actions; \`op\` is exists, eq, neq, in, gt, gte, lt, lte or contains; no
   expressions; it carries the runtime value only with \`includeValue\` AND
-  conversation review on) or HEALTH (\`healthTriggers\`, docs "HEALTH alerts").
+  conversation review on), HEALTH (\`healthTriggers\`, docs "HEALTH alerts") or
+  WATCH (a source watch, no agent).
   Every alert lands in the Manager's Alerts inbox; a rule can also deliver to
   a Slack channel (through a Slack channel integration) and to an HMAC-signed
   https webhook (plain http is refused on save; a \`\${vault:…}\` URL resolving
@@ -978,8 +979,8 @@ const BODY_TEAM_HANDOFF = `Cross-team handoff (one team or agent files work into
   \`teamHandoff.targets[]\` (each with alias, groupId and description; plus maxPerTurn and
   maxPerConversation) or a group's \`handoffConfig.targets\`; the model calls the
   tool \`team:handoff_to_team\` with an alias, never an id. The target lists the
-  source in \`handoffConfig.accept.from\` as \`agent:<id>\` or \`group:<id>\` —
-  exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
+  source in \`handoffConfig.accept.from\` as \`agent:<id>\`, \`group:<id>\` or \`watch:<id>\`
+  — exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
 - REVIEW items wait in the receiving team's intake inbox, which no cadence pulls
   from, until a person with EDIT on the group accepts (optionally editing
   subject, description or priority) or declines. AUTO lands on the backlog at
@@ -1938,7 +1939,7 @@ your tool schemas do not cover it, not as a routine first step:
   "slack-integration"); a knowledge-base delete can warn VECTORS_LEFT_BEHIND
   (docs "rag"). An erased personal knowledge base refuses every save, upload
   and run for good (403, or REMOVAL_OWED): create a new one.
-- Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
+- Channel integrations: channelType "slack", "webhook", "email", "teams", "discord" (docs "discord") or "watch". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1955,6 +1956,10 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
+- Source watch (channelType "watch", docs "source-watch"): feeds (also by cron)
+  start turns (origin "feed") or team tasks (not_accepted: the team must
+  accept watch:<id>). Nothing arrives: read
+  /channelstore/channels/<id>/watch/status. You never read feed items.
 - Evidence sheets (docs "evidence-sheets"): unverified claims and sources.
   Another team reads one only if sharedWith and its readFrom list each other. You
   do not read them.
@@ -2056,6 +2061,7 @@ nothing smaller does.
 - HTTP tools: "httpcalls" · MCP: "mcp-server"
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
+- RSS source watch: "source-watch"
 - claims and sources of a team: "evidence-sheets"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
 - Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"

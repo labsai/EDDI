@@ -2285,6 +2285,8 @@ public class ChannelTargetRouter {
         // every restart.
         copy.setKeyProof(src.getKeyProof());
         copy.setPlatformConfig(new HashMap<>(src.getPlatformConfig()));
+        // Immutable: a record of lists nobody changes.
+        copy.setWatch(src.getWatch());
         if (src.getEmailControl() != null) {
             copy.setEmailControl(src.getEmailControl().copy());
         }

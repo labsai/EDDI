@@ -122,8 +122,8 @@ Rules are written in the Manager under **Alerts** (rule editor and event inbox),
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | A rule saved without `enabled: true` is stored disabled and never fires |
-| `scope` | — | `allAgents: true`, or `agentIds` (at most 100) |
-| `source` | — | `RATING`, `CONVERSATION_ERROR`, `OUTPUT_MATCH` or `HEALTH` |
+| `scope` | — | `allAgents: true`, or `agentIds` (at most 100). A `WATCH` rule takes none |
+| `source` | — | `RATING`, `CONVERSATION_ERROR`, `OUTPUT_MATCH`, `HEALTH` or `WATCH` |
 | `condition` | — | See below; a rule that sets another source's fields is refused |
 | `delivery` | `[]` | Up to 5 Slack / webhook targets. The Manager inbox is always a target |
 | `throttle.windowMinutes` | `60` | 1–1440. Fixed windows aligned to the epoch |
@@ -140,6 +140,7 @@ A save is validated and the error (`INVALID_RULE`) names every field that is wro
 | `CONVERSATION_ERROR` | a turn ends badly | `errorKinds`, one or more of the table below |
 | `OUTPUT_MATCH` | a turn completes and a value in its result matches | `path`, `op`, `value`, `includeValue` — see [Matching a turn's result](#matching-a-turns-result) |
 | `HEALTH` | an agent's [health](agent-health.md#health-alerts) changes for the worse — evaluated after each health rollup pass, never in a turn | `healthTriggers`, one or more of `STATUS_CHANGE`, `BURN_RATE`, `CRITICAL_TREND`; `healthStatuses` (`WATCH`, `NEEDS_ATTENTION`; both when absent) narrows `STATUS_CHANGE` |
+| `WATCH` | something happens to a [source watch](source-watch.md) | `watchEvents` (at least one, below); `watchIds` (integration ids; empty or left out = every watch) |
 
 `HEALTH` conditions fire when they **start**, not again while they last: the 7-day
 status entering one of `healthStatuses` (a rule that has not seen the agent yet
@@ -154,6 +155,48 @@ agent version; its `match` adds `healthStatus`, `previousHealthStatus` and
 fields of another source is refused, and so is a `RATING`, `CONVERSATION_ERROR` or
 `OUTPUT_MATCH` rule with `healthTriggers`. Alerting off (`eddi.alerts.enabled=false`)
 switches the evaluation off too; health collection is unaffected.
+
+### Watch events
+
+```json
+{
+  "name": "Newsroom feeds",
+  "enabled": true,
+  "source": "WATCH",
+  "condition": {
+    "watchIds": ["6aba70011a25f8be7920e001"],
+    "watchEvents": ["SOURCE_FAILING", "SOURCE_STOPPED", "DAILY_COST_BUDGET"]
+  },
+  "delivery": [ { "type": "SLACK", "channelId": "C0123456789" } ]
+}
+```
+
+| Event | Fires when |
+| --- | --- |
+| `DAILY_DELIVERY_LIMIT` | `limits.maxDeliveriesPerDay` holds items back |
+| `DAILY_COST_BUDGET` | `limits.dailyCostBudgetUsd` holds items back |
+| `SOURCE_FAILING` | a source has failed three times in a row |
+| `SOURCE_STOPPED` | a source answered 410 and is no longer read (once, at that moment) |
+| `ITEMS_FAILED` | the delivery of items was given up. The count is that of the first poll of the day that gave items up; items given up because a claim expired are not reported |
+| `WAITING_OVERFLOW` | more than `limits.maxWaitingItems` waited and the oldest were dropped |
+
+Each fires at most **once per rule, watch (and source) and UTC day**. The alert names the
+watch, the source's label and a count, never anything from a feed. Its `match` carries
+`watchId`, `watchEvent`, `sourceId` and `count`; it has no agent and no conversation.
+
+Access follows the watch: an editor may write a rule that lists watches they may `VIEW`
+(a rule over every watch needs the `eddi-admin` role), and may name a Slack channel only
+when it is served by an integration targeting an agent of each listed watch (a watch that
+delivers only to a group or a backlog has no such agent). Under enforced workspaces the
+rule and event lists of a non-administrator are per agent, so `WATCH` rules and alerts
+are not in them; they are readable by id, and delivered to their targets. A digest of
+held-back `WATCH` alerts names no watch and is an administrator's. When a rule stops
+listing a watch, the alerts it holds for its digest stay in the inbox and are not sent,
+including one another replica's cached rule holds afterwards. The same goes for what a
+rule of any source holds from before it was given another one. A Slack post of a digest is
+checked against every watch of the alerts it covers. A rule that lists a watch since
+deleted can still be saved disabled. At most
+`eddi.alerts.max-rules-per-agent` `WATCH` rules exist.
 
 | Error kind | The turn… |
 | --- | --- |
@@ -477,7 +520,7 @@ most 10,000 of each, without naming anybody else.
 | `eddi.alerts.webhook-timeout` | `10s` | Whole-exchange deadline of a webhook call (kept between 1 s and 60 s) |
 | `eddi.alerts.manager-url` | — | The Manager's base URL, for links in delivered alerts |
 | `eddi.alerts.test-max-per-minute` | `6` | Test sends one caller may make per minute (per node); `0` turns the bound off |
-| `eddi.alerts.max-rules-per-agent` | `50` | Most rules that may list one agent, and most rules over every agent (at least 1) |
+| `eddi.alerts.max-rules-per-agent` | `50` | Most rules that may list one agent, most rules over every agent, and most `WATCH` rules (at least 1) |
 
 - **Rule limit.** Every rule watching an agent is evaluated on each of its ratings
   and failed turns, so the rules per agent are capped. A create or update that would

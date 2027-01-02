@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.alerts;
 
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertMatch;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
@@ -79,6 +81,25 @@ class AlertPayloadsTest {
         assertFalse(text.contains("<https://evil.example"), text);
         assertTrue(text.contains("&lt;!channel&gt;"), text);
         assertFalse(text.contains(RATER), text);
+    }
+
+    @Test
+    @DisplayName("a watch alert has no agent: nothing renders 'agent null', and the watch facts are in the body")
+    void watchPayload() throws Exception {
+        AlertMatch match = AlertMatch.watch(List.of("watch \"Wire\": the daily cost budget is used up"), "w1",
+                WatchAlertEvent.DAILY_COST_BUDGET, null, 0);
+        var event = new AlertEvent("6aba70011a25f8be7920e0aa", "r1", "Watches", AlertSource.WATCH, AlertEvent.Kind.ALERT, null, null, null,
+                NOW, "Watches: watch \"Wire\": the daily cost budget is used up", match, List.of(), AlertEvent.State.PENDING, null, "key", 0,
+                null, null, null, null, 0);
+
+        String slack = AlertPayloads.slackText(event, Optional.of("https://m.example"));
+        String json = new ObjectMapper().writeValueAsString(AlertPayloads.webhook(event, Optional.of("https://m.example")));
+
+        assertFalse(slack.contains("null"), slack);
+        assertFalse(slack.contains("Conversation"), slack);
+        assertTrue(json.contains("\"watchId\":\"w1\""), json);
+        assertTrue(json.contains("\"watchEvent\":\"DAILY_COST_BUDGET\""), json);
+        assertFalse(json.contains("conversationview"), json);
     }
 
     @Test

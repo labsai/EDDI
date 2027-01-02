@@ -22,8 +22,8 @@ public class AlertEventQueryParams {
     public String ruleId;
 
     /**
-     * {@code RATING}, {@code CONVERSATION_ERROR}, {@code OUTPUT_MATCH} or
-     * {@code HEALTH}.
+     * {@code RATING}, {@code CONVERSATION_ERROR}, {@code OUTPUT_MATCH},
+     * {@code HEALTH} or {@code WATCH}.
      */
     @QueryParam("source")
     public String source;

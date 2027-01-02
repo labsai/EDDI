@@ -8,9 +8,12 @@ import ai.labs.eddi.engine.alerts.AlertSenders.AlertDeliveryException;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertEvent.Delivery;
 import ai.labs.eddi.engine.alerts.model.AlertEvent.DeliveryStatus;
+import ai.labs.eddi.engine.alerts.model.AlertMatch;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -156,6 +159,10 @@ public class AlertDeliveryService {
         }
     }
 
+    /** The watches behind WATCH rules; null in tests built without one. */
+    @Inject
+    WatchIntegrationDirectory watches;
+
     /**
      * Why a Slack target may not be posted to now, or null. A Slack post uses the
      * bot token of whichever integration serves the channel, so the binding the
@@ -166,6 +173,8 @@ public class AlertDeliveryService {
      * anywhere;</li>
      * <li>a rule saved before the mark existed is an administrator's when its scope
      * is several or every agent (only an administrator can save such a rule);</li>
+     * <li>a source watch alert names no agent, so the serving integration has to
+     * target an agent of the watch;</li>
      * <li>everything else needs the serving integration to target the agent the
      * alert is about ({@code event.agentId()}, else the rule's agent).</li>
      * </ul>
@@ -173,6 +182,11 @@ public class AlertDeliveryService {
     String slackRefusal(AlertEvent event, AlertRule rule, DeliveryTarget target) {
         if (channelTargetRouter == null || target.type() != DeliveryTarget.DeliveryType.SLACK || Boolean.TRUE.equals(target.adminAdmitted())) {
             return null;
+        }
+        // By the event, not by the rule as it is now: an agent's alert stays judged for
+        // that agent after its rule was turned into a WATCH rule, also in a digest.
+        if (event.agentId() == null && (event.source() == AlertSource.WATCH || rule.source() == AlertSource.WATCH)) {
+            return watchSlackRefusal(event, rule, target);
         }
         String ruleAgent = rule.scope() == null ? null : rule.scope().singleAgent();
         if (ruleAgent == null && target.adminAdmitted() == null) {
@@ -186,6 +200,37 @@ public class AlertDeliveryService {
             return null;
         }
         return "Slack channel " + target.channelId() + " is not served by a Slack integration that targets this rule's agent";
+    }
+
+    /**
+     * As {@link #slackRefusal} for a WATCH rule: the channel must still be served
+     * by an integration that targets an agent of the watch the alert is about (a
+     * digest: of every watch an alert it covers is about, whatever the rule lists
+     * now).
+     */
+    private String watchSlackRefusal(AlertEvent event, AlertRule rule, DeliveryTarget target) {
+        List<String> covered = event.match() != null && event.match().watchId() != null
+                ? List.of(event.match().watchId())
+                : coveredWatches(event);
+        List<String> ids = !covered.isEmpty()
+                ? covered
+                : rule.condition() == null || rule.condition().watchIds() == null ? List.of() : rule.condition().watchIds();
+        boolean served = !ids.isEmpty() && watches != null && ids.stream().allMatch(id -> watches.find(id)
+                .map(w -> w.agentTargets().stream()
+                        .anyMatch(agentId -> channelTargetRouter.channelTargetsAgent("slack", target.channelId(), agentId)))
+                .orElse(false));
+        return served
+                ? null
+                : "Slack channel " + target.channelId() + " is not served by a Slack integration that targets an agent of the watch";
+    }
+
+    /** The watches the alerts behind a digest are about. */
+    private List<String> coveredWatches(AlertEvent digest) {
+        if (digest.digestEventIds() == null) {
+            return List.of();
+        }
+        return digest.digestEventIds().stream().map(eventStore::read).flatMap(Optional::stream).map(AlertEvent::match)
+                .filter(match -> match != null && match.watchId() != null).map(AlertMatch::watchId).distinct().toList();
     }
 
     /** The delivery left as it was, due again after one lease. */

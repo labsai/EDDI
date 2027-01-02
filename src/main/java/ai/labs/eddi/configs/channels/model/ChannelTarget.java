@@ -27,10 +27,18 @@ import java.util.Objects;
 public class ChannelTarget {
 
     /**
-     * Target type — either a single agent or a multi-agent group discussion.
+     * Target type — a single agent, a multi-agent group discussion, or (watch
+     * integrations only) a standing team's backlog.
      */
     public enum TargetType {
-        AGENT, GROUP
+        AGENT, GROUP,
+        /**
+         * One task per watched item is filed in the backlog (or intake inbox) of the
+         * team named by {@code targetId}, a group id. No conversation is started.
+         * Allowed for {@code channelType: "watch"} only: saving it on another channel
+         * type is refused.
+         */
+        BACKLOG
     }
 
     private String name;
@@ -142,7 +150,8 @@ public class ChannelTarget {
     }
 
     /**
-     * Whether this target addresses a single agent or a group discussion.
+     * Whether this target addresses a single agent, a group discussion or a team's
+     * backlog.
      */
     public TargetType getType() {
         return type;
@@ -153,7 +162,8 @@ public class ChannelTarget {
     }
 
     /**
-     * The agent ID or group ID this target routes to, depending on {@link #type}.
+     * The agent ID or group ID this target routes to, depending on {@link #type} (a
+     * group ID for {@link TargetType#GROUP} and {@link TargetType#BACKLOG}).
      */
     public String getTargetId() {
         return targetId;

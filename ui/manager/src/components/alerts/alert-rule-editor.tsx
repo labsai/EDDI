@@ -6,6 +6,7 @@ import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { OutputMatchBuilder } from "./output-match-builder";
+import { WatchCondition } from "./watch-condition";
 import { alertErrorCode, useReloadAlertRule, useSaveAlertRule, useTestAlertRule } from "@/hooks/use-alerts";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { ruleProblems, throttleProblems } from "@/lib/alert-rules";
@@ -16,6 +17,7 @@ import {
   HEALTH_ALERT_STATUSES,
   HEALTH_TRIGGERS,
   MASKED_URL_SUFFIX,
+  NO_AGENTS,
   type AlertRule,
   type AlertSource,
   type DeliveryTarget,
@@ -69,8 +71,17 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
       return { ...r, delivery };
     });
 
+  // A WATCH rule names no agent; leaving it, an administrator starts from every agent, as a new rule does.
   const changeSource = (source: AlertSource) =>
-    set({ source, condition: defaultCondition(source) });
+    set({
+      source,
+      condition: defaultCondition(source),
+      ...(source === "WATCH"
+        ? { scope: NO_AGENTS }
+        : rule.source === "WATCH" && isAdmin
+          ? { scope: { allAgents: true, agentIds: [] } }
+          : {}),
+    });
 
   const toggleKind = (kind: ErrorKind) => {
     const kinds = new Set(rule.condition.errorKinds ?? []);
@@ -163,10 +174,13 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
             <option value="CONVERSATION_ERROR">{t("alerts.sourceError", "A turn fails")}</option>
             <option value="OUTPUT_MATCH">{t("alerts.sourceOutput", "A turn's result matches")}</option>
             <option value="HEALTH">{t("alerts.sourceHealth", "An agent's health gets worse")}</option>
+            {/* A watch rule covers no agent, so only an administrator may write one. */}
+            {(isAdmin || rule.source === "WATCH") && <option value="WATCH">{t("alerts.sourceWatch", "A source watch needs attention")}</option>}
           </select>
         </label>
       </div>
 
+      {rule.source !== "WATCH" && (
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t("alerts.ruleScope", "Agents")}</legend>
         {isAdmin && (
@@ -191,10 +205,13 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
           </div>
         )}
       </fieldset>
+      )}
 
       <fieldset className="space-y-2" data-testid="alert-rule-condition">
         <legend className="text-sm font-medium">{t("alerts.ruleCondition", "Condition")}</legend>
-        {rule.source === "OUTPUT_MATCH" ? (
+        {rule.source === "WATCH" ? (
+          <WatchCondition condition={rule.condition} onChange={setCondition} />
+        ) : rule.source === "OUTPUT_MATCH" ? (
           <OutputMatchBuilder condition={rule.condition} onChange={setCondition} />
         ) : rule.source === "RATING" ? (
           <div className="grid gap-3 sm:grid-cols-3">

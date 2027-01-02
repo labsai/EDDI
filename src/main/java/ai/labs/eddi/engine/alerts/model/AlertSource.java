@@ -25,5 +25,10 @@ public enum AlertSource {
      * significantly worse. Evaluated after each health rollup pass, never in a
      * turn; it only alerts, never acts.
      */
-    HEALTH
+    HEALTH,
+    /**
+     * A source watch reached a limit or a source or delivery of it failed. Not tied
+     * to an agent: the rule names watches, not a scope.
+     */
+    WATCH
 }

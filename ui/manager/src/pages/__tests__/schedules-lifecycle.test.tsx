@@ -205,3 +205,22 @@ describe("invalidScheduleReason", () => {
     expect(invalidScheduleReason(new ApiClientError(400, "  "))).toBeNull();
   });
 });
+
+describe("SchedulesPage — channel poll schedules", () => {
+  it("names the watch or mailbox a poll belongs to, links it and offers no edit", async () => {
+    server.use(
+      http.get("*/schedulestore/schedules", () =>
+        HttpResponse.json([
+          scheduleRow({ id: "poll-w", name: "watch-poll:ch-watch", metadata: { watchPoll: true, integrationId: "ch-watch" } }),
+          scheduleRow({ id: "poll-m", name: "email-poll:ch-email", metadata: { emailPoll: true, integrationId: "ch-email" } }),
+        ]),
+      ),
+    );
+    renderSchedules();
+    expect(await screen.findByTestId("poll-schedule-link-poll-w")).toHaveAttribute("href", "/manage/channels/ch-watch");
+    expect(screen.getByTestId("poll-schedule-link-poll-m")).toHaveAttribute("href", "/manage/channels/ch-email");
+    expect(screen.queryByTestId("edit-poll-w")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("edit-poll-m")).not.toBeInTheDocument();
+    expect(screen.getByTestId("system-schedule-badge-poll-w")).toBeInTheDocument();
+  });
+});

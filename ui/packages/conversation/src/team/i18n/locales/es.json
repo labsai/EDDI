@@ -250,6 +250,10 @@
       "SKIPPED": "Omitido",
       "FAILED": "Fallido",
       "TIMED_OUT": "Tiempo agotado"
+    },
+    "turnOrigin": {
+      "email": "Desde un correo",
+      "feed": "Desde una fuente web"
     }
   },
   "taskBoard": {

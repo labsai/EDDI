@@ -484,6 +484,8 @@ export interface TaskItem {
    * agent-filed tasks existed.
    */
   createdByAgentId?: string | null;
+  /** `email` or `feed` when the work started from mail or a feed rather than a person; absent otherwise. */
+  origin?: string | null;
   /**
    * Set when the task is a bet: a claim, the metric that judges it and the date
    * somebody looks. Absent on an ordinary task, and on every task stored before bets.
@@ -1118,6 +1120,8 @@ export interface GroupConversation {
   userId: string;
   state: GroupConversationState;
   originalQuestion: string;
+  /** `email` or `feed` when the discussion started from mail or a feed; absent otherwise. */
+  origin?: string | null;
   transcript: TranscriptEntry[];
   memberConversationIds: Record<string, string>;
   /**

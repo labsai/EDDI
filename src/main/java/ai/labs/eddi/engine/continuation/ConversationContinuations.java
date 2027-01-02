@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.watch.WatchDelivery;
 import ai.labs.eddi.integrations.webhook.WebhookEventHandler;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -157,9 +158,9 @@ public class ConversationContinuations {
     /**
      * Step key of a turn no signed-in person drove in a conversation no person
      * owns: no caller was bound to it, and the owner is the user id an inbound
-     * channel minted ({@link #isChannelUser} — a Slack, email or webhook sender). A
-     * chain such a turn starts is not re-checked against that owner — see
-     * {@link #bookedByAdmin}.
+     * channel minted ({@link #isChannelUser} — a Slack, email or webhook sender, or
+     * a source watch). A chain such a turn starts is not re-checked against that
+     * owner — see {@link #bookedByAdmin}.
      */
     public static final String STEP_STARTED_BY_NO_PERSON = "continuation:startedByNoPerson";
 
@@ -1242,10 +1243,11 @@ public class ConversationContinuations {
 
     /**
      * Whether {@code owner} is a user id an inbound channel minted for its sender:
-     * {@code slack:…}, {@code email:…}, {@code email-anon:…} or {@code webhook:…}.
-     * No signed-in user can carry one ({@code ReservedPrincipals}). Deliberately
-     * not every reserved principal: {@code system:scheduler} is what a schedule a
-     * non-admin created runs as, and its chains stay re-checked.
+     * {@code slack:…}, {@code email:…}, {@code email-anon:…}, {@code webhook:…} or
+     * {@code watch:…}. No signed-in user can carry one
+     * ({@code ReservedPrincipals}). Deliberately not every reserved principal:
+     * {@code system:scheduler} is what a schedule a non-admin created runs as, and
+     * its chains stay re-checked.
      */
     static boolean isChannelUser(String owner) {
         if (owner == null) {
@@ -1253,7 +1255,8 @@ public class ConversationContinuations {
         }
         String lowered = owner.strip().toLowerCase(Locale.ROOT);
         return lowered.startsWith(SlackUserIdentity.PREFIX) || lowered.startsWith(EmailUserIdentity.PREFIX)
-                || lowered.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || lowered.startsWith(WebhookEventHandler.USER_PREFIX);
+                || lowered.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || lowered.startsWith(WebhookEventHandler.USER_PREFIX)
+                || lowered.startsWith(WatchDelivery.USER_PREFIX);
     }
 
     public static Map<String, Object> metadata(String conversationId, int number, int max) {

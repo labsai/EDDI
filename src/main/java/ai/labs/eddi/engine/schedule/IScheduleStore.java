@@ -847,10 +847,11 @@ public interface IScheduleStore {
      * timing equals {@code expectedTiming}.
      *
      * @param turnOrigin
-     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
-     *            {@code null}; merged into the row's metadata in the SAME write, so
-     *            a dismissal that is written is tainted and one that is not written
-     *            leaves the stored origin as it was. Never clears a taint.
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL} or
+     *            {@link TurnOrigin#FEED}) or {@code null}; merged into the row's
+     *            metadata in the SAME write, so a dismissal that is written is
+     *            tainted and one that is not written leaves the stored origin as it
+     *            was. Never clears a taint.
      * @return whether the row was written; {@code false} when it is missing, no
      *         longer dead-lettered, or its timing changed since it was read
      */
@@ -878,10 +879,11 @@ public interface IScheduleStore {
      * disable the schedule {@code /enable} just re-armed).
      *
      * @param turnOrigin
-     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
-     *            {@code null}; merged into the row's metadata in the SAME write, so
-     *            an enable that is written is tainted and one that is not written
-     *            leaves the stored origin as it was. Never clears a taint.
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL} or
+     *            {@link TurnOrigin#FEED}) or {@code null}; merged into the row's
+     *            metadata in the SAME write, so an enable that is written is
+     *            tainted and one that is not written leaves the stored origin as it
+     *            was. Never clears a taint.
      * @return whether the row was written; {@code false} when it is missing or its
      *         timing changed since it was read
      */

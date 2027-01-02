@@ -16,9 +16,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The escalation guard of the email channel (email plan v3 §5.3): a turn that a
- * mail started must never widen who can make EDDI act, nor decide its own
- * approvals.
+ * The escalation guard (email plan v3 §5.3): a turn that a mail or a feed
+ * started must never widen who can make EDDI act, nor decide its own approvals.
  * <p>
  * This is the authoritative check, at runtime. It is asked in
  * {@code ToolExecutionService} for every tool call (LLM tools of every source,
@@ -34,8 +33,8 @@ import java.util.Set;
  * continuing a conversation, a schedule or a group discussion is not refused:
  * what a tainted turn starts that way is tainted itself ({@link TurnOrigin}).
  * <p>
- * Whether a turn is tainted is {@link TurnOrigin#currentIsEmail()}; outside a
- * tainted turn nothing here refuses anything.
+ * Whether a turn is tainted is {@link TurnOrigin#currentIsTainted()} — any
+ * origin; outside a tainted turn nothing here refuses anything.
  * <p>
  * Two rules, two pairs of lists:
  * <ul>
@@ -127,9 +126,9 @@ public final class EscalationGuard {
      * which no approval unlocks and which the save-time check in
      * {@code EmailAgentToolsInspector} reads.
      * <p>
-     * Without this, a mail could rewrite the prompt, the http calls or the rules an
-     * untainted conversation later runs, and so get its text run with every tool
-     * this guard refuses the mail's own conversation.
+     * Without this, a mail or a feed could rewrite the prompt, the http calls or
+     * the rules an untainted conversation later runs, and so get its text run with
+     * every tool this guard refuses the mail's own conversation.
      */
     public static final Set<String> CONFIG_TOOLS = Set.of(
             // agents, their documents and their deployment (McpAdminTools, McpSetupTools)
@@ -190,16 +189,16 @@ public final class EscalationGuard {
     private static final String NAMESPACE_SEPARATORS = "_.:/-";
 
     /** The refusal a tainted turn gets for a guarded tool or endpoint. */
-    public static final String REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started may not "
-            + "change channel integrations or their sender lists, nor decide approvals. An administrator can do this in the Manager.";
+    public static final String REFUSAL = "Refused: this conversation was started by an email or a feed, and a turn started that way may "
+            + "not change channel integrations or their sender lists, nor decide approvals. An administrator can do this in the Manager.";
 
     /**
      * The refusal a tainted turn gets for an unapproved configuration write
      * ({@link #CONFIG_TOOLS}, {@link #CONFIG_PATHS}).
      */
-    public static final String CONFIG_REFUSAL = "Refused: this conversation was started by an email, and a turn that an email started may "
-            + "not change agent configuration, prompts, triggers or deployments unless a person approves that call. Gate the tool with a "
-            + "tool approval (hitlConfig.toolApprovals), or make the change in the Manager.";
+    public static final String CONFIG_REFUSAL = "Refused: this conversation was started by an email or a feed, and a turn started that "
+            + "way may not change agent configuration, prompts, triggers or deployments unless a person approves that call. Gate the tool "
+            + "with a tool approval (hitlConfig.toolApprovals), or make the change in the Manager.";
 
     private EscalationGuard() {
     }
@@ -220,7 +219,7 @@ public final class EscalationGuard {
      * {@link #GUARDED_TOOLS}.
      */
     public static Optional<String> refuseTool(String toolName, boolean approved) {
-        if (!TurnOrigin.currentIsEmail()) {
+        if (!TurnOrigin.currentIsTainted()) {
             return Optional.empty();
         }
         if (isGuardedTool(toolName)) {
@@ -243,7 +242,7 @@ public final class EscalationGuard {
      * very call given.
      */
     public static Optional<String> refuseRequest(String method, URI uri, boolean approved) {
-        if (!TurnOrigin.currentIsEmail()) {
+        if (!TurnOrigin.currentIsTainted()) {
             return Optional.empty();
         }
         if (isGuardedRequest(method, uri)) {

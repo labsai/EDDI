@@ -379,7 +379,8 @@ public class TeamCadenceService {
                     ? cadence.createdBy()
                     : FALLBACK_USER_ID;
             // A pulled task that a tainted turn filed or changed taints the whole run
-            // (email plan v3 §5.3): its text is a mail's, and a member turn of an
+            // (email plan v3 §5.3): its text is a mail's or a feed's, and a member turn of
+            // an
             // untainted discussion could act on it with every tool the guard refuses.
             // createGroupConversation stamps the discussion from the bound taint, and
             // every member conversation inherits it from there.
@@ -1201,8 +1202,8 @@ public class TeamCadenceService {
      * task tool, not as configured text.
      */
     /**
-     * The taint of a run that works {@code pulled}: {@code TurnOrigin#EMAIL} when
-     * any of them carries it, otherwise {@code null}.
+     * The taint of a run that works {@code pulled}: the strongest any of them
+     * carries ({@code TurnOrigin#combine}), otherwise {@code null}.
      */
     static String originOf(List<TaskItem> pulled) {
         String origin = null;

@@ -242,6 +242,10 @@
       "SKIPPED": "Übersprungen",
       "FAILED": "Fehlgeschlagen",
       "TIMED_OUT": "Zeitüberschreitung"
+    },
+    "turnOrigin": {
+      "email": "Aus E-Mail",
+      "feed": "Aus einem Feed"
     }
   },
   "taskBoard": {

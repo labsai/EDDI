@@ -283,7 +283,7 @@ value, so a changed name orphans everything filed under the old one.
 for callers that bring no token: `slack:<team>:<user>` for a Slack user,
 `openwebui:…` for a header-named Open WebUI user, `group:<id>` for a group's
 shared memory, `system:…` for the scheduler and other engine work, `a2a:…`,
-`mcp:…`, `webhook:…`, `email:…` and `email-anon:…` for mail senders, `agent-test:…`,
+`mcp:…`, `webhook:…`, `watch:…` for source watches, `email:…` and `email-anon:…` for mail senders, `agent-test:…`,
 `unverified:…` for an approver nobody authenticated, `anonymous-…`, `anonymous` and
 `openai-anonymous` (the `/v1` adapter's anonymous default user), and the
 `gdpr-erased:…` pseudonym. Because ownership is a string comparison, a token
@@ -638,6 +638,19 @@ Tool *arguments* are governed at the tool-execution layer, tool *results* by the
 - **A quality check does not override the safety checks around it.** `onExhausted: "deliver-best"` lets a `reprompt` guardrail whose retries are spent deliver its best attempt instead of blocking. That attempt is first re-screened by every output guardrail **after** it in the list (the ones before it already screened it: redactions applied, a blocking finding blocks). The exhausted guardrail itself does not re-screen what it delivers, so on a `classifier` it delivers the very attempt it flagged: the deploy warns, and a safety classifier should keep `onExhausted: "block"`.
 - **Model-backed screening, and its availability trade-off.** The `classifier` type asks a safety-classifier model the agent designer configures (EDDI ships and endorses none). It reaches the model through the LLM provider client, not `OutboundHttp`: classifier endpoints are typically in-cluster, and a configured classifier `baseUrl` is the same trust class as a task's own model `baseUrl` — only configuration authors can set either. A classifier that is unreachable, times out (`timeoutMs`, default 3 s, bounded by the turn deadline) or answers something that is not a label has not checked the text, and `failMode` decides: **`closed`** (the default for `block`/`reprompt`) refuses the turn, so a classifier outage becomes an outage of every guarded agent — the safe choice where letting unscreened text through is the worse failure; **`open`** records a `warn` (reason `classifier_unavailable` / `classifier_unparseable`) and lets the text through, keeping the agent available while the screen is down. Pick per guardrail, watch `eddi.guardrail.classifier.duration{outcome}` and the `classifier_unavailable` audit reasons, and size the classifier for the input path: it runs before the main model on every turn.
 - **Limits.** Pattern guardrails catch verbatim attacks and well-formed identifiers, not paraphrase, encoding or semantics. Input guardrails screen the user's message before retrieval, so a blocked message issues no RAG query and the query is the redacted text; an `httpCallRag` template that reads `memory.current.input` directly still sees the stored, unredacted text.
+
+### Text from a watched feed
+
+A [source watch](source-watch.md#what-feed-text-is-not-protected-by) hands text written by a
+feed's publisher to an agent or, as a task, to a team. EDDI marks it as untrusted in the text
+it writes into a backlog task, and the work carries the **origin taint** `feed`: turns,
+discussions, backlog tasks and the runs that work them. A tainted turn can never change channel
+integrations or decide approvals, and changes agent configuration only when a person approved
+that call — the same rules as for a turn that began with an inbound e-mail
+([email-integration.md](email-integration.md#a-mail-cannot-change-its-own-rules)). The e-mail
+approval gate and reply review are for mail only, so keep tools with side effects away from the
+agent a watch starts, keep `REVIEW` intake for backlog targets, and keep approval gates on the
+receiving team's tools. Inbound webhook turns carry no taint.
 
 ### Egress needs an approval the designer cannot switch off
 
@@ -1149,6 +1162,10 @@ as `UrlValidationUtils` — it calls `isPrivateAddress` and `isBlockedHostname` 
 
 The allowlist does **not** exempt private addresses: an on-premises mail server named by a channel or knowledge-base
 author is refused.
+
+The [source watch](source-watch.md) is such an author too: the feed addresses of a watch are refused when they name a
+private address and are checked again, with every redirect, on every fetch and preview. Feed text is untrusted and
+reaches templates only as data.
 
 The [email channel](email-integration.md) is such an author: its IMAP host — and in conversation mode its SMTP relay
 (`smtpHost`, 587 with STARTTLS required or 465 with TLS) — is checked by this policy when the integration is saved and

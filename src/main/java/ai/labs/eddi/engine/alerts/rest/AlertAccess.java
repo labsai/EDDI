@@ -8,10 +8,12 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertScope;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -60,6 +62,10 @@ public class AlertAccess {
     public AlertAccess(ResourceAccessGuard accessGuard, ConversationAccessGuard conversationAccessGuard) {
         this(accessGuard, conversationAccessGuard, null);
     }
+
+    /** The watches a WATCH rule may name; null in tests built without one. */
+    @Inject
+    WatchIntegrationDirectory watches;
 
     /** Unrestricted visibility: every agent's rules and events. */
     public boolean isAdmin() {
@@ -118,6 +124,10 @@ public class AlertAccess {
         if (isAdmin()) {
             return;
         }
+        if (rule.source() == AlertSource.WATCH) {
+            requireWatches(rule);
+            return;
+        }
         String agentId = rule.scope() == null ? null : rule.scope().singleAgent();
         if (agentId == null) {
             throw AlertErrors.forbidden(AlertErrors.ADMIN_SCOPE_REQUIRED, "Rules over every agent or several agents are an administrator's");
@@ -133,16 +143,74 @@ public class AlertAccess {
         if (hasAdminRole()) {
             return;
         }
+        if (rule.source() == AlertSource.WATCH) {
+            requireWatches(rule);
+            requireNoWebhook(rule);
+            return;
+        }
         AlertScope scope = rule.scope();
         String agentId = scope == null ? null : scope.singleAgent();
         if (agentId == null) {
             throw AlertErrors.forbidden(AlertErrors.ADMIN_SCOPE_REQUIRED,
                     "Rules over every agent or several agents are an administrator's; scope the rule to one agent");
         }
+        requireNoWebhook(rule);
+        requireAgent(agentId);
+    }
+
+    private static void requireNoWebhook(AlertRule rule) {
         if (rule.delivery().stream().anyMatch(t -> t != null && t.type() == DeliveryTarget.DeliveryType.WEBHOOK)) {
             throw AlertErrors.forbidden(AlertErrors.WEBHOOK_ADMIN_ONLY, "Webhook targets are an administrator's; use Slack or the inbox");
         }
-        requireAgent(agentId);
+    }
+
+    /**
+     * VIEW on every watch the rule lists; a rule over every watch is an
+     * administrator's. A watch that does not exist reads the same as one the caller
+     * may not see.
+     */
+    private void requireWatches(AlertRule rule) {
+        List<String> ids = rule.condition() == null ? null : rule.condition().watchIds();
+        if (ids == null || ids.isEmpty()) {
+            throw AlertErrors.forbidden(AlertErrors.ADMIN_SCOPE_REQUIRED,
+                    "A rule over every watch is an administrator's; list the watches in condition.watchIds");
+        }
+        for (String watchId : ids) {
+            requireViewOfWatch(watchId);
+        }
+    }
+
+    private void requireViewOfWatch(String watchId) {
+        if (watchId == null || !accessGuard.hasAccess(watchId, AccessLevel.VIEW)) {
+            throw AlertErrors.forbidden(AlertErrors.NOT_PERMITTED, "Access denied");
+        }
+    }
+
+    /**
+     * Refuses a WATCH rule that lists something that is not a watch. Runs after
+     * {@link #requireWritable}, so it tells a caller nothing they could not see.
+     */
+    public void requireKnownWatches(AlertRule rule) {
+        requireKnownWatches(rule, null);
+    }
+
+    /**
+     * As {@link #requireKnownWatches(AlertRule)}, and a rule being saved disabled
+     * may keep what {@code stored} already lists: a watch that was deleted must not
+     * keep its rule from being switched off.
+     */
+    public void requireKnownWatches(AlertRule rule, AlertRule stored) {
+        if (watches == null || rule.source() != AlertSource.WATCH || rule.condition() == null || rule.condition().watchIds() == null) {
+            return;
+        }
+        List<String> kept = rule.enabled() || stored == null || stored.condition() == null || stored.condition().watchIds() == null
+                ? List.of()
+                : stored.condition().watchIds();
+        for (String watchId : rule.condition().watchIds()) {
+            if (!kept.contains(watchId) && watches.find(watchId).isEmpty()) {
+                throw AlertErrors.badRequest(AlertErrors.INVALID_RULE, "condition.watchIds: there is no watch " + watchId);
+            }
+        }
     }
 
     /**
@@ -161,6 +229,15 @@ public class AlertAccess {
         if (hasAdminRole() || rule == null) {
             return;
         }
+        if (rule.source() == AlertSource.WATCH) {
+            for (DeliveryTarget target : rule.delivery()) {
+                if (target != null && target.type() == DeliveryTarget.DeliveryType.SLACK && !channelServesWatches(target.channelId(), rule)) {
+                    throw AlertErrors.forbidden(AlertErrors.SLACK_CHANNEL_NOT_PERMITTED, "Slack channel " + target.channelId()
+                            + " is not served by a Slack integration that targets an agent of every listed watch");
+                }
+            }
+            return;
+        }
         String agentId = rule.scope() == null ? null : rule.scope().singleAgent();
         for (DeliveryTarget target : rule.delivery()) {
             if (target == null || target.type() != DeliveryTarget.DeliveryType.SLACK) {
@@ -172,6 +249,21 @@ public class AlertAccess {
                         "Slack channel " + target.channelId() + " is not served by a Slack integration that targets this agent");
             }
         }
+    }
+
+    /**
+     * The channel's Slack integration targets an agent of each listed watch, which
+     * the caller may edit.
+     */
+    private boolean channelServesWatches(String channelId, AlertRule rule) {
+        List<String> ids = rule.condition() == null ? null : rule.condition().watchIds();
+        if (channelTargetRouter == null || watches == null || ids == null || ids.isEmpty()) {
+            return false;
+        }
+        return ids.stream().allMatch(id -> watches.find(id).map(w -> w.agentTargets().stream()
+                .anyMatch(agentId -> channelTargetRouter.channelTargetsAgent("slack", channelId, agentId)
+                        && accessGuard.hasAccess(agentId, AccessLevel.EDIT)))
+                .orElse(false));
     }
 
     /**
@@ -191,6 +283,13 @@ public class AlertAccess {
 
     /** May the caller see or act on this event? */
     public void requireEvent(AlertEvent event) {
+        if (event.source() == AlertSource.WATCH) {
+            if (!isAdmin()) {
+                // A digest names no watch, so it is an administrator's.
+                requireViewOfWatch(event.match() == null ? null : event.match().watchId());
+            }
+            return;
+        }
         requireAgent(event.agentId());
     }
 

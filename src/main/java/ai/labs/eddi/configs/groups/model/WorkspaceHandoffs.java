@@ -60,9 +60,11 @@ public class WorkspaceHandoffs {
      */
     public static final int MAX_DOCUMENT_TEAM_PATH = 200;
 
-    /** Who filed: a standalone agent or a group. */
+    /** Who filed: a standalone agent, a group or a source watch. */
     public enum SourceKind {
-        AGENT, GROUP;
+        AGENT, GROUP,
+        /** A {@code watch} channel integration filing feed items. */
+        WATCH;
 
         /** The {@code accept.from[].source} spelling of {@code id}. */
         public String key(String id) {
@@ -76,6 +78,8 @@ public class WorkspaceHandoffs {
         TOOL,
         /** A {@code handoffConfig.onDecision} rule on discussion completion. */
         DECISION,
+        /** A source watch found a new or changed feed item. */
+        WATCH,
         /** A used claim of an evidence sheet was corrected. */
         CORRECTION
     }
@@ -98,10 +102,11 @@ public class WorkspaceHandoffs {
      * @param handoffId
      *            stable id of the handoff (also the inbox item id)
      * @param sourceKind
-     *            {@link SourceKind#AGENT} or {@link SourceKind#GROUP}
+     *            {@link SourceKind#AGENT}, {@link SourceKind#GROUP} or
+     *            {@link SourceKind#WATCH}
      * @param sourceId
-     *            the agent or group config id, derived by the engine, never by the
-     *            model
+     *            the agent or group config id, or the watch integration id, derived
+     *            by the engine, never by the model
      * @param sourceVersion
      *            the source agent's version when known
      * @param sourceConversationId
@@ -130,10 +135,11 @@ public class WorkspaceHandoffs {
      * @param reviewedAt
      *            when a human decided, for REVIEW items
      * @param turnOrigin
-     *            the origin taint ({@code TurnOrigin#EMAIL}) of the turn that filed
-     *            the handoff, or {@code null}. A human accepting a REVIEW item does
-     *            not clear it: the task it becomes carries it on (email plan v3
-     *            §5.3). An old document reads as untainted.
+     *            the origin taint ({@code TurnOrigin}: {@code email} or
+     *            {@code feed}) of the turn that filed the handoff, or {@code null}.
+     *            A human accepting a REVIEW item does not clear it: the task it
+     *            becomes carries it on (email plan v3 §5.3). An old document reads
+     *            as untainted.
      * @param documents
      *            the team library documents that went with the handoff (WP-7.4), by
      *            their owner-qualified names; never a storage reference, and never
@@ -345,6 +351,24 @@ public class WorkspaceHandoffs {
         for (InboxItem item : inbox) {
             if (item.origin() != null && dedupeKey.equals(item.origin().dedupeKey())) {
                 return "PENDING_REVIEW";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The backlog task id that {@code dedupeKey} produced, or the handoff id of the
+     * inbox item still holding it; {@code null} when neither is known.
+     */
+    public synchronized String referenceOf(String dedupeKey, Function<String, String> backlogStatus) {
+        for (Map.Entry<String, HandoffOrigin> entry : origins.entrySet()) {
+            if (dedupeKey.equals(entry.getValue().dedupeKey()) && backlogStatus.apply(entry.getKey()) != null) {
+                return entry.getKey();
+            }
+        }
+        for (InboxItem item : inbox) {
+            if (item.origin() != null && dedupeKey.equals(item.origin().dedupeKey())) {
+                return item.handoffId();
             }
         }
         return null;

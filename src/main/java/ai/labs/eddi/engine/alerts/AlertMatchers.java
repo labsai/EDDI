@@ -82,6 +82,9 @@ public final class AlertMatchers {
         if (match.errorKind() != null) {
             return rule.name() + ": " + describe(match.errorKind()) + " (agent " + agent + ")";
         }
+        if (rule.source() == AlertSource.WATCH) {
+            return rule.name() + ": " + String.join(", ", match.matched());
+        }
         if (rule.source() == AlertSource.OUTPUT_MATCH || rule.source() == AlertSource.HEALTH) {
             return rule.name() + ": " + String.join(", ", match.matched()) + " (agent " + agent + ")";
         }

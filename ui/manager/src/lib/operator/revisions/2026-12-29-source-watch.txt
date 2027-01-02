@@ -1,0 +1,3 @@
+Knows source watches: they can run on a cron, mark what they start with origin
+"feed" and raise WATCH alerts. Can read a watch's status (not its items, which
+carry outside text), and knows why a watch delivers nothing.

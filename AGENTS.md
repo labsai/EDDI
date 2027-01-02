@@ -195,6 +195,7 @@ Areas with a written plan and work still open. This list carries no status on pu
 | Documentation site cutover | [`planning/docs-site-migration-plan.md`](planning/docs-site-migration-plan.md) |
 | Native image (GraalVM) | [`planning/native-image-migration.md`](planning/native-image-migration.md) |
 | Post-quantum readiness — crypto-agile agent signing (ML-DSA), TLS named groups, key-strength floors | [`planning/pqc-readiness-plan.md`](planning/pqc-readiness-plan.md) |
+| Source watch (feeds that start agents or file team tasks), evidence sheets, near-copy check, newsroom example | [`planning/source-watch-and-newsroom-plan.md`](planning/source-watch-and-newsroom-plan.md) |
 
 Intended, with no plan written yet: a DAG pipeline (parallel task execution and a dependency graph), a time-travelling debugger and a visual pipeline builder. Write the plan before the code.
 
