@@ -27,11 +27,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EscalationGuardMcpParityTest {
 
     /** Tools named for a read. Anything else counts as a write. */
-    private static final Pattern READ = Pattern.compile("(read|list|get|count|summarize|compare|search|suggest|describe|export)_.*");
+    private static final Pattern READ = Pattern.compile("(read|list|get|count|summarize|compare|search|suggest|describe)_.*");
 
     private static final String TAINTS = "what it books or starts carries the origin taint, so it runs tainted";
     private static final String TEAM_WORKSPACE = "a team's workspace: what a tainted turn files there is tainted itself";
-    private static final String MEMORY = "a memory a tainted turn writes is tainted; the REST twin is open to eddi-user";
 
     private static final Map<String, String> REACHABLE = reachable();
 
@@ -49,9 +48,7 @@ class EscalationGuardMcpParityTest {
         reachable.put("schedule_lesson_consolidation", TEAM_WORKSPACE);
         reachable.put("unschedule_lesson_consolidation", TEAM_WORKSPACE);
         reachable.put("review_conversation_rating", "a reviewer's mark on user feedback; it can be set again");
-        reachable.put("upsert_user_memory", MEMORY);
-        reachable.put("delete_user_memory", MEMORY);
-        reachable.put("delete_all_user_memories", MEMORY);
+        reachable.put("upsert_user_memory", "the entry is stored with the origin taint, and untainted conversations are not shown it");
         return reachable;
     }
 
@@ -81,7 +78,8 @@ class EscalationGuardMcpParityTest {
                 "register_discord_commands", "run_email_self_test")) {
             assertTrue(EscalationGuard.isGuardedTool(tool), tool);
         }
-        for (String tool : Set.of("update_prompt_snippet", "upgrade_conversations", "delete_user_data", "update_agent")) {
+        for (String tool : Set.of("update_prompt_snippet", "upgrade_conversations", "delete_user_data", "export_user_data",
+                "delete_all_user_memories", "update_agent")) {
             assertTrue(EscalationGuard.isConfigTool(tool), tool);
         }
     }

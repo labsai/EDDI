@@ -859,7 +859,8 @@ refused above. Refused unless approved:
   `create_resource`, `update_resource`, `delete_resource`, `deploy_agent`, `undeploy_agent`, `create_agent_trigger`,
   `update_agent_trigger`, `delete_agent_trigger`, `create_group`, `update_group`, `delete_group`,
   `create_group_from_template`, `create_prompt_snippet`, `update_prompt_snippet`, `delete_prompt_snippet`,
-  `upgrade_conversations`, `update_agent_health_profile`, `acknowledge_alert_event`, `delete_user_data`, and the
+  `upgrade_conversations`, `update_agent_health_profile`, `acknowledge_alert_event`, `delete_user_data`, `export_user_data`,
+  `delete_user_memory`, `delete_all_user_memories`, and the
   dynamic-agent tools `createSubAgent` and `retainAgent`;
 - any write to the configuration stores — `/agentstore`, `/workflowstore`, `/llmstore`, `/apicallstore`,
   `/mcpcallsstore`, `/ragstore` (ingestion included), `/rulestore`, `/outputstore`, `/propertysetterstore`,

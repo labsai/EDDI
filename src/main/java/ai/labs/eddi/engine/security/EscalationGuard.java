@@ -167,6 +167,8 @@ public final class EscalationGuard {
             // running conversations moved to another agent version, an agent's health
             // profile, an alert taken off the list, a user's data erased
             "upgrade_conversations", "update_agent_health_profile", "acknowledge_alert_event", "delete_user_data",
+            // any named user's data handed over whole, and memories deleted for good
+            "export_user_data", "delete_user_memory", "delete_all_user_memories",
             // dynamic agents (CreateSubAgentTool, TeardownAgentTool): a created agent is
             // deployed, and a retained one outlives the discussion
             "createsubagent", "retainagent");
