@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.agents.rest;
 
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
@@ -35,6 +36,7 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
@@ -188,6 +190,14 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     AgentCallOversightGuard oversightGuard;
+
+    /**
+     * Refuses a new reference to a configuration whose stored plaintext credential
+     * the caller may not use. Field-injected; null in tests built with {@code new},
+     * which skips the check.
+     */
+    @Inject
+    StoredCredentialGuard storedCredentialGuard;
 
     /**
      * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
@@ -414,7 +424,8 @@ public class RestAgentStore implements IRestAgentStore {
         // Lowering is the admin-only call that names the new value in its path.
         neverLowerMinimumSignatureAlgorithm(id, agentConfiguration, stored);
         validateSecurityFlags(id, agentConfiguration);
-        requireWorkflowsExist(agentConfiguration);
+        requireWorkflowsExist(agentConfiguration, stored);
+        requireMayReference(agentConfiguration, stored);
         // The version the carry-over check reads (stored) is the version updated.
         requireMayAuthorProvider(agentConfiguration, stored);
         return updateWithCompatibility(id, resolvedVersion, agentConfiguration, compatible);
@@ -883,7 +894,8 @@ public class RestAgentStore implements IRestAgentStore {
         validateSecurityFlags(null, agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
         HealthConfigValidator.validate(agentConfiguration);
-        requireWorkflowsExist(agentConfiguration);
+        requireWorkflowsExist(agentConfiguration, null);
+        requireMayReference(agentConfiguration, null);
         requireMayAuthorProvider(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
@@ -932,10 +944,12 @@ public class RestAgentStore implements IRestAgentStore {
         // so the '0 means current' shorthand that PUT and DELETE accept 404'd here.
         version = restVersionInfo.validateParameters(id, version);
         try {
-            AgentConfiguration agentConfig = agentStore.read(id, version);
-            // Read from the store, not through readAgent: the copy keeps the original's
-            // credentials. A marker can only be here if something stored one.
-            RedactionMarkerGuard.requireNone(agentConfig);
+            // Read from the store, not through readAgent: the copy of somebody who may edit
+            // the original keeps its credentials; anyone else's comes without them. A
+            // marker can only be here if something stored one.
+            var copy = StoredCredentials.copyFor(resourceAccessGuard, id, agentStore.read(id, version), AgentConfiguration.class);
+            AgentConfiguration agentConfig = copy.document();
+            boolean credentialsDropped = copy.credentialsDropped();
             RatingConfigValidator.validate(agentConfig);
             HealthConfigValidator.validate(agentConfig);
             requireMayAuthorProvider(agentConfig, null);
@@ -950,6 +964,10 @@ public class RestAgentStore implements IRestAgentStore {
             if (agentConfig.getSecurity() != null) {
                 agentConfig.getSecurity().setSignInterAgentMessages(false);
             }
+            if (!deepCopy) {
+                // The copy names the original's workflows; a deep copy gets its own.
+                requireMayReference(agentConfig, null);
+            }
             if (deepCopy) {
                 List<URI> packages = agentConfig.getWorkflows();
                 for (int i = 0; i < packages.size(); i++) {
@@ -963,6 +981,7 @@ public class RestAgentStore implements IRestAgentStore {
                                 workflowUri, wfResId.getId(), wfResId.getVersion(), duplicateResourceResponse.getStatus()));
                     }
                     packages.set(i, newResourceLocation);
+                    credentialsDropped |= StoredCredentials.saysDropped(duplicateResourceResponse);
                 }
             }
 
@@ -970,8 +989,9 @@ public class RestAgentStore implements IRestAgentStore {
             URI createdUri = RestUtilities.createURI(resourceURI, newAgentId.getId(), versionQueryParam, newAgentId.getVersion());
             createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, id, version, createdUri);
 
-            return Response.created(createdUri).location(createdUri)
+            Response created = Response.created(createdUri).location(createdUri)
                     .header("X-Resource-URI", createdUri.toString()).build();
+            return credentialsDropped ? StoredCredentials.withDroppedNotice(created) : created;
         } catch (Exception e) {
             throw sneakyThrow(e);
         }
@@ -1324,16 +1344,25 @@ public class RestAgentStore implements IRestAgentStore {
      * agent at a workflow the caller cannot view is refused (403) rather than
      * accepted — assembling an agent from someone else's private workflow is not a
      * reference the caller is entitled to make.
+     * <p>
+     * A reference the replaced version already has, at the same version, is kept
+     * without that access, as {@code RestWorkflowStore} keeps one: it grants
+     * nothing new, and refusing it blocked every save of an agent whose workflow's
+     * owner had narrowed a share.
      */
-    private void requireWorkflowsExist(AgentConfiguration agentConfiguration) {
+    private void requireWorkflowsExist(AgentConfiguration agentConfiguration, AgentConfiguration replaced) {
         List<URI> workflows = agentConfiguration.getWorkflows();
         if (workflows == null) {
             return;
         }
+        List<URI> carriedOver = replaced == null || replaced.getWorkflows() == null ? List.of() : replaced.getWorkflows();
         for (URI workflowUri : workflows) {
             IResourceId resourceId = workflowUri == null ? null : validateUri(workflowUri.toString());
             if (resourceId == null) {
                 // Malformed: AgentStore rejects it with the precise message.
+                continue;
+            }
+            if (carriedOver.contains(workflowUri) && !resourceAccessGuard.hasAccess(resourceId.getId(), AccessLevel.VIEW)) {
                 continue;
             }
             try {
@@ -1345,6 +1374,18 @@ public class RestAgentStore implements IRestAgentStore {
                 }
                 throw sneakyThrow(e);
             }
+        }
+    }
+
+    /**
+     * Refuses an agent naming a workflow that reaches a configuration whose stored
+     * plaintext credential the caller may not use, see
+     * {@link StoredCredentialGuard}. Workflows the replaced version names are
+     * carried over.
+     */
+    private void requireMayReference(AgentConfiguration agentConfiguration, AgentConfiguration replaced) {
+        if (storedCredentialGuard != null) {
+            storedCredentialGuard.requireMayReference(agentConfiguration, replaced);
         }
     }
 

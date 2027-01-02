@@ -25,7 +25,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * Refuses to deploy an agent that uses the secrets or variables of a space the
- * deployer is not a member of.
+ * deployer is not a member of, a connection they may not use, or a plaintext
+ * credential stored in a configuration they may not edit.
  *
  * <h3>Why at deployment</h3> A space's secrets are reached by a reference in
  * configuration — {@code ${vault:<tenant>/key}} — and the tenant id is not a
@@ -65,6 +66,14 @@ public class SpaceReferenceGuard {
     @Inject
     IConnectionStore connectionStore;
 
+    /**
+     * Finds the configurations an agent reaches whose stored plaintext credential
+     * the deployer may not use. Field-injected so the constructor keeps its shape;
+     * null in a guard built with {@code new}, which skips that part.
+     */
+    @Inject
+    StoredCredentialGuard storedCredentialGuard;
+
     @Inject
     public SpaceReferenceGuard(VaultGrantChecker checker, ResourceAccessGuard accessGuard) {
         this.checker = checker;
@@ -73,7 +82,9 @@ public class SpaceReferenceGuard {
 
     /**
      * @throws ForbiddenException
-     *             naming the space tenants the deployer does not belong to
+     *             naming the space tenants the deployer does not belong to, the
+     *             connections they may not use, and the configurations whose stored
+     *             credential they may not use
      */
     public void requireMayDeploy(String agentId, Integer agentVersion) {
         if (!accessGuard.settings().isEnforcing() || accessGuard.isAdmin()) {
@@ -88,7 +99,8 @@ public class SpaceReferenceGuard {
         }
         List<String> foreign = foreignTenants(referenced);
         List<String> unusable = connectionsTheCallerMayNotUse(agentId, agentVersion);
-        if (foreign.isEmpty() && unusable.isEmpty()) {
+        List<String> closed = storedCredentialGuard == null ? List.of() : storedCredentialGuard.closedToCaller(agentId, agentVersion);
+        if (foreign.isEmpty() && unusable.isEmpty() && closed.isEmpty()) {
             return;
         }
         // Everything that stands in the way, in one answer: fixing one thing only to
@@ -114,6 +126,11 @@ public class SpaceReferenceGuard {
                     .append(". Ask ").append(one ? "the connection's owner" : "each connection's owner")
                     .append(" or an administrator to share ").append(one ? "it" : "them")
                     .append(" with you (Connections → Share), or ask an administrator to deploy this agent.");
+        }
+        if (!closed.isEmpty()) {
+            LOGGER.warnf("Deployment of agent '%s' v%s refused: it uses configuration(s) with a stored plaintext credential that '%s' may "
+                    + "not edit: %s", sanitize(agentId), agentVersion, sanitize(accessGuard.currentPrincipal()), sanitize(String.valueOf(closed)));
+            refusal.append(refusal.length() > 0 ? " Also: this agent uses " : "This agent uses ").append(StoredCredentialGuard.refusal(closed));
         }
         throw new ForbiddenException(refusal.toString());
     }

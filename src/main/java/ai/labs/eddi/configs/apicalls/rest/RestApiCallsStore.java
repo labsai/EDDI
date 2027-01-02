@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.apicalls.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -261,10 +262,11 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     @Override
     public Response duplicateApiCalls(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        ApiCallsConfiguration httpCallsConfiguration = restVersionInfo.read(id, version);
+        // VIEW on the original does not carry the credentials stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), ApiCallsConfiguration.class);
         // A duplicate is a create: a source saved under a higher ceiling (or before
         // the check existed) must not become a new resource the create path refuses.
-        return createApiCalls(httpCallsConfiguration);
+        return copy.noted(createApiCalls(copy.document()));
     }
 
     /**

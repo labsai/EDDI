@@ -42,6 +42,7 @@ import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -305,6 +306,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
         this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
+     * Refuses a document naming a configuration whose stored plaintext credential
+     * the caller may not use. Null in tests built with {@code new}, which skips it.
+     */
+    private StoredCredentialGuard storedCredentialGuard;
+
+    @Inject
+    void useStoredCredentialGuard(StoredCredentialGuard guard) {
+        this.storedCredentialGuard = guard;
     }
 
     /**
@@ -2162,6 +2174,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (llmProviderAuthorPolicy != null) {
             // A new resource: nothing stored to carry a setting over from.
             llmProviderAuthorPolicy.requireMayAuthor(document, null, "imported");
+        }
+        if (storedCredentialGuard != null) {
+            // The same rule the REST creates apply. What this import created itself
+            // belongs to the caller and passes.
+            storedCredentialGuard.requireMayReference(document, null);
         }
         try {
             IResourceStore<T> store = resolveStore(storeClass);

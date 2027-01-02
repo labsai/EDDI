@@ -773,6 +773,21 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
+### A plain-text credential in a shared configuration can be used only with `EDIT`
+
+*Affects deployments with `eddi.workspaces.enabled=true` and credentials stored in plain text in configurations.*
+Until now an editor who could only view a configuration (because it was `published` or shared at `VIEW`) could not read
+a plain-text key in it, but could duplicate the configuration with the key, or name it in a workflow of their own and run
+it with the owner's key. Now a copy comes without the key, and a new reference is refused with `403`
+([Workspaces](workspaces.md#view-never-carries-a-stored-credential)).
+
+- **Agents already built on somebody else's configuration keep running**, also after a restart, and their workflows can
+  still be saved. Their **next deploy** is refused, unless an administrator or somebody who may edit that configuration
+  deploys them.
+- **Owners of published or shared configurations: move plain-text keys into the vault or a connection, then replace
+  (rotate) the keys.** Copies and agents made before the upgrade keep using the old key until it is revoked at the
+  provider. Keep the secret's grant to the agents that should use it.
+
 ### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
 
 6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again

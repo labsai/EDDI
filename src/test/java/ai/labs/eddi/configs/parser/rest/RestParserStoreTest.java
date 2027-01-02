@@ -208,7 +208,7 @@ class RestParserStoreTest {
     }
 
     @Test
-    @DisplayName("a duplicate made by an editor keeps the real credential")
+    @DisplayName("a duplicate made by an editor who may edit the original keeps the real credential")
     void duplicateKeepsTheCredential() throws Exception {
         when(parserStore.read("p-1", 1)).thenReturn(parserWithEmbeddingKey(LITERAL));
         var resourceId = mock(IResourceStore.IResourceId.class);
@@ -216,7 +216,9 @@ class RestParserStoreTest {
         when(resourceId.getVersion()).thenReturn(1);
         when(parserStore.create(any())).thenReturn(resourceId);
 
-        storeFor(false).duplicateParser("p-1", 1);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.hasAccess("p-1", AccessLevel.EDIT)).thenReturn(true);
+        new RestParserStore(parserStore, mock(IDocumentDescriptorStore.class), guard).duplicateParser("p-1", 1);
 
         verify(parserStore).create(argThat(copy -> LITERAL.equals(embeddingKeyOf(copy))));
     }

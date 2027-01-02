@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
@@ -1013,7 +1014,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     @Override
     public Response duplicateChannel(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        ChannelIntegrationConfiguration config = restVersionInfo.read(id, version);
+        // VIEW on the original does not carry the credentials stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), ChannelIntegrationConfiguration.class);
+        ChannelIntegrationConfiguration config = copy.document();
         // Clear channelId so the duplicate doesn't collide in the router's
         // integrationMap (each channelType:channelId must be unique)
         if (config.getPlatformConfig() != null) {
@@ -1048,7 +1051,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             Response response = restVersionInfo.create(config);
             publishNewIntegration(response, config);
-            return withEmailFollowUp(createdId(response), config, response);
+            return copy.noted(withEmailFollowUp(createdId(response), config, response));
         }
     }
 

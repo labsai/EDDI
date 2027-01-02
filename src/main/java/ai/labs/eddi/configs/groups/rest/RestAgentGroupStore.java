@@ -6,10 +6,12 @@ package ai.labs.eddi.configs.groups.rest;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
@@ -99,6 +101,14 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
      * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
      * Field-injected so the constructor keeps its shape; null in hand-built tests.
      */
+    /**
+     * Refuses a new reference to a configuration whose stored plaintext credential
+     * the caller may not use. Field-injected; null in tests built with {@code new},
+     * which skips the check.
+     */
+    @Inject
+    StoredCredentialGuard storedCredentialGuard;
+
     @Inject
     SlackNotifyAccess slackNotifyAccess;
 
@@ -301,7 +311,9 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         version = restVersionInfo.validateParameters(id, version);
         requireSlackNotifyUse(groupConfiguration);
         requireTeamBudgetChangeAllowed(id, version, groupConfiguration);
-        requireMayAuthorProvider(groupConfiguration, readQuietly(id, version));
+        AgentGroupConfiguration replaced = readQuietly(id, version);
+        requireMayAuthorProvider(groupConfiguration, replaced);
+        requireMayReference(groupConfiguration, replaced);
         Response response = restVersionInfo.update(id, version, groupConfiguration);
         advanceDescriptor(id, response);
         syncDescriptor(id, groupConfiguration);
@@ -333,6 +345,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         requireUseOnMembers(groupConfiguration);
         requireMayUseSpaceReferences(groupConfiguration);
         requireMayAuthorProvider(groupConfiguration, null);
+        requireMayReference(groupConfiguration, null);
         requireSlackNotifyUse(groupConfiguration);
         TeamBudgetEditPolicy.check(null, groupConfiguration == null ? null : groupConfiguration.getTeamBudget(), teamBudgetAdminOnlyEdits,
                 resourceAccessGuard);
@@ -353,13 +366,15 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     @Override
     public Response duplicateGroup(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
-        AgentGroupConfiguration config = restVersionInfo.read(id, version);
-        RedactionMarkerGuard.requireNone(config);
+        // VIEW on the original does not carry a credential stored in it.
+        var copy = StoredCredentials.copyFor(resourceAccessGuard, id, restVersionInfo.read(id, version), AgentGroupConfiguration.class);
+        AgentGroupConfiguration config = copy.document();
         // The copy is the caller's group: VIEW on the source is not USE on the agents
         // it runs, so the copy is held to the same check a create is.
         requireUseOnMembers(config);
         requireMayUseSpaceReferences(config);
         requireMayAuthorProvider(config, null);
+        requireMayReference(config, null);
         TeamBudgetEditPolicy.check(null, config == null ? null : config.getTeamBudget(), teamBudgetAdminOnlyEdits, resourceAccessGuard);
         Response response = restVersionInfo.create(config);
         // Sync descriptor for the duplicate too
@@ -372,7 +387,18 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                 LOG.warn("Failed to sync group descriptor name/description on duplicate", e);
             }
         }
-        return response;
+        return copy.noted(response);
+    }
+
+    /**
+     * Refuses an {@code onApproved} action that names an httpcalls configuration
+     * whose stored plaintext credential the caller may not use: an approval would
+     * send it. A configuration the replaced version already named is carried over.
+     */
+    private void requireMayReference(AgentGroupConfiguration configuration, AgentGroupConfiguration replaced) {
+        if (storedCredentialGuard != null) {
+            storedCredentialGuard.requireMayReference(configuration, replaced);
+        }
     }
 
     @Override
