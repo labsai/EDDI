@@ -1,4 +1,4 @@
-## 🐛 fix(rest, groups): no error log for a dropped connection, and a failed sheet cleanup says what to do (2027-01-02)
+## 🐛 fix(rest, groups): no NullPointerException for a request dropped before its answer, and a failed sheet cleanup says what to do (2027-01-02)
 
 **Repo:** EDDI (`fix/aborted-requests-and-delete-message`)
 
@@ -6,7 +6,7 @@
 
 All were found while testing the 6.8.0 image.
 
-- **A client that disconnects early no longer logs an ERROR.** Since `DocumentDescriptorFilter` runs
+- **A client that disconnects before there is an answer no longer logs a NullPointerException.** Since `DocumentDescriptorFilter` runs
   for disconnected clients too (so that a stored configuration always gets its descriptor), it also
   ran for requests that never got a response, and asking for the status threw a
   `NullPointerException`. Quarkus logged it with a stack trace. 6.7.1 did not do this. The filter now
