@@ -167,16 +167,17 @@ public final class ToolCallGuardrailScreener {
 
     /**
      * Records a finding that no guardrail evaluation produced — arguments that
-     * could not be parsed or are too large to screen — exactly as an evaluation
-     * that could not decide: {@code failMode} decides between refusing and a
-     * {@code warn}.
+     * could not be parsed or are too large to screen. The model wrote those
+     * arguments, so {@code failMode} does not apply: failing open would let a model
+     * switch the guardrail off with a stray comma. A {@code require_approval} entry
+     * asks a human, a {@code warn} entry records, every other one refuses the call.
      */
     public Result undecided(GuardrailConfig config, String reason, Mode mode, Consumer<GuardrailOutcome> onOutcome) {
         GuardrailAction action = GuardrailAction.parseToolCall(config.getAction());
-        if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+        if (action == GuardrailAction.REQUIRE_APPROVAL) {
             return requireApproval(config, reason, List.of(), mode, 0, 0.0, true, onOutcome);
         }
-        if (GuardrailService.failsClosed(config, action)) {
+        if (action != GuardrailAction.WARN) {
             service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, 0));
             return new Result(Decision.BLOCK, null, reason, List.of(), blockMessage(config), 0.0, true);
         }

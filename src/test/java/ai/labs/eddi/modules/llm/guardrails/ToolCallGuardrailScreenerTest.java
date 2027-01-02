@@ -248,11 +248,17 @@ class ToolCallGuardrailScreenerTest {
         }
 
         @Test
-        @DisplayName("undecided arguments follow the entry's failMode")
+        @DisplayName("arguments that cannot be read are refused whatever the failMode; only warn lets them through")
         void undecidedArguments() {
             var s = screener(flagging("flag", "x"));
             assertEquals(Decision.BLOCK, s.undecided(config("flag", "block"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
-            assertEquals(Decision.ALLOW, s.undecided(config("flag", "redact"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
+            for (String action : List.of("block", "redact", "reprompt")) {
+                assertEquals(Decision.BLOCK,
+                        s.undecided(config("flag", action, "open"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
+            }
+            assertEquals(Decision.REQUIRE_APPROVAL,
+                    s.undecided(config("flag", "require_approval", "open"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
+            assertEquals(Decision.ALLOW, s.undecided(config("flag", "warn"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
         }
 
         @Test

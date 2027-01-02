@@ -699,7 +699,8 @@ class ToolLoopRunner {
                     // approver, the transcript and the tool all see. Null: no guardrails.
                     var argumentScreen = toolCallGuardrails == null
                             ? null
-                            : toolCallGuardrails.screenBatch(task, memory, aiMessage, admitted, toolSources, setup.toolEndpoints(), currentMessages,
+                            : toolCallGuardrails.screenBatch(task, memory, aiMessage, admitted, toolSources, setup.toolEndpoints(),
+                                    setup.toolSpecs(), currentMessages,
                                     trace, argumentModelChecks, sideCallSpend(memory, conversationId, enableCostTracking, runSpend));
                     List<MandatoryApprovalRule> guardrailApprovals = argumentScreen == null ? List.of() : argumentScreen.approvalRules();
                     if (argumentScreen != null) {

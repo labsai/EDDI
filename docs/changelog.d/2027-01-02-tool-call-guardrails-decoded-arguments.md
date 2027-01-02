@@ -13,7 +13,7 @@ that ends at the string or around it, before and after an approval.
 
 **Stricter matching: calls that used to pass may now be blocked, redacted or paused** by an existing
 entry, because it also matches escaped text, member names (also of object arguments) and JSON nested
-in JSON. Top-level argument names are not screened.
+in JSON. Of the top-level argument names, those the tool does not declare are screened.
 
 ### Design decisions
 
@@ -22,10 +22,16 @@ in JSON. Top-level argument names are not screened.
 - A member name is not renamed: a `redact` finding on one blocks the call, and so does a rewrite that
   would leave broken JSON.
 - Text that is not one strict document (repeated name, trailing text, cut off) is read token by token,
-  so both values of a repeated name are seen. A pointer into a document that repeats a name cannot
-  decide.
-- Bounds: three levels, 10,000 texts, 1 MiB of characters, five seconds per call and entry. Past one,
-  "could not decide", and `failMode` applies.
+  so both values of a repeated name are seen. Then it is screened with every JSON escape decoded
+  wherever it stands, because a receiver's parser may accept what EDDI's refuses (`NaN`, comments, a
+  code fence). A pointer into such text cannot decide.
+- Undecidability the arguments themselves cause (malformed, past a bound, too deep) no longer follows
+  `failMode`: `block`, `redact` and `reprompt` refuse, `require_approval` pauses. A model could switch
+  a `redact` off with a trailing comma, which the built-in tools' executor repairs. `failMode` still
+  decides when the check itself fails.
+- A document is encoded once after all its redactions, and redactions of one field for one reason are
+  recorded once, with a count.
+- Bounds: three levels, 10,000 texts, 2 MiB of characters, five seconds per call and entry.
 - Only the three pattern types read the parts. A custom type opts in with
   `ContentGuardrail.screensDecodedText()`.
 

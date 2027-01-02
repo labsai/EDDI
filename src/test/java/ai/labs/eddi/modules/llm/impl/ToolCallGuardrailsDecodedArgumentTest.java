@@ -19,8 +19,10 @@ import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -91,10 +93,15 @@ class ToolCallGuardrailsDecodedArgumentTest {
     }
 
     private ToolCallGuardrails.BatchResult screen(String source, String arguments, ToolCallGuardrailConfig... entries) {
+        return screen(source, List.of(), arguments, entries);
+    }
+
+    private ToolCallGuardrails.BatchResult screen(String source, List<ToolSpecification> specs, String arguments,
+                                                  ToolCallGuardrailConfig... entries) {
         var request = ToolExecutionRequest.builder().id("c1").name(TOOL).arguments(arguments).build();
         var message = AiMessage.from(List.of(request));
         List<ChatMessage> messages = new ArrayList<>(List.of(message));
-        return guardrails.screenBatch(task(entries), memory, message, List.of(request), Map.of(TOOL, source), Map.of(), messages, trace,
+        return guardrails.screenBatch(task(entries), memory, message, List.of(request), Map.of(TOOL, source), Map.of(), specs, messages, trace,
                 ToolCallGuardrails.newRunBudget(), mock(PaidCallGate.class));
     }
 
@@ -103,7 +110,7 @@ class ToolCallGuardrailsDecodedArgumentTest {
     }
 
     private String approved(String arguments, ToolCallGuardrailConfig... entries) {
-        return guardrails.screenApproved(task(entries), memory, TOOL, arguments, false, Map.of(TOOL, "http"), Map.of(), List.of(), trace,
+        return guardrails.screenApproved(task(entries), memory, TOOL, arguments, false, Map.of(TOOL, "http"), Map.of(), List.of(), List.of(), trace,
                 mock(PaidCallGate.class), () -> false);
     }
 
@@ -154,11 +161,18 @@ class ToolCallGuardrailsDecodedArgumentTest {
         }
 
         @Test
-        @DisplayName("a member name of an object argument is screened; the tool's own parameter names are not")
+        @DisplayName("a member name of an object argument is screened, and a top-level one the tool does not declare")
         void nativeNames() {
             assertRefused(screen("{\"body\":{\"acme\":1}}", acme("block")));
             assertRefused(screen("{\"body\":[{\"x\":{\"acme\":1}}]}", acme("block")));
-            assertEquals("{\"acme\":1}", sent(screen("{\"acme\":1}", acme("block"))));
+            assertRefused(screen("{\"acme\":1}", acme("block")));
+            var declared = List.of(ToolSpecification.builder().name(TOOL)
+                    .parameters(JsonObjectSchema.builder().addStringProperty("acme").build()).build());
+            assertEquals("{\"acme\":1}", sent(screen("mcp", declared, "{\"acme\":1}", acme("block"))));
+            assertRefused(screen("mcp", declared, "{\"acme\":1,\"to acme\":2}", acme("block")));
+            var nothingDeclared = List.of(ToolSpecification.builder().name(TOOL).build());
+            assertRefused(screen("mcp", nothingDeclared, "{\"acme\":1}", acme("block")));
+            assertRefused(screen("mcp", declared, "{\"acme\":1}", acme("block", "")));
         }
 
         @Test
@@ -182,8 +196,98 @@ class ToolCallGuardrailsDecodedArgumentTest {
     }
 
     @Nested
+    @DisplayName("text a more lenient parser than EDDI's would read")
+    class OtherParsers {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"{\"x\":NaN,\"c\":\"@\"}", "{/* a */\"c\":\"@\"}", "{'c':'@'}", "{c:\"@\"}", "{\"x\":1,,\"c\":\"@\",}",
+                "{\"x\":01,\"c\":\"@\"}", "\uFEFF{\"c\":\"@\"}", "```json\n{\"c\":\"@\"}\n```", "1\n{\"c\":\"@\"}", "body={\"c\":\"@\"}",
+                "{\"x\":NaN,\"inner\":\"{\\\"c\\\":\\\"\\@\\\"}\"}", "{\"x\":NaN,\"@\":1}"})
+        @DisplayName("an escape is found without a parser agreeing; redact cannot rewrite it and refuses")
+        void escapedAnywhere(String template) throws Exception {
+            String arguments = encoded(template.replace("@", HIDDEN));
+            for (String[] fields : new String[][]{{}, {"/requestBody"}, {""}}) {
+                assertRefused(screen("mcp", arguments, acme("block", fields)));
+                assertRefused(screen("mcp", arguments, acme("redact", fields)));
+                assertEquals(1, screen("mcp", arguments, acme("require_approval", fields)).approvals().size());
+                assertNotNull(approved(arguments, acme("block", fields)));
+            }
+        }
+
+        @Test
+        @DisplayName("a surrogate pair is one character")
+        void surrogatePair() throws Exception {
+            String pair = "\\" + "ud83d" + "\\" + "ude00";
+            assertRefused(screen(encoded("body: " + pair), entry("regex-filter", "block", Map.of("patterns", "\\x{1F600}"))));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"C:\\Users\\acmeco\\new", "\\\\server\\share", "\\d+\\s*\\u12", "ends with \\",
+                "\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\ art"})
+        @DisplayName("paths, regular expressions and rows of backslashes pass unchanged")
+        void ordinaryBackslashes(String text) throws Exception {
+            for (String action : List.of("block", "redact", "require_approval")) {
+                var result = screen(encoded(text), acme(action));
+                assertEquals(encoded(text), sent(result));
+                assertTrue(result.approvals().isEmpty());
+            }
+        }
+
+        @Test
+        @DisplayName("escapes escaped more often than is decoded cannot be decided")
+        void tooOften() throws Exception {
+            assertRefused(screen(encoded("x " + "\\".repeat(16) + "u0061cme"), acme("block")));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"{\"x\":NaN,\"c\":\"acme\"}", "{\"c\":\"ok\"} {\"c\":\"acme\"}", "{\"c\":\"acme\n\"}", "{broken",
+                "\uFEFF{\"c\":\"acme\"}"})
+        @DisplayName("a pointer into such text cannot decide")
+        void pointerInto(String text) throws Exception {
+            assertRefused(screen(encoded(text), acme("block", "/requestBody/c")));
+            assertRefused(screen(encoded(text), acme("redact", "/requestBody/c")));
+            assertEquals(1, screen(encoded(text), acme("require_approval", "/requestBody/c")).approvals().size());
+        }
+    }
+
+    @Nested
     @DisplayName("redact")
     class Redact {
+
+        @Test
+        @DisplayName("thousands of values: encoded once, recorded once with a count")
+        void manyValues() throws Exception {
+            var mails = MAPPER.createArrayNode();
+            for (int i = 0; i < 8000; i++) {
+                mails.add("user" + i + "@example.com");
+            }
+            var pii = entry("pii-redaction", "redact", Map.of("patterns", "email", "failMode", "closed"));
+            String arguments = encoded(mails.toString());
+            long start = System.nanoTime();
+            String redacted = sent(screen(arguments, pii));
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            System.out.println("WP7 8000 redactions: " + millis + " ms");
+            assertTrue(millis < 2500, millis + " ms");
+            assertFalse(redacted.contains("@example.com"));
+            assertEquals(8000, body(redacted).size());
+            assertEquals(1, trace.size(), "one step per field and reason");
+            assertEquals(8000, trace.getFirst().get("count"));
+        }
+
+        @Test
+        @DisplayName("many encoded documents inside one: each redaction arrives")
+        void manyDocuments() throws Exception {
+            var documents = MAPPER.createArrayNode();
+            for (int i = 0; i < 2000; i++) {
+                documents.add("{\"c\":\"" + HIDDEN + "\"}");
+            }
+            long start = System.nanoTime();
+            String redacted = sent(screen(encoded(documents.toString()), acme("redact")));
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 2500);
+            for (JsonNode document : body(redacted)) {
+                assertEquals("{\"c\":\"[REDACTED]\"}", document.textValue());
+            }
+        }
 
         @ParameterizedTest
         @ValueSource(strings = {"acme", "@"})
@@ -270,17 +374,24 @@ class ToolCallGuardrailsDecodedArgumentTest {
             String tooDeep = nested(ArgumentFields.MAX_DECODE_DEPTH + 1);
             assertRefused(screen(tooDeep, acme("block")));
             assertEquals(1, screen(tooDeep, acme("require_approval")).approvals().size());
-            assertEquals(tooDeep, sent(screen(tooDeep, acme("redact"))), "redact fails open by default");
+            assertRefused(screen(tooDeep, acme("redact")));
         }
 
         @Test
-        @DisplayName("failing open past a bound keeps the redactions that could be made")
-        void openKeepsFindings() throws Exception {
-            var tree = MAPPER.createObjectNode();
-            tree.put("deep", MAPPER.readTree(nested(ArgumentFields.MAX_DECODE_DEPTH + 1)).get("requestBody").textValue());
-            tree.put("requestBody", "{\"comment\":\"" + HIDDEN + "\"}");
-            String redacted = sent(screen(MAPPER.writeValueAsString(tree), acme("redact")));
-            assertEquals("[REDACTED]", body(redacted).get("comment").textValue());
+        @DisplayName("arguments the model made unreadable are never let through, failMode open included")
+        void unreadable() throws Exception {
+            String digits = encoded("{\"n\":" + "9".repeat(1500) + ",\"c\":\"" + HIDDEN + "\"}");
+            String empties = encoded("[" + "\"\",".repeat(ArgumentFields.MAX_DECODED_TEXTS) + "\"" + HIDDEN + "\"]");
+            for (String arguments : List.of("{\"b\":\"acme\",}", digits, empties)) {
+                for (String action : List.of("block", "redact", "reprompt", "require_approval")) {
+                    var result = screen(arguments, entry("regex-filter", action, Map.of("patterns", "\\bacme\\b", "failMode", "open")));
+                    if ("require_approval".equals(action)) {
+                        assertEquals(1, result.approvals().size());
+                    } else {
+                        assertRefused(result);
+                    }
+                }
+            }
         }
 
         @Test

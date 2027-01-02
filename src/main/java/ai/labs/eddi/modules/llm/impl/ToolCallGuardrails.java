@@ -28,6 +28,7 @@ import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -37,7 +38,6 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,7 +47,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -230,7 +229,8 @@ public class ToolCallGuardrails {
      * exactly as without this feature.
      */
     BatchResult screenBatch(LlmConfiguration.Task task, IConversationMemory memory, AiMessage aiMessage, List<ToolExecutionRequest> admitted,
-                            Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ChatMessage> currentMessages,
+                            Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ToolSpecification> toolSpecs,
+                            List<ChatMessage> currentMessages,
                             List<Map<String, Object>> trace, RunBudget budget, PaidCallGate spend) {
         List<ToolCallGuardrailConfig> entries = task.getToolCallGuardrails();
         if (entries == null || entries.isEmpty() || admitted.isEmpty()) {
@@ -244,7 +244,8 @@ public class ToolCallGuardrails {
         Map<String, MandatoryApproval> approvals = new HashMap<>();
         Map<String, List<GuardrailOutcome>> unannounced = new HashMap<>();
         for (ToolExecutionRequest request : admitted) {
-            CallOutcome outcome = screenCall(task, entries, memory, request.name(), request.arguments(), toolSources, toolEndpoints, context, trace,
+            CallOutcome outcome = screenCall(task, entries, memory, request.name(), request.arguments(), toolSources, toolEndpoints, toolSpecs,
+                    context, trace,
                     budget, Mode.LIVE, false, STAGE_LIVE);
             ToolExecutionRequest effective = request;
             if (outcome.changed()) {
@@ -311,7 +312,8 @@ public class ToolCallGuardrails {
      *            screened. Asked only when the task has entries
      */
     String screenApproved(LlmConfiguration.Task task, IConversationMemory memory, String toolName, String arguments, boolean amended,
-                          Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ChatMessage> messages,
+                          Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ToolSpecification> toolSpecs,
+                          List<ChatMessage> messages,
                           List<Map<String, Object>> trace, PaidCallGate spend, BooleanSupplier alreadyClaimed) {
         List<ToolCallGuardrailConfig> entries = task.getToolCallGuardrails();
         if (entries == null || entries.isEmpty() || alreadyClaimed.getAsBoolean()) {
@@ -319,7 +321,8 @@ public class ToolCallGuardrails {
         }
         GuardrailContext context = context(task, memory, messages, spend)
                 .withSources(sourceCollector.collect(memory, task, trace, messages));
-        CallOutcome outcome = screenCall(task, entries, memory, toolName, arguments, toolSources, toolEndpoints, context, trace, newRunBudget(),
+        CallOutcome outcome = screenCall(task, entries, memory, toolName, arguments, toolSources, toolEndpoints, toolSpecs, context, trace,
+                newRunBudget(),
                 Mode.BLOCK_ONLY, !amended, STAGE_RESUME);
         return outcome.refusal();
     }
@@ -330,7 +333,8 @@ public class ToolCallGuardrails {
     }
 
     private CallOutcome screenCall(LlmConfiguration.Task task, List<ToolCallGuardrailConfig> entries, IConversationMemory memory, String toolName,
-                                   String arguments, Map<String, String> toolSources, Map<String, String> toolEndpoints, GuardrailContext context,
+                                   String arguments, Map<String, String> toolSources, Map<String, String> toolEndpoints,
+                                   List<ToolSpecification> toolSpecs, GuardrailContext context,
                                    List<Map<String, Object>> trace, RunBudget budget, Mode mode, boolean deterministicOnly, String stage) {
         List<String> addresses = ToolApprovalGate.addressesOf(toolName, toolSources != null ? toolSources : Map.of(),
                 toolEndpoints != null ? toolEndpoints : Map.of());
@@ -354,7 +358,7 @@ public class ToolCallGuardrails {
             for (int index : matching) {
                 ToolCallGuardrailConfig entry = entries.get(index);
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
-                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
                 if (result.refuses()) {
                     return refused(arguments, false, entry, result, null, stage, unannounced);
                 }
@@ -373,7 +377,7 @@ public class ToolCallGuardrails {
                 fields = document.select(entry.getFields());
             } catch (ArgumentFields.TooLargeException e) {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode,
-                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
                 if (result.refuses()) {
                     return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
                 }
@@ -381,7 +385,7 @@ public class ToolCallGuardrails {
                 continue;
             } catch (ArgumentFields.UnparseableException e) {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
-                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
                 if (result.refuses()) {
                     return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
                 }
@@ -390,13 +394,14 @@ public class ToolCallGuardrails {
             }
             int reprompts = mode == Mode.LIVE ? repromptsSoFar(trace, index) : 0;
             var texts = new EntryScreen(entry, document, context, reprompts, mode, budget, stage, unannounced, approval,
-                    label -> recorder(task, memory, trace, shownTool, label, index, stage, unannounced));
+                    (label, count) -> recorder(task, memory, trace, shownTool, label, index, stage, unannounced, count));
             if (screener.screensDecodedText(entry)) {
-                texts.screenAsSent(fields);
+                texts.screenAsSent(fields, toolSpecs, toolName);
             } else {
                 for (ArgumentFields.Field field : fields) {
-                    texts.recorded.clear();
-                    if (!texts.visit(field)) {
+                    boolean goesOn = texts.visit(field);
+                    texts.recordFindings();
+                    if (!goesOn) {
                         break;
                     }
                 }
@@ -408,6 +413,36 @@ public class ToolCallGuardrails {
         }
         count(stage, approval != null ? "approval_required" : document.changed() ? "rewritten" : "allowed");
         return new CallOutcome(document.arguments(), document.changed(), null, approval, unannounced);
+    }
+
+    /** Makes the recorder of a finding in a field, found in {@code count} texts. */
+    @FunctionalInterface
+    private interface Recorders {
+        Consumer<GuardrailOutcome> of(String label, int count);
+    }
+
+    /** What was found in {@code count} texts of one field. */
+    private record Finding(GuardrailOutcome outcome, String label, int count) {
+        Finding plus(Finding other) {
+            return new Finding(outcome, label, count + other.count);
+        }
+    }
+
+    /**
+     * The parameter names a tool declares; none when it has no specification, so
+     * that every name the model wrote counts as content.
+     */
+    private static Set<String> declaredParameters(List<ToolSpecification> toolSpecs, String toolName) {
+        if (toolSpecs != null) {
+            for (ToolSpecification spec : toolSpecs) {
+                if (spec.name().equals(toolName)) {
+                    return spec.parameters() == null || spec.parameters().properties() == null
+                            ? Set.of()
+                            : spec.parameters().properties().keySet();
+                }
+            }
+        }
+        return Set.of();
     }
 
     /**
@@ -423,15 +458,18 @@ public class ToolCallGuardrails {
         private final RunBudget budget;
         private final String stage;
         private final List<GuardrailOutcome> unannounced;
-        private final Function<String, Consumer<GuardrailOutcome>> recorders;
-        /** What was only recorded for the current field: see {@link #visit}. */
-        private final Set<String> recorded = new HashSet<>();
+        private final Recorders recorders;
+        /**
+         * The findings of the current field the call goes on with, by action and
+         * reason.
+         */
+        private final Map<String, Finding> findings = new LinkedHashMap<>();
         private MandatoryApproval approval;
         private CallOutcome refusal;
 
         EntryScreen(ToolCallGuardrailConfig entry, ArgumentFields.Document document, GuardrailContext context, int reprompts, Mode mode,
                 RunBudget budget, String stage, List<GuardrailOutcome> unannounced, MandatoryApproval approval,
-                Function<String, Consumer<GuardrailOutcome>> recorders) {
+                Recorders recorders) {
             this.entry = entry;
             this.document = document;
             this.context = context;
@@ -448,21 +486,25 @@ public class ToolCallGuardrails {
          * Screens each field and what the JSON in it decodes to. The same reading
          * before and after an approval, so both see the same texts.
          */
-        void screenAsSent(List<ArgumentFields.Field> fields) {
+        void screenAsSent(List<ArgumentFields.Field> fields, List<ToolSpecification> toolSpecs, String toolName) {
             ArgumentFields.Screening screening = document.screening(this);
             for (ArgumentFields.Field field : fields) {
-                recorded.clear();
-                if (!screening.screen(field)) {
+                boolean goesOn = screening.screen(field);
+                recordFindings();
+                if (!goesOn) {
                     return;
                 }
             }
-            recorded.clear();
-            if ((entry.getFields() == null || entry.getFields().isEmpty()) && !screening.screenMemberNames()) {
-                return;
+            if (entry.getFields() == null || entry.getFields().isEmpty()) {
+                boolean goesOn = screening.screenMemberNames(declaredParameters(toolSpecs, toolName));
+                recordFindings();
+                if (!goesOn) {
+                    return;
+                }
             }
             if (screening.incomplete()) {
                 String label = fieldLabel(entry, null);
-                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode, recorders.apply(label));
+                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode, recorders.of(label, 1));
                 if (result.refuses()) {
                     refusal = refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
                 } else {
@@ -471,17 +513,24 @@ public class ToolCallGuardrails {
             }
         }
 
+        void recordFindings() {
+            findings.values().forEach(finding -> recorders.of(finding.label(), finding.count()).accept(finding.outcome()));
+            findings.clear();
+        }
+
         /** Screens one text; false when the call is refused. */
         @Override
         public boolean visit(ArgumentFields.Field field) {
             String label = fieldLabel(entry, field);
-            Consumer<GuardrailOutcome> recorder = recorders.apply(label);
             Consumer<GuardrailOutcome> record = outcome -> {
-                // A value and the encoded string it is in are found one after the
-                // other: one finding, recorded once.
-                boolean recordedOnly = outcome.action() == GuardrailAction.WARN || outcome.action() == GuardrailAction.REQUIRE_APPROVAL;
-                if (!recordedOnly || recorded.add(outcome.action() + ":" + outcome.reason())) {
-                    recorder.accept(outcome);
+                if (outcome.action() == GuardrailAction.WARN || outcome.action() == GuardrailAction.REQUIRE_APPROVAL
+                        || outcome.action() == GuardrailAction.REDACT) {
+                    // One field can hold thousands of texts: one record per field and
+                    // reason, written when the field is done.
+                    findings.merge(outcome.action() + ":" + outcome.reason(), new Finding(outcome, label, 1), Finding::plus);
+                } else {
+                    recordFindings();
+                    recorders.of(label, 1).accept(outcome);
                 }
             };
             var result = screener.screen(entry, field.text(), context, reprompts, mode, budget, record);
@@ -613,7 +662,8 @@ public class ToolCallGuardrails {
      * that was given up on never writes to the shared memory.
      */
     private Consumer<GuardrailOutcome> recorder(LlmConfiguration.Task task, IConversationMemory memory, List<Map<String, Object>> trace,
-                                                String tool, String field, int entryIndex, String stage, List<GuardrailOutcome> unannounced) {
+                                                String tool, String field, int entryIndex, String stage, List<GuardrailOutcome> unannounced,
+                                                int count) {
         return outcome -> {
             Map<String, Object> step = new HashMap<>();
             step.put("type", TRACE_TYPE);
@@ -623,6 +673,12 @@ public class ToolCallGuardrails {
             step.put("field", field);
             step.put("entry", entryIndex);
             step.put("stage", stage);
+            // A rewritten value is found once; elsewhere a value and the encoded string
+            // around it both count, so the number would mislead.
+            boolean counted = outcome.action() == GuardrailAction.REDACT && count > 1;
+            if (counted) {
+                step.put("count", count);
+            }
             trace.add(step);
             LOGGER.debugf("Tool-call guardrail '%s' on '%s' (%s): %s", sanitize(outcome.type()), sanitize(tool), stage, outcome.action().label());
             if (Thread.currentThread().isInterrupted()) {
@@ -641,6 +697,9 @@ public class ToolCallGuardrails {
                 record.put("tool", tool);
                 record.put("field", field);
                 record.put("stage", stage);
+                if (counted) {
+                    record.put("count", count);
+                }
                 records.add(record);
                 currentStep.storeData(new Data<>(key, records));
             }

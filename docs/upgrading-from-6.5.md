@@ -954,6 +954,15 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
 Read the catalog with `GET`, change it and send all of it back.
 
+### Tool-call guardrails match more, and refuse unreadable arguments
+
+*Affects agents whose LLM task has `toolCallGuardrails`.* Existing `regex-filter`, `pii-redaction` and
+`prompt-injection` entries now also match member names, text written with JSON escapes and undeclared argument
+names, so a call that used to pass may be blocked, redacted or paused. A `redact` finding on a member name refuses
+the call. Arguments that are malformed, too large or too deeply nested are refused by `redact` too (before, it only
+warned), and `failMode: open` no longer lets them through. Check patterns that could match a field name, such as
+`\bemail\b`. See [JSON inside a string](tool-call-guardrails.md#json-inside-a-string).
+
 ### Date filters on knowledge bases need a re-ingest
 
 *Affects knowledge bases you want to filter on `ingestedAt`.* Chunks written before 6.8 carry no numeric ingestion
