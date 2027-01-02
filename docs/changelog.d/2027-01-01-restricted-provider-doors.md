@@ -30,8 +30,9 @@ Findings M12, M13, L16 and L17 of the security review of 2027-01-01.
 ### Design decisions
 
 - The run-time check asks for the agent's **owner** (or its team space), as the Slack notification check does, with the
-  owner's teams from the user directory, as the re-check of a continuation does. With the directory off, a reference only a
-  team gives access to is refused at save, because every run would refuse it. Nothing
+  owner's teams from the user directory, as the re-check of a continuation does, but not from a sign-in older than
+  `eddi.workspaces.directory.stale-after`. With the directory off, only the owner's own access and the agent's team space
+  count; the save passes, and the notice on the agent says when it will not work. Nothing
   stores whether an owner is an administrator, so an agent an administrator wired to a private configuration stops until
   that configuration is shared. The upgrade guide says how.
 - An editor may not point a task at a configuration on a restricted provider even when they may view it. A workflow step
@@ -48,6 +49,7 @@ Findings M12, M13, L16 and L17 of the security review of 2027-01-01.
   provider, keep running; the upgrade note says what to look for. No document records who wrote it: the marks on agents and
   workflows say who assembled them, and an editor's cascade over an administrator's task clears them.
 - Whether an editor with VIEW may keep running a restricted provider through a workflow step is a product decision.
+- Without `stale-after`, an owner who left a team and never signs in again keeps its configurations usable for their agents.
 - An indexing job already queued when a share is withdrawn still indexes its one document.
 - Vertex embeddings do not build at all today (`publisher` is never set). Fixing that is safe only now that the parser
   and workflow stores are checked.

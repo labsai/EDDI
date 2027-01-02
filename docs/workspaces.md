@@ -28,7 +28,7 @@ Two switches, and they mean different things.
 | `eddi.workspaces.default-space` | *(empty)* | Empty = new resources land in the creator's personal space. A group name gives a team-first deployment: that team's members create there by default, everyone else keeps their personal space. **Changeable at runtime.** |
 | `eddi.workspaces.directory.enabled` | *(unset → follows `eddi.workspaces.enabled`)* | Record signed-in users so shares can name people — see [Finding people](#finding-people-the-user-directory). |
 | `eddi.workspaces.directory.expose-email` | `true` | Whether share suggestions show email addresses. |
-| `eddi.workspaces.directory.stale-after` | *(unset → never)* | How long after a person's last recorded sign-in the directory stops counting them as a team member — see [stale entries](#stale-entries-stale-after). |
+| `eddi.workspaces.directory.stale-after` | *(unset → never)* | How long after a person's last recorded sign-in the directory stops counting them as a team member, in suggestions and when their agents run without them — see [stale entries](#stale-entries-stale-after). |
 
 **Recording and enforcing are deliberately separate.** Deploy the release,
 let attribution accumulate, confirm in the Manager that agents show the owners
@@ -380,10 +380,20 @@ still show their name, and a grant to them is not flagged as "matches no
 recorded user".
 
 **Grants are not affected.** Whether somebody can reach a resource is decided
-against their *live* token on every request, never against the directory: a
+against their *live* token on every request, not against the directory: a
 person with a stale entry keeps every grant their token still qualifies for,
 and a removed team member loses team access as soon as the token they present
 no longer carries the team, whether or not a window is set.
+
+**Work without a request is the exception.** When an agent runs, its owner's
+token is not there, so what its tasks name by id (a summary model, a document
+index — see [Security](security.md#llm-provider-settings-only-an-administrator-may-author))
+is checked against the teams in the owner's directory entry. This window
+applies: an owner not seen within it counts as a member of no team. **With no
+window set, an owner who left a team and never signs in again keeps its
+configurations usable for their agents**, until the configuration is no longer
+shared with the team or the agent changes owner. The re-checks of schedules and
+of continued long jobs read the same entry but do not apply the window.
 
 **Administrators still see everybody.** `eddi-admin`'s search is not windowed
 and shows a stale person exactly as before — with their email, unless

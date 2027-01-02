@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -37,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * model, or a supplier of one, from a listed class; a new service beside those
  * three; a listed class that starts reading its provider from another document;
  * and the direct creates of an import or a sync, which their own tests cover.
+ * Write methods are found by the store call they make themselves, so one that
+ * writes through a new helper is judged at the helper.
  */
 class RestrictedProviderDoorsTest {
 
@@ -83,14 +86,19 @@ class RestrictedProviderDoorsTest {
     private static final Pattern VECTOR_STORE_CALL = Pattern.compile("(?i)embeddingStoreFactory\\s*\\.\\s*getOrCreate\\w*");
     private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
 
-    /** The method behind each write door, where the check has to stand. */
-    private static final Map<String, List<String>> DOORS = Map.of(
-            LLM, List.of("updateLlm", "patchLlm", "createLlm", "duplicateLlm"),
-            RAG, List.of("update", "createRag", "duplicateRag"),
-            AGENT, List.of("checkAndStore", "createAgent", "copyAgent"),
-            GROUP, List.of("updateGroup", "createGroup", "duplicateGroup"),
-            PARSER, List.of("updateParser", "createParser", "duplicateParser"),
-            WORKFLOW, List.of("updateWorkflow", "createWorkflow", "copyWorkflow"));
+    /** A call that stores a document of the store it stands in. */
+    private static final Pattern WRITES = Pattern
+            .compile("\\b(?:restVersionInfo\\s*\\.\\s*(?:create|createDocument|update|patch)|\\w+Store\\s*\\.\\s*(?:create|update))\\(");
+    private static final Pattern ASKS = Pattern.compile("\\brequireMayAuthorProvider\\(|\\bllmProviderAuthorPolicy\\s*\\.\\s*requireMayAuthor\\(");
+    /** A method of the class itself: four spaces in, as the formatter writes it. */
+    private static final Pattern METHOD = Pattern.compile("(?m)^ {4}(?! )[^\\n=;(]*\\b(\\w+)\\([^;{]*\\{");
+
+    /** Methods that write without asking, and why each may. */
+    private static final Map<String, Set<String>> NEED_NOT_ASK = Map.of(AGENT, Set.of(
+            // The write of checkAndStore, which asks; see onlyTheCheckedPathStoresAnAgent.
+            "updateWithCompatibility",
+            // Change the signing identity of the stored agent and nothing else.
+            "createSigningKey", "supersedeSigningKey", "setMinimumSignatureAlgorithm", "revokeSigningKey"));
 
     @Test
     @DisplayName("every class that builds a model is listed with the store of the document its provider comes from")
@@ -110,24 +118,47 @@ class RestrictedProviderDoorsTest {
     }
 
     @Test
-    @DisplayName("each of those stores asks the policy in every method that writes")
+    @DisplayName("each of those stores asks the policy in every method that writes a document")
     void everyDoorAsks() throws IOException {
-        assertEquals(new TreeSet<>(BUILDERS.values().stream().flatMap(List::stream).toList()), new TreeSet<>(DOORS.keySet()));
-        for (var store : DOORS.entrySet()) {
-            String source = COMMENT.matcher(Files.readString(MAIN.resolve(store.getKey()))).replaceAll("");
-            assertTrue(bodyOf(source, "void requireMayAuthorProvider").contains("llmProviderAuthorPolicy.requireMayAuthor("), store.getKey());
-            for (String door : store.getValue()) {
-                assertTrue(bodyOf(source, "Response " + door).contains("requireMayAuthorProvider("),
-                        store.getKey() + "#" + door + " stores a document without asking LlmProviderAuthorPolicy");
+        for (String store : new TreeSet<>(BUILDERS.values().stream().flatMap(List::stream).toList())) {
+            String source = withoutComments(store);
+            Set<String> silent = new TreeSet<>();
+            int asking = 0;
+            Matcher method = METHOD.matcher(source);
+            while (method.find()) {
+                String body = bodyAt(source, method.end() - 1);
+                if (WRITES.matcher(body).find()) {
+                    if (ASKS.matcher(body).find()) {
+                        asking++;
+                    } else {
+                        silent.add(method.group(1));
+                    }
+                }
             }
+            assertEquals(new TreeSet<>(NEED_NOT_ASK.getOrDefault(store, Set.of())), silent,
+                    store + ": these methods store a document without asking LlmProviderAuthorPolicy");
+            assertTrue(asking >= 2, store + ": only " + asking + " writing method(s) found, so this test no longer reads the class");
         }
     }
 
-    /** The text between the braces of the method {@code declaration} starts. */
-    private static String bodyOf(String source, String declaration) {
-        int declared = source.indexOf(declaration + "(");
-        assertTrue(declared >= 0, "no method '" + declaration + "'");
-        int open = source.indexOf('{', declared);
+    @Test
+    @DisplayName("an agent update is stored by one method, called only by the one that asks")
+    void onlyTheCheckedPathStoresAnAgent() throws IOException {
+        String source = withoutComments(AGENT);
+        int checked = source.indexOf("Response checkAndStore(");
+        String body = bodyAt(source, source.indexOf('{', checked));
+        assertTrue(ASKS.matcher(body).find());
+        // Its declaration and this one call.
+        assertEquals(3, source.split("\\bupdateWithCompatibility\\(", -1).length);
+        assertTrue(body.contains("updateWithCompatibility("));
+    }
+
+    private static String withoutComments(String store) throws IOException {
+        return COMMENT.matcher(Files.readString(MAIN.resolve(store)).replace("\r\n", "\n")).replaceAll("");
+    }
+
+    /** The text from the brace at {@code open} to the one that closes it. */
+    private static String bodyAt(String source, int open) {
         int depth = 0;
         for (int i = open; i < source.length(); i++) {
             char c = source.charAt(i);
@@ -136,6 +167,6 @@ class RestrictedProviderDoorsTest {
                 return source.substring(open, i);
             }
         }
-        throw new IllegalStateException("unbalanced braces after '" + declaration + "'");
+        throw new IllegalStateException("unbalanced braces at " + open);
     }
 }

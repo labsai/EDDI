@@ -518,9 +518,9 @@ public class ResourceAccessGuard {
      * <p>
      * The owner's teams are the ones their most recent sign-in listed in the user
      * directory, the source a continuation's re-check uses too, so a share with one
-     * of their teams counts. With the directory off nothing knows them, and only
-     * the owner's own access and the space's count
-     * ({@link #accessOutlastsRequest}).
+     * of their teams counts, unless that sign-in is older than the directory's
+     * {@code stale-after} window. With the directory off nothing knows them, and
+     * only the owner's own access and the space's count.
      * <p>
      * Nothing records which roles an owner has, so an owner who is an administrator
      * is judged by what they own and were given, like anybody else. An unowned
@@ -542,7 +542,7 @@ public class ResourceAccessGuard {
                 subjects.add(running.getSpaceId());
             }
             if (directory != null && !self.isAnonymous()) {
-                directory.findForAccessCheck(owner.trim()).ifPresent(user -> subjects.addAll(user.teams()));
+                subjects.addAll(directory.teamsForAccessCheck(owner.trim()));
             }
             DocumentDescriptor target = currentDescriptorOrNull(targetId);
             if (target == null) {
@@ -555,21 +555,6 @@ public class ResourceAccessGuard {
             LOGGER.warnf("Could not check what %s may draw on: %s", sanitize(resourceId), e.getMessage());
             return UseCheck.UNKNOWN;
         }
-    }
-
-    /**
-     * Whether the caller holds {@code required} on the resource in a way
-     * {@link #checkOwnerLevel} can still see when their request is over: on their
-     * own account, or through a team while the user directory records teams.
-     */
-    public boolean accessOutlastsRequest(String resourceId, AccessLevel required) {
-        if (seesEverything()) {
-            return true;
-        }
-        if (directory != null && directory.isActive()) {
-            return hasAccess(resourceId, required);
-        }
-        return checkPrincipalLevel(resourceId, currentPrincipal(), List.of(), false, required) == UseCheck.ALLOWED;
     }
 
     private DocumentDescriptor currentDescriptorOrNull(String resourceId) throws ResourceStoreException {

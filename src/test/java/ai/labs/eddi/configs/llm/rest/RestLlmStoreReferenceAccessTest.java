@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.rest.StrictConfigurationParser;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -89,5 +90,17 @@ class RestLlmStoreReferenceAccessTest {
         assertEquals(200, rest.restoreLlm(ID, 1, stored).getStatus());
 
         verify(access, never()).requireMayReference(any(), any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("the rollback still asks who may author a provider, and a refusal writes nothing")
+    void restoreAsksTheProviderPolicy() throws Exception {
+        var previous = new LlmConfiguration(stored.tasks());
+        rest.llmProviderAuthorPolicy = mock(LlmProviderAuthorPolicy.class);
+        doThrow(new ForbiddenException("restricted")).when(rest.llmProviderAuthorPolicy).requireMayAuthor(same(previous), same(stored), anyString());
+
+        assertThrows(ForbiddenException.class, () -> rest.restoreLlm(ID, 1, previous));
+
+        verify(llmStore, never()).update(anyString(), any(), any());
     }
 }

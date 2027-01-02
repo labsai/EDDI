@@ -5,7 +5,6 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
-import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import java.util.Set;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -960,7 +959,7 @@ class ResourceAccessGuardTest {
     }
 
     @Test
-    @DisplayName("checkOwnerLevel counts the teams the owner last signed in with; accessOutlastsRequest says when nobody records them")
+    @DisplayName("checkOwnerLevel counts the teams the owner last signed in with, and refuses when they cannot be read")
     void ownerTeamsFromTheDirectory() throws Exception {
         String target = "fedcba0987654321fedcba";
         var settings = settings(true, true, WorkspaceSettings.LEGACY_ADMIN_ONLY);
@@ -977,19 +976,14 @@ class ResourceAccessGuardTest {
                 Set.of("user:alice", "team:support")));
         var g = new ResourceAccessGuard(alice, new OwnershipValidator(true), spaces, settings, store, directory);
 
-        when(directory.findForAccessCheck("alice")).thenReturn(Optional.empty());
+        when(directory.teamsForAccessCheck("alice")).thenReturn(List.of());
         assertTrue(g.hasAccess(target, AccessLevel.VIEW), "the request knows her team");
         assertEquals(UseCheck.DENIED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
-        assertFalse(g.accessOutlastsRequest(target, AccessLevel.VIEW), "the directory is off");
-        assertTrue(g.accessOutlastsRequest(RESOURCE_ID, AccessLevel.VIEW), "her own needs no team");
 
-        when(directory.isActive()).thenReturn(true);
-        when(directory.findForAccessCheck("alice")).thenReturn(Optional.of(
-                new DirectoryUser("alice", null, null, null, false, null, List.of("team:support"), null, null)));
-        assertTrue(g.accessOutlastsRequest(target, AccessLevel.VIEW));
+        when(directory.teamsForAccessCheck("alice")).thenReturn(List.of("team:support"));
         assertEquals(UseCheck.ALLOWED, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW));
 
-        when(directory.findForAccessCheck("alice")).thenThrow(new IllegalStateException("directory down"));
+        when(directory.teamsForAccessCheck("alice")).thenThrow(new IllegalStateException("directory down"));
         assertEquals(UseCheck.UNKNOWN, g.checkOwnerLevel(RESOURCE_ID, target, AccessLevel.VIEW), "an outage is no answer");
     }
 }

@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import jakarta.ws.rs.InternalServerErrorException;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.configs.llm.rest.RestLlmStore;
+import java.util.ArrayList;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -47,6 +52,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.inOrder;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -267,5 +275,54 @@ class RestImportServiceCallerTokenTest {
         var order = inOrder(access, restLlmStore);
         order.verify(access).dropUnusable(any(), same(stored));
         order.verify(restLlmStore).updateLlm(eq(localId), eq(1), any());
+    }
+
+    @Test
+    @DisplayName("a merge that fails after the LLM config was updated puts the stored one back, without asking about its references")
+    void failedMergeRestoresTheStoredLlmConfiguration() throws Exception {
+        String llmId = "dddd11112222333344446666";
+        String localId = "eeee11112222333344446666";
+        archiveWithLlm(llmId);
+        var incoming = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("LLMJSON"), eq(LlmConfiguration.class))).thenReturn(incoming);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create("eddi://ai.labs.llm/llmstore/llms/" + localId + "?version=1"));
+        when(documentDescriptorStore.findByOriginId(llmId)).thenReturn(List.of(descriptor));
+        var stored = new LlmConfiguration(List.of(new LlmConfiguration.Task()));
+        List<LlmConfiguration> versions = new ArrayList<>(List.of(stored));
+        when(llmStore.read(eq(localId), any())).thenAnswer(i -> versions.get(i.<Integer>getArgument(1) - 1));
+        when(llmStore.getCurrentResourceId(localId)).thenAnswer(i -> {
+            var current = mock(IResourceStore.IResourceId.class);
+            when(current.getId()).thenReturn(localId);
+            when(current.getVersion()).thenReturn(versions.size());
+            return current;
+        });
+        when(llmStore.update(eq(localId), any(), any())).thenAnswer(i -> {
+            assertEquals(versions.size(), i.<Integer>getArgument(1), "written over the current version");
+            versions.add(i.getArgument(2));
+            return versions.size();
+        });
+        var access = mock(ConfigurationReferenceAccess.class);
+        importService.useReferenceAccess(access);
+        var rest = new RestLlmStore(llmStore, documentDescriptorStore, mock(IJsonSchemaCreator.class), mock(ResourceAccessGuard.class));
+        when(workflowStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("workflow store unavailable"));
+
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            stubBean(cdi, ILlmStore.class, llmStore);
+            stubBean(cdi, IRestLlmStore.class, rest);
+            stubBean(cdi, RestLlmStore.class, rest);
+            stubBean(cdi, IWorkflowStore.class, workflowStore);
+            stubBean(cdi, IAgentStore.class, agentStore);
+
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+        }
+
+        assertEquals(3, versions.size(), "the merge wrote version 2, the rollback version 3");
+        assertSame(incoming, versions.get(1));
+        assertSame(stored, versions.get(2));
+        verify(access, never()).requireMayReference(any(), any(), anyBoolean());
     }
 }

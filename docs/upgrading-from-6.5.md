@@ -783,8 +783,9 @@ lexical. Saving or deploying the agent, and its deployment preflight, warn with 
 
 For each LLM configuration that sets one of the two fields, share the named configuration (VIEW) with the owner of the
 agent that runs it, or with a team they or the agent belong to. The owner's teams come from the user directory
-(`eddi.workspaces.directory.enabled`, on by default with workspaces) as of their last sign-in; with it off, share with
-the owner by name. Somebody with VIEW reads it with its credentials redacted. Saving such a
+(`eddi.workspaces.directory.enabled`, on by default with workspaces) as of their last sign-in, without a time limit unless
+`eddi.workspaces.directory.stale-after` is set; with it off, share with the owner by name, or move the agent to the
+team's space. Somebody with VIEW reads it with its credentials redacted. Saving such a
 field needs VIEW as well, and an administrator when the named configuration runs on a restricted provider; see
 [Security](security.md#llm-provider-settings-only-an-administrator-may-author).
 

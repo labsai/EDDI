@@ -4,6 +4,13 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.security.spaces.SpaceContext;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
+import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import java.util.Set;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration.WorkflowStep;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
@@ -82,7 +89,6 @@ class ConfigurationReferenceAccessTest {
         when(guard.hasAccess(SHARED, AccessLevel.VIEW)).thenReturn(true);
         // The legacy fallback admits VIEW on an id nothing is known about.
         when(guard.hasAccess(MISSING, AccessLevel.VIEW)).thenReturn(true);
-        when(guard.accessOutlastsRequest(any(), any())).thenReturn(true);
         llmStore = mock(ILlmStore.class);
         ragStore = mock(IRagStore.class);
         for (String id : List.of(PRIVATE, SHARED)) {
@@ -196,19 +202,6 @@ class ConfigurationReferenceAccessTest {
         assertFalse(access.agentMayUse("agent-1", MISSING));
     }
 
-    @ParameterizedTest
-    @EnumSource(Field.class)
-    @DisplayName("access only through a team nobody records is refused at save, because every run would be; a stored reference stays")
-    void teamAccessThatCannotOutlastTheRequest(Field field) throws Exception {
-        when(guard.accessOutlastsRequest(SHARED, AccessLevel.VIEW)).thenReturn(false);
-        var naming = naming(field, SHARED);
-
-        var refused = assertThrows(ForbiddenException.class, () -> access.requireMayReference(naming, null, false));
-
-        assertTrue(refused.getMessage().contains("eddi.workspaces.directory.enabled"), refused.getMessage());
-        assertDoesNotThrow(() -> access.requireMayReference(naming, naming, false));
-    }
-
     private static String written(Field field, LlmConfiguration configuration) {
         var documents = configuration.tasks().getFirst().getDocuments();
         return field == Field.SUMMARY ? documents.getLarge().getSummary().getLlm() : documents.getIndex().getRag();
@@ -228,6 +221,7 @@ class ConfigurationReferenceAccessTest {
         assertNull(written(field, foreign));
         assertNull(written(field, missing));
         assertEquals(1, notHere.size());
+        assertEquals(field == Field.INDEX, notHere.getFirst().contains("the deployment's default index, if one is set"), notHere.getFirst());
         assertEquals(notHere.getFirst().replace(MISSING, PRIVATE), notViewable.getFirst(), "the finding must not tell whether the id exists");
         assertEquals(List.of(), access.dropUnusable(shared, null));
         assertEquals(SHARED, written(field, shared));
@@ -288,5 +282,41 @@ class ConfigurationReferenceAccessTest {
         assertEquals(List.of(), notices.notices("agent-2", 1));
         when(agentStore.read("agent-1", 1)).thenThrow(new IllegalStateException("store down"));
         assertEquals(List.of(), notices.notices("agent-1", 1), "a notice never fails a save or a deploy");
+    }
+
+    @Test
+    @DisplayName("with the user directory off, a team's configuration may be named; the notice judges each agent by the space it lives in")
+    void teamAccessWithoutADirectory() throws Exception {
+        var settings = new WorkspaceSettings(true, true, "groups", WorkspaceSettings.LEGACY_ADMIN_ONLY, Optional.empty());
+        var descriptors = mock(IDocumentDescriptorStore.class);
+        when(descriptors.readCurrentDescriptor(SHARED)).thenReturn(descriptor("carol", "team:support"));
+        when(descriptors.readCurrentDescriptor("team-agent")).thenReturn(descriptor("alice", "team:support"));
+        when(descriptors.readCurrentDescriptor("own-agent")).thenReturn(descriptor("alice", "user:alice"));
+        var spaces = mock(SpaceContext.class);
+        when(spaces.currentPrincipal()).thenReturn("alice");
+        when(spaces.current())
+                .thenReturn(new CallerSpaces(Set.of("alice"), Set.of("user:alice", "team:support"), Set.of("user:alice", "team:support")));
+        var alice = new ResourceAccessGuard(caller, new OwnershipValidator(true), spaces, settings, descriptors);
+        var real = new ConfigurationReferenceAccess(alice, null, () -> llmStore, () -> ragStore);
+
+        for (Field field : Field.values()) {
+            var naming = naming(field, SHARED);
+            assertDoesNotThrow(() -> real.requireMayReference(naming, null, false));
+            assertEquals(List.of(), real.dropUnusable(naming, null));
+            assertEquals(SHARED, written(field, naming));
+
+            assertEquals(List.of(), real.unusableBy("team-agent", naming));
+            assertEquals(1, real.unusableBy("own-agent", naming).size());
+            assertTrue(real.agentMayUse("team-agent", SHARED));
+            assertFalse(real.agentMayUse("own-agent", SHARED));
+        }
+    }
+
+    private static DocumentDescriptor descriptor(String owner, String space) {
+        var descriptor = new DocumentDescriptor();
+        descriptor.setOwnerId(owner);
+        descriptor.setSpaceId(space);
+        descriptor.setVisibility(ResourceVisibility.space.wireName());
+        return descriptor;
     }
 }

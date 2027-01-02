@@ -63,17 +63,22 @@ public class ConfigurationReferenceAccess {
 
     /** What a task names. */
     private enum Kind {
-        SUMMARY_MODEL("documents.large.summary.llm", "an LLM configuration", "The agent cannot summarize documents."), DOCUMENT_INDEX(
-                "documents.index.rag", "a RAG configuration", "The agent searches documents by words only, not by meaning.");
+        SUMMARY_MODEL("documents.large.summary.llm", "an LLM configuration", "The agent cannot summarize documents.",
+                "it was left out, so the task cannot summarize documents"), DOCUMENT_INDEX(
+                        "documents.index.rag", "a RAG configuration", "The agent searches documents by words only, not by meaning.",
+                        "it was left out; the task then uses the deployment's default index, if one is set");
 
         private final String field;
         private final String what;
         private final String effect;
+        /** What an import says when it takes the reference out. */
+        private final String leftOut;
 
-        Kind(String field, String what, String effect) {
+        Kind(String field, String what, String effect, String leftOut) {
             this.field = field;
             this.what = what;
             this.effect = effect;
+            this.leftOut = leftOut;
         }
     }
 
@@ -176,12 +181,6 @@ public class ConfigurationReferenceAccess {
             }
             boolean seesEverything = guard.seesEverything();
             boolean mayView = seesEverything || storedTargets.contains(named.target()) || guard.hasAccess(named.id(), AccessLevel.VIEW);
-            if (mayView && !storedTargets.contains(named.target()) && !guard.accessOutlastsRequest(named.id(), AccessLevel.VIEW)) {
-                // Saved, it would be refused at every run: nobody knows the owner's teams then.
-                throw forbidden(named.path() + " names a configuration that you may view only as a member of a team, and this deployment does "
-                        + "not record who is in which team (eddi.workspaces.directory.enabled), so a running agent could not use it. Ask its "
-                        + "owner to share it with you personally.");
-            }
             Object model = mayView ? modelOf(named) : null;
             if (model == null) {
                 refuseMissing(named, seesEverything, existing);
@@ -211,7 +210,7 @@ public class ConfigurationReferenceAccess {
         for (Named named : references(incoming)) {
             boolean usable = before.stream().anyMatch(old -> old.exact().equals(named.exact()))
                     || (guard.seesEverything() || before.stream().anyMatch(old -> old.target().equals(named.target()))
-                            || guard.hasAccess(named.id(), AccessLevel.VIEW) && guard.accessOutlastsRequest(named.id(), AccessLevel.VIEW))
+                            || guard.hasAccess(named.id(), AccessLevel.VIEW))
                             && modelOf(named) != null;
             if (usable) {
                 continue;
@@ -219,7 +218,7 @@ public class ConfigurationReferenceAccess {
             String kept = before.stream().filter(named::sameField).map(Named::written).findFirst().orElse(null);
             named.rewrite(kept);
             findings.add(named.path() + " named " + named.kind().what + " (" + named.id() + ") that does not exist here or that you may not use; "
-                    + (kept == null ? "it was left out" : "the one set here was kept") + ". Set it to a configuration of this instance.");
+                    + (kept == null ? named.kind().leftOut : "the one set here was kept") + ". Set it to a configuration of this instance.");
         }
         return findings;
     }
