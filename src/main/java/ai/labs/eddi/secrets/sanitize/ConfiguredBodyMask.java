@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -87,7 +88,7 @@ public final class ConfiguredBodyMask {
     /** For a configured body; {@code null} is a body without anything to mark. */
     public static ConfiguredBodyMask of(String body) {
         List<Value> values = body == null ? List.of() : configuredValues(body);
-        if (values == null) {
+        if (values == null || isAnyInALoop(values, body)) {
             return new ConfiguredBodyMask(body, List.of(), false, 0, 0);
         }
         StringBuilder marked = new StringBuilder(body == null ? 0 : body.length() + 64);
@@ -122,6 +123,44 @@ public final class ConfiguredBodyMask {
                 runtimeValues);
     }
 
+    /**
+     * The opening and closing tags of the sections that repeat their content: the
+     * runtime engine has {@code if}, {@code with}, {@code let}/{@code set} and
+     * {@code when}/{@code switch} besides, which render it once at most
+     * ({@code RuntimeTemplateEngineFactory}).
+     */
+    private static final Pattern LOOP_TAG = Pattern.compile("\\{([#/])(?:for|each)(?![A-Za-z0-9_])");
+
+    /**
+     * Whether a loop may repeat one of the values. It would repeat the marks with
+     * it, and {@link #sent} could not tell them from marks the data brought, so
+     * such a body is not marked at all.
+     * <p>
+     * In doubt the loop counts as open: one closed by the short {@code {/}}, and
+     * every one in a body with a comment or unparsed block, where a closing tag may
+     * be text.
+     */
+    private static boolean isAnyInALoop(List<Value> values, String body) {
+        boolean closingTagsCount = !body.contains("{!") && !body.contains("{|") && !body.contains("\\{");
+        Matcher tags = LOOP_TAG.matcher(body);
+        boolean more = tags.find();
+        int open = 0;
+        for (Value value : values) {
+            while (more && tags.start() < value.start()) {
+                if ("#".equals(tags.group(1))) {
+                    open++;
+                } else if (closingTagsCount && open > 0) {
+                    open--;
+                }
+                more = tags.find();
+            }
+            if (open > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String standIn(int index) {
         return NUMBER + String.format("%0" + INDEX_DIGITS + "d", index);
     }
@@ -140,7 +179,7 @@ public final class ConfiguredBodyMask {
      * Whether the place of every value under a credential name is known and marked.
      * Not for a body that is no JSON even with its expressions read as values (a
      * section around a field, a form), nor for one with a bare expression as such a
-     * value: its record is judged like an old one.
+     * value, or with such a value in a loop: its record is judged like an old one.
      */
     public boolean located() {
         return located;
@@ -149,12 +188,14 @@ public final class ConfiguredBodyMask {
     /**
      * The rendered body as it is sent.
      *
+     * @param what
+     *            the call, for the message of a refusal
      * @throws IllegalArgumentException
      *             when it holds a mark more often than the template: something the
      *             call substituted brought it, to be replaced by a credential or
      *             taken for the end of one
      */
-    public String sent(String rendered) {
+    public String sent(String rendered, String what) {
         if (rendered == null) {
             return null;
         }
@@ -164,7 +205,8 @@ public final class ConfiguredBodyMask {
             foreign = count(rendered, standIn(i)) > 1;
         }
         if (foreign) {
-            throw new IllegalArgumentException("The request was not sent: a value substituted into its body contains text that EDDI reserves.");
+            throw new IllegalArgumentException(what + " was not sent: a value substituted into its request body contains text that EDDI reserves "
+                    + "(docs/security.md, \"Nor in what is recorded about a call\").");
         }
         return replaceNumbers(withoutMarks(rendered), false);
     }

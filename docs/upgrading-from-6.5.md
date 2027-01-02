@@ -969,7 +969,8 @@ endpoint, region, port or provider from a `${vars:…}` is therefore refused:
 Move the credential into the vault with `allowedHosts`, or write the host literally. A key for a server that needs none
 may stay if it is one of `none`, `null`, `dummy`, `empty`, `unused`, `not-needed`, `not_needed`, `no-key`,
 `no-key-required`, `sk-no-key-required`, `ollama`, `lm-studio`, `n/a`, `na`, `x`, `xxx` or `-` (upper or lower case); any
-other value, such as `test`, counts as a credential. See
+other value, such as `test`, counts as a credential. An httpcall body with unquoted expressions
+(`{"n": {properties.n}, "password": "…"}`) counts too. See
 [Security](security.md#editors-never-read-a-plaintext-credential-back).
 
 ### Credentials written literally into an httpcall: rotate those that conversations recorded

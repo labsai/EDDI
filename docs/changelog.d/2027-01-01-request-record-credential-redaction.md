@@ -65,6 +65,11 @@ conversations still hold them. Both are in
 
 - The variable rule does not cover an agent's Dream settings or a group's SERVICE judge and
   consolidation.
+- A body that is no JSON before it is rendered, even by position (a loop over objects, an `{#if}`
+  around a field): the configuration read and the approval preview can show a short literal in it, and
+  the variable rule does not count it. The record hides it by name, or withholds the body.
+- The approval preview shows values a call takes from variables, properties and arguments under a
+  credential name, except vault values and what the older name rule masks.
 - A form-encoded request body (`pwd=admin&password=hunter2`) is only scanned by shape, by the
   configuration read and the record alike, so short values in it stay visible in both. The export
   takes such a body apart.

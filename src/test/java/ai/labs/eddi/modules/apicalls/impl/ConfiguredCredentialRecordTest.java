@@ -102,6 +102,7 @@ class ConfiguredCredentialRecordTest {
     private final Map<String, List<String>> sentQuery = new HashMap<>();
 
     private String userInput = "say \"hi";
+    private List<Map<String, Object>> items = List.of(Map.of("id", 1, "n", "a"), Map.of("id", 2, "n", "b"));
     private ApiCallExecutor executor;
     private PrePostUtils prePostUtils;
     private IConversationMemory memory;
@@ -116,7 +117,7 @@ class ConfiguredCredentialRecordTest {
                 .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable()).build());
         when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> {
             Map<String, Object> data = new HashMap<>(inv.<Map<String, Object>>getArgument(1));
-            data.putIfAbsent("properties", Map.of("project", "ACME-17"));
+            data.putIfAbsent("properties", Map.of("project", "ACME-17", "l", items));
             data.putIfAbsent("memory", Map.of("current", Map.of("input", userInput)));
             return templating.processTemplate(inv.getArgument(0), data);
         });
@@ -481,6 +482,67 @@ class ConfiguredCredentialRecordTest {
         }
     }
 
+    /** Each is sent as the unmarked template renders, for two and three items. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // a loop that repeats the credential, in a body that is JSON before rendering
+            "{\"items\":[{#for i in properties.l}{i.id},{\"apiKey\":\"lit-key\",\"n\":\"{i.n}\"},{/for}0]}",
+            "{\"items\":[{#each properties.l}{it.id},{\"pwd\":471193,\"n\":\"{it.n}\"},{/each}0]}",
+            "{\"items\":[{#for i in properties.l}{i.id},{\"pwd\":471193,\"apiKey\":\"lit-key\"},{/}0]}",
+            "{\"items\":[{#for i in properties.l}{! {/for} !}{i.id},{\"apiKey\":\"lit-key\"},{/for}0]}",
+            // the usual batch shapes, no JSON before rendering
+            "{\"items\":[{#for i in properties.l}{\"id\":{i.id},\"apiKey\":\"lit-key\"}{#if i_hasNext},{/if}{/for}]}",
+            "{\"items\":[{#each properties.l}{\"id\":{it.id},\"pwd\":471193}{#if it_hasNext},{/if}{/each}]}",
+            "{\"items\":[{\"pwd\":471193}{#for i in properties.l},{\"n\":\"{i.n}\",\"apiKey\":\"lit-key\"}{/for}]}",
+            // loops that do not repeat it
+            "{\"apiKey\":\"lit-key\",\"ids\":[{#for i in properties.l}{i.id},{/for}0],\"pwd\":471193}",
+            "{\"password\":\"lit-key{#for i in properties.l}{i.n}{/for}\",\"n\":{properties.count ?: 7}}"})
+    @DisplayName("a loop beside or around a credential: the body is sent as before, and no view but the approver's shows a literal")
+    void loops(String template) throws Exception {
+        for (var list : List.of(items, List.of(Map.<String, Object>of("id", 1, "n", "a"), Map.<String, Object>of("id", 2, "n", "b"),
+                Map.<String, Object>of("id", 3, "n", "c")))) {
+            items = list;
+            String unmarked = prePostUtils.templateValues(template, Map.of());
+
+            Map<String, String> views = bodyViews(template);
+
+            assertEquals(unmarked, sent.get(IRequest.KEY_BODY));
+            assertTrue(mapper.readTree(unmarked).isObject());
+            views.remove("preview"); // without known places it is scanned by shape only
+            views.forEach((view, body) -> {
+                assertFalse(body.contains("lit-key") || body.contains("471193") || body.contains("eddiMark"), view + ": " + body);
+                assertFalse(body.contains("withheld"), view + ": " + body);
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("a credential in each branch of an {#else}: one is sent, none shown")
+    void branches() throws Exception {
+        String template = "{\"a\":\"{#if properties.no}x\",\"password\":\"first-1\",\"b\":\"{#else}y\",\"password\":\"second-2\",\"c\":\"{/if}\"}";
+        Map<String, String> views = bodyViews(template);
+        assertEquals("{\"a\":\"y\",\"password\":\"second-2\",\"c\":\"\"}", sent.get(IRequest.KEY_BODY));
+        views.forEach((view, body) -> assertTrue(body.contains("{\"a\":\"y\",\"password\":\"<REDACTED>\",\"c\":\"\"}"), view + ": " + body));
+    }
+
+    /**
+     * The one substitution the count cannot see, pinned so that it is a known one:
+     * a section drops the author's number, and the data brings its stand-in, which
+     * nobody outside this process can know.
+     */
+    @Test
+    @DisplayName("a leaked stand-in in place of one a section dropped is substituted; two are refused")
+    void droppedStandIn() throws Exception {
+        String template = "{\"x\":\"{#if properties.no}\",\"pwd\":471193,\"y\":\"{/if}\",\"text\":\"{memory.current.input}\"}";
+        String number = ConfiguredBodyMask.of(template).template().replaceFirst(".*\"pwd\":([0-9]+).*", "$1");
+        userInput = number;
+        Map<String, String> views = bodyViews(template);
+        assertEquals("{\"x\":\"\",\"text\":\"471193\"}", sent.get(IRequest.KEY_BODY));
+        views.forEach((view, body) -> assertFalse(body.contains("471193"), view + ": " + body));
+        userInput = number + number;
+        assertThrows(LifecycleException.class, () -> recordOf(withBody(template)));
+    }
+
     @Test
     @DisplayName("a mark that leaked is worthless: a call whose data brings one is refused, and nothing is substituted for it")
     void leakedMarks() {
@@ -493,7 +555,8 @@ class ConfiguredCredentialRecordTest {
                 open + close)) {
             userInput = typed;
             var refused = assertThrows(LifecycleException.class, () -> recordOf(withBody(template)), typed);
-            assertTrue(refused.getMessage().contains("text that EDDI reserves"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("API call 'b' was not sent") && refused.getMessage().contains("text that EDDI reserves"),
+                    refused.getMessage());
             assertFalse(refused.getMessage().contains("eddiMark") || refused.getMessage().contains("471193"), refused.getMessage());
         }
         assertFalse(sent.containsKey(IRequest.KEY_BODY), "nothing was built: " + sent);

@@ -2092,7 +2092,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         var shownBody = bodyMask.holdsCredential()
                 ? new ShownBody(bodyMask.shown(requestBody), bodyMask.shownToApprover(requestBody), bodyMask.located())
                 : new ShownBody(null, null, bodyMask.located());
-        requestBody = bodyMask.sent(requestBody);
+        requestBody = bodyMask.sent(requestBody, "API call '" + call.getName() + "'");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
         // redirect-following so a 3xx cannot bounce the request to an internal host.

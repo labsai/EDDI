@@ -100,7 +100,7 @@ class ToolArgumentBodyEscaperDerivedTextTest {
         var guard = guard(body, Set.of("name"));
 
         // "token" is a credential name, so the value is marked until it is sent.
-        JsonNode sent = JSON.readTree(ConfiguredBodyMask.of(body).sent(guard.renderBody(Map.of("name", "a, b: c"), RENDER)));
+        JsonNode sent = JSON.readTree(ConfiguredBodyMask.of(body).sent(guard.renderBody(Map.of("name", "a, b: c"), RENDER), "the call"));
 
         assertEquals(2, sent.size(), sent.toString());
         assertEquals("a, b: c", new String(Base64.getDecoder().decode(sent.get("token").asText()), StandardCharsets.UTF_8));
