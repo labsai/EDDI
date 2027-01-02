@@ -1001,22 +1001,24 @@ class UserMemoryToolTest {
     }
 
     @Test
-    void rememberFact_concurrentInsertOvershootsTheCap_theOlderInsertIsKept() throws Exception {
+    void rememberFact_concurrentInsertOvershootsTheCap_olderInsertAlsoWithdrawnInRejectMode() throws Exception {
         config.setMaxEntriesPerUser(5);
         config.setOnCapReached("reject");
         tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of(), config);
         Instant base = Instant.now();
         var after = new ArrayList<>(fourExisting(base));
-        after.add(storedAt("food", "agent-1", base.minusSeconds(1))); // ours landed first
-        after.add(storedAt("drink", "agent-2", base)); // the other one is over the cap and settles it
+        after.add(storedAt("food", "agent-1", base.minusSeconds(1))); // earlier timestamp, committed later
+        after.add(storedAt("drink", "agent-2", base));
         when(store.getAllEntries("user-1")).thenReturn(fourExisting(base), after);
         when(store.countEntries("user-1")).thenReturn(4L, 6L);
         when(store.upsert(any())).thenReturn("id-food");
 
         String result = tool.rememberFact("food", "pasta", "fact", "self");
 
-        assertTrue(result.contains("✅ Remembered"), result);
-        verify(store, never()).deleteEntry(anyString());
+        assertTrue(result.contains("NOT saved"), result);
+        assertTrue(result.contains("(6/5)"), result);
+        verify(store).deleteEntry("id-food");
+        verify(store, never()).deleteEntry("id-drink");
     }
 
     @Test
