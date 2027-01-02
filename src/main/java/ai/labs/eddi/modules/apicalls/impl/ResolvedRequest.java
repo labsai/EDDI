@@ -121,6 +121,21 @@ public record ResolvedRequest(
      */
     public static ResolvedRequest of(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> redactedHeaders,
                                      String rawBody, boolean fingerprintable, String defaultUserAgent) {
+        return of(method, uri, queryParams, redactedHeaders, rawBody, fingerprintable, defaultUserAgent, Set.of());
+    }
+
+    /**
+     * As above, for a request the engine put secrets into.
+     *
+     * @param resolvedSecrets
+     *            the plaintexts it put in. None of them is displayed: in the body
+     *            each reads {@link JsonArgumentRedactor#FROM_VAULT}, so that a
+     *            secret written into the request can be told from one that was
+     *            referenced; elsewhere it is the plain marker. The fingerprint
+     *            covers them, so pinning still compares what was actually resolved.
+     */
+    public static ResolvedRequest of(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> redactedHeaders,
+                                     String rawBody, boolean fingerprintable, String defaultUserAgent, Set<String> resolvedSecrets) {
 
         var sortedQuery = sorted(queryParams);
         var sortedHeaders = sortedByLowercasedName(redactedHeaders);
@@ -139,7 +154,9 @@ public record ResolvedRequest(
             fingerprint = sha256(canonicalHead(method, uri, sortedQuery, sortedHeaders) + canonicalTail(Map.of(), rawBody));
         }
         return new ResolvedRequest(method, RequestRedactor.redactUri(uri), displayQuery(sortedQuery), sortedHeaders,
-                JsonArgumentRedactor.redactBody(rawBody), fingerprint, excluded);
+                RequestRedactor.markResolvedSecrets(JsonArgumentRedactor.redactBody(rawBody, resolvedSecrets), resolvedSecrets), fingerprint,
+                excluded)
+                .withoutResolvedSecrets(resolvedSecrets);
     }
 
     /**
@@ -242,12 +259,11 @@ public record ResolvedRequest(
     }
 
     /**
-     * This request with every resolved secret plaintext removed from what is
-     * displayed — URI, query parameters, headers and body — and the fingerprint
-     * kept, so pinning still compares what was actually resolved. See
+     * This request with every resolved secret plaintext removed from the URI, query
+     * parameters and headers. See
      * {@link RequestRedactor#redactResolvedSecrets(String, Set)}.
      */
-    public ResolvedRequest withoutResolvedSecrets(Set<String> resolvedSecrets) {
+    private ResolvedRequest withoutResolvedSecrets(Set<String> resolvedSecrets) {
         if (resolvedSecrets == null || resolvedSecrets.isEmpty()) {
             return this;
         }
@@ -260,7 +276,7 @@ public record ResolvedRequest(
             headers.forEach((key, value) -> shownHeaders.put(key, RequestRedactor.redactResolvedSecrets(value, resolvedSecrets)));
         }
         return new ResolvedRequest(method, RequestRedactor.redactResolvedSecrets(uri, resolvedSecrets), queryParams == null ? null : shownQuery,
-                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint,
+                headers == null ? null : shownHeaders, body, fingerprint,
                 defaultUserAgent);
     }
 

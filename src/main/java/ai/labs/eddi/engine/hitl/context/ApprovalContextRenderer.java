@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine.TemplateMode;
 import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory.Settings;
 import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory.TemplateLimitExceededException;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.qute.Engine;
@@ -47,10 +48,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * pause.
  * <p>
  * Pipeline per block: render (TEXT) → mask reference tokens ({@code ${vault:…}}
- * and kin) as {@code [secret]} → {@link SecretRedactionFilter} → trim → drop
- * when blank → cut to the block's {@code maxChars} → stop at the total cap.
- * <b>A render that fails or times out becomes an item with an {@code error} and
- * never throws:</b> the pause is committed whatever the context did.
+ * and kin) as {@code [secret]} → mask secrets
+ * ({@link JsonArgumentRedactor#redactForApprover}) → trim → drop when blank →
+ * cut to the block's {@code maxChars} → stop at the total cap. <b>A render that
+ * fails or times out becomes an item with an {@code error} and never
+ * throws:</b> the pause is committed whatever the context did.
  * <p>
  * Metric {@code eddi.hitl.approval_context.render} counts blocks by
  * {@code outcome} ({@code ok}, {@code empty}, {@code failed},
@@ -289,7 +291,7 @@ public class ApprovalContextRenderer {
             return "";
         }
         String masked = REFERENCE_TOKEN.matcher(rendered).replaceAll(MASK);
-        return SecretRedactionFilter.redact(masked).strip();
+        return JsonArgumentRedactor.redactForApprover(masked, MASK).strip();
     }
 
     /**

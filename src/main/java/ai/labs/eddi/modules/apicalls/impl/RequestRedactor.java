@@ -255,13 +255,30 @@ public class RequestRedactor {
      * opaque key — a Segment write key, a webhook path — matches no heuristic.
      */
     public static String redactResolvedSecrets(String text, Set<String> resolvedSecrets) {
+        return replaceResolvedSecrets(text, resolvedSecrets, REDACTED);
+    }
+
+    /**
+     * {@link #redactResolvedSecrets(String, Set)}, with
+     * {@link JsonArgumentRedactor#FROM_VAULT} in place of each. Only for text the
+     * name and shape rules have already been through: a mark inside a field name
+     * would keep them from recognising it.
+     */
+    static String markResolvedSecrets(String text, Set<String> resolvedSecrets) {
+        // in two steps, so that a short secret is not found again inside a mark
+        String stand = String.valueOf((char) 0xE000);
+        String marked = replaceResolvedSecrets(text, resolvedSecrets, stand);
+        return marked == null ? null : marked.replace(stand, JsonArgumentRedactor.FROM_VAULT);
+    }
+
+    private static String replaceResolvedSecrets(String text, Set<String> resolvedSecrets, String replacement) {
         if (text == null || resolvedSecrets == null || resolvedSecrets.isEmpty()) {
             return text;
         }
         String redacted = text;
         for (String secret : resolvedSecrets.stream().filter(s -> s != null && !s.isEmpty())
                 .sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
-            redacted = redacted.replace(secret, REDACTED);
+            redacted = redacted.replace(secret, replacement);
         }
         return redacted;
     }

@@ -123,7 +123,9 @@ The blocks are rendered **once, when the pause is committed**, and the result is
   every poll. Rendering once is a few milliseconds on the pause's commit thread and about 8 KB of storage per paused
   conversation.
 - **Redacted twice.** Reference tokens (`${vault:…}`, `${eddivault:…}`, `${connection:…}`, `${caller:…}`) in the output
-  become `[secret]` and the secret redaction filter runs on the text at render time, and again when it is served.
+  become `[secret]` and credentials are masked at render time, and again when the text is served. In a form (`a=1&b=2`)
+  the fields after a credential stay visible, as in the [request preview](hitl.md#request-pinning--approval-binds-to-a-request-not-a-tool-name), with the same limits on what is
+  recognised.
 - **It never fails a pause.** A block that throws, times out or exceeds a limit becomes an item with an `error`
   (`render_failed`, `too_large`) and no text; the other blocks still render and the pause is committed as usual.
 - A re-pause renders again and replaces the previous context; the context is cleared with the pause bookmark when the
