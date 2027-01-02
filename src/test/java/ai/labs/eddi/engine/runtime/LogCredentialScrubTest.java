@@ -117,10 +117,13 @@ class LogCredentialScrubTest {
         record.setParameters(new Object[]{VAULT_VALUE});
         record.putMdc("userId", CONFIGURED_VALUE);
         record.putMdc("conversationId", "conv-1");
+        credentials.rememberResolved("jane.doe7@example.com");
+        record.putMdc("agentId", "jane.doe7@example.com");
 
         assertCarriesNone(bothSinks(record), VAULT_VALUE);
 
         assertEquals("<REDACTED>", record.getMdc("userId"));
+        assertEquals("jane.doe7@example.com", record.getMdc("agentId"), "a vaulted login may be an id that erasure looks for");
         assertEquals("conv-1", store.getEntries(null, null, null, 1).getFirst().conversationId(), "the ids the log is filtered by stay");
     }
 

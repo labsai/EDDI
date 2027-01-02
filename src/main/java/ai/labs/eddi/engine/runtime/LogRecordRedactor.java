@@ -154,9 +154,9 @@ public final class LogRecordRedactor {
     }
 
     /**
-     * Removes resolved credentials from the record's MDC values. By value only: the
-     * MDC holds the ids the log store filters by, which must not change because
-     * they resemble something.
+     * Removes model and store credentials from the record's MDC values. By value
+     * only: the MDC holds the ids the log store filters by, which must not change
+     * because they resemble something.
      */
     private static boolean scrubMdc(LogRecord record) {
         if (!(record instanceof ExtLogRecord extRecord)) {
@@ -166,7 +166,7 @@ public final class LogRecordRedactor {
         if (mdc == null || mdc.isEmpty()) {
             return false;
         }
-        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(null);
+        UnaryOperator<String> byValue = ResolvedCredentials.identifierScrubber();
         boolean modified = false;
         for (Map.Entry<String, String> entry : mdc.entrySet()) {
             String value = entry.getValue();

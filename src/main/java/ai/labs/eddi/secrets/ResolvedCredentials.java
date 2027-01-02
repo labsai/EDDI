@@ -351,6 +351,16 @@ public class ResolvedCredentials {
     }
 
     /**
+     * The scrubber for a record's MDC: model and store credentials only. The other
+     * resolved values may include a login that is also somebody's user id, and a
+     * log entry must keep the user id it is found, and erased, by.
+     */
+    public static UnaryOperator<String> identifierScrubber() {
+        ResolvedCredentials current = active;
+        return current == null ? UnaryOperator.identity() : text -> CredentialValueIndex.scrub(text, current.plaintexts);
+    }
+
+    /**
      * {@code text}, which describes {@code failure}, for a place that keeps or
      * shows it — a fire log, a dead letter, a trace span: scrubbed by value as a
      * log record is, then of credential shapes. Null stays null.

@@ -10,7 +10,7 @@ clear, and a user with `eddi-viewer` could read it there through MCP `read_agent
 (security review L15 / A3d-3).
 
 - **Every log record is scrubbed by value** in `LogRecordRedactor`, the one place all records pass before the console
-  and the captured log: message, parameters, MDC, and the exception with its causes and suppressed exceptions.
+  and the captured log: message, parameters, and the exception with its causes and suppressed exceptions.
 - **What is known:** the credentials recorded for model and store clients, plus every plaintext `SecretResolver`
   hands out and the tokens `ConnectionResolver` produces, each also in its base64, percent, JSON and HTML forms.
 - **Other places that kept raw provider text** use the same scrub: schedule fire logs, dead letters, the cascade step
@@ -30,7 +30,8 @@ clear, and a user with `eddi-viewer` could read it there through MCP `read_agent
   searched for in unrelated records.
 
 Limits are listed in [Secrets Vault → Log Redaction](../secrets-vault.md#log-redaction). Credentials written as literals
-into a configuration are not in the set yet.
+into a configuration are not in the set yet. Resolved values stay in memory for
+up to 24 hours after their last resolution, also after a rotation, deletion or erasure.
 
 **Files:** [`CredentialValueIndex.java`](../../src/main/java/ai/labs/eddi/secrets/CredentialValueIndex.java),
 [`ResolvedCredentials.java`](../../src/main/java/ai/labs/eddi/secrets/ResolvedCredentials.java),
