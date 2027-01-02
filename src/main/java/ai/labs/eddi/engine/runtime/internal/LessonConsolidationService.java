@@ -208,7 +208,7 @@ public class LessonConsolidationService {
         } catch (RuntimeException e) {
             count("run_failed");
             LOGGER.errorf(e, "[LESSONS] Consolidation for group %s failed", LogSanitizer.sanitize(groupId));
-            return new Result(groupId, runId, Status.FAILED, "Consolidation failed: " + ResolvedCredentials.redactOutput(e, e.getMessage()), dryRun,
+            return new Result(groupId, runId, Status.FAILED, "Consolidation failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()), dryRun,
                     0, 0, 0.0, List.of());
         } finally {
             inFlight.remove(groupId);
@@ -289,7 +289,7 @@ public class LessonConsolidationService {
                     config.llmModel());
             return new Result(groupId, runId, Status.FAILED,
                     "The model call failed (" + config.llmProvider() + "/" + config.llmModel() + "): "
-                            + ResolvedCredentials.redactOutput(e, e.getMessage()),
+                            + ResolvedCredentials.redactFailure(e, e.getMessage()),
                     dryRun, considered.size(),
                     shown.size(), 0.0, List.of());
         }

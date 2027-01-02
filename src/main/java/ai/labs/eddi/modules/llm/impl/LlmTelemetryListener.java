@@ -425,7 +425,7 @@ public class LlmTelemetryListener implements ChatModelListener {
         if (message == null) {
             return UNKNOWN;
         }
-        String redacted = ResolvedCredentials.redactOutput(error, message);
+        String redacted = ResolvedCredentials.redactFailure(error, message);
         return redacted.length() > MAX_ERROR_TEXT_LENGTH ? redacted.substring(0, MAX_ERROR_TEXT_LENGTH) + "…" : redacted;
     }
 

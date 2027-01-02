@@ -168,7 +168,8 @@ public final class LogCaptureFilter implements Filter {
                 }
             }
             // The configured frame cap is not known yet; the default applies.
-            String exception = LogExceptionText.render(record.getThrown(), LogExceptionText.DEFAULT_MAX_FRAMES);
+            String exception = LogExceptionText.render(record.getThrown(), LogExceptionText.DEFAULT_MAX_FRAMES,
+                    LogRecordRedactor.rewriterFor(record));
             synchronized (PRE_START) {
                 if (staticStore != null) {
                     return staticStore;
@@ -191,7 +192,7 @@ public final class LogCaptureFilter implements Filter {
      */
     private static String preStartMessage(LogRecord record) {
         try {
-            return LogRecordRedactor.rewriterFor(record.getThrown()).apply(BoundedLogStore.formatRecord(record));
+            return LogRecordRedactor.rewriterFor(record).apply(BoundedLogStore.formatRecord(record));
         } catch (Exception _) {
             return null;
         }

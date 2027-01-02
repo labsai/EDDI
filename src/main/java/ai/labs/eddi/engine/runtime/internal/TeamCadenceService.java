@@ -444,7 +444,7 @@ public class TeamCadenceService {
             LOGGER.errorf(e, "Cadence fire failed for group %s / cadence %s",
                     LogSanitizer.sanitize(groupId), LogSanitizer.sanitize(cadenceId));
             return CadenceResult.failed(groupId, cadenceId,
-                    e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage()));
+                    e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactFailure(e, e.getMessage()));
         }
     }
 

@@ -758,7 +758,7 @@ public class ToolExecutionService {
         if (text == null || text.isBlank()) {
             return "the server gave no reason.";
         }
-        text = ResolvedCredentials.redactOutput(null, text);
+        text = ResolvedCredentials.redactFailure(null, text);
         StringBuilder cleaned = new StringBuilder(Math.min(text.length(), MAX_REMOTE_ERROR_CHARS + 1));
         for (int i = 0; i < text.length() && cleaned.length() <= MAX_REMOTE_ERROR_CHARS; i++) {
             char c = text.charAt(i);

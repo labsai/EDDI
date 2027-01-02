@@ -794,7 +794,7 @@ public class DreamService {
                         parameterKeys(config));
                 return new SummarizationOutcome(totalConsolidated, estimatedCostAccumulated,
                         "Memory consolidation LLM call failed (" + config.getLlmProvider() + "/" + config.getLlmModel() + "): "
-                                + ResolvedCredentials.redactOutput(e, e.getMessage()));
+                                + ResolvedCredentials.redactFailure(e, e.getMessage()));
             }
             estimatedCostAccumulated += estimateCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
             meterTenantCost(llmResult, content.length(), config);

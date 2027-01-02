@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.engine.cluster.events.ClusterEvent;
+import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -204,6 +207,21 @@ class SecretVaultIntegrationTest {
     }
 
     // ─── Full Round-Trip ───
+
+    @Test
+    @DisplayName("deleting a secret ends the log scrub of its value, here and on the other nodes")
+    void deletionIsAnnouncedToTheLogScrub() throws Exception {
+        when(persistence.deleteSecret("default", "gone")).thenReturn(true);
+        var reference = new SecretReference("default", "gone");
+        provider.resolvedCredentials = new ResolvedCredentials();
+        provider.resolvedCredentials.rememberConfigured("deleted-key-1", ResolvedCredentials.ownerOf(reference));
+        provider.clusterEvents = mock(IClusterEventBus.class);
+
+        provider.delete(reference);
+
+        assertEquals("deleted-key-1", provider.resolvedCredentials.scrubberForOutput(null, null).apply("deleted-key-1"));
+        verify(provider.clusterEvents).publish(ClusterEvent.SECRET_CHANGED, Map.of("tenantId", "default", "keyName", "gone", "deleted", true));
+    }
 
     @Nested
     @DisplayName("Full Round-Trip: Store → Resolve via SecretResolver")

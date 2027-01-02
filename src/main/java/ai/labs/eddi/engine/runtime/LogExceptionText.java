@@ -56,18 +56,24 @@ final class LogExceptionText {
      * @return the redacted text, or {@code null} when {@code thrown} is null
      */
     static String render(Throwable thrown, int maxFrames) {
+        return render(thrown, maxFrames, LogRecordRedactor.rewriter(thrown, null));
+    }
+
+    /**
+     * {@link #render(Throwable, int)} with the rewriter of the record it is from.
+     */
+    static String render(Throwable thrown, int maxFrames, UnaryOperator<String> rewriter) {
         if (thrown == null) {
             return null;
         }
         try {
-            return renderUnchecked(thrown, Math.max(0, maxFrames));
+            return renderUnchecked(thrown, Math.max(0, maxFrames), rewriter);
         } catch (Exception | StackOverflowError _) {
             return RENDER_FAILED;
         }
     }
 
-    private static String renderUnchecked(Throwable thrown, int maxFrames) {
-        UnaryOperator<String> rewriter = LogRecordRedactor.rewriterFor(thrown);
+    private static String renderUnchecked(Throwable thrown, int maxFrames, UnaryOperator<String> rewriter) {
         StringBuilder out = new StringBuilder();
         var seen = new IdentityHashMap<Throwable, Boolean>();
         Throwable current = thrown;

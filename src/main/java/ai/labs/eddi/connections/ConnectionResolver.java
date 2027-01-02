@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -1661,7 +1662,8 @@ public class ConnectionResolver {
                 if (token == null) {
                     return null;
                 }
-                ResolvedCredentials.rememberResolved(resolvedCredentials, token.value());
+                ResolvedCredentials.rememberConfigured(resolvedCredentials, token.value(),
+                        principal == null ? null : ResolvedCredentials.ownerOfUser(KvKeys.sha256(principal)));
                 return token.value();
             } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
                 if (attempt >= TOKEN_ATTEMPTS) {
@@ -1930,7 +1932,7 @@ public class ConnectionResolver {
                             + "POST /agents/{conversationId}/resume that releases an approved tool call, because the credential is "
                             + "never stored and does not survive the pause.");
         }
-        ResolvedCredentials.rememberResolved(resolvedCredentials, value);
+        ResolvedCredentials.rememberForTurn(resolvedCredentials, value, null);
         return new ResolvedCredential(connection.getStaticAuth().getHeaderName(), value);
     }
 
@@ -1963,7 +1965,8 @@ public class ConnectionResolver {
                 expansion.of(staticAuth.getPasswordRef()), connection.getName(), "password", targetUrl, access);
         String encoded = Base64.getEncoder()
                 .encodeToString((staticAuth.getUsername() + ":" + password).getBytes(StandardCharsets.UTF_8));
-        ResolvedCredentials.rememberResolved(resolvedCredentials, encoded);
+        ResolvedCredentials.rememberConfigured(resolvedCredentials, encoded,
+                ResolvedCredentials.ownerOf(expansion.of(staticAuth.getPasswordRef())));
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 

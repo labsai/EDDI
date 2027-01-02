@@ -4,19 +4,26 @@
  */
 package ai.labs.eddi.secrets;
 
+import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
+import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Scheduler;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.MDC;
 
 import java.lang.ref.Reference;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -63,15 +70,25 @@ import java.util.function.UnaryOperator;
  * collected. A pinned value is specific to the failing client, so one shorter
  * than {@link #MIN_LENGTH} withholds the text whatever its length.
  * <p>
- * <b>Log records and other operator-facing text.</b> The log filter scrubs
- * every record with {@link #outputScrubber}, and so do the sinks that keep a
- * failure's text ({@link #redactOutput}). That scrub covers more values than
- * the error digests: also every secret the vault resolver handed out, whoever
- * asked (an HTTP call, an MCP server, a channel), and the tokens a connection
- * produced ({@link #rememberResolved}). It is process-wide, so it does not
- * matter which thread logs. Short values are treated differently there: one
- * withholds a text only when it is pinned to the failure being logged, never
- * process-wide, or a four-letter credential would empty unrelated log lines.
+ * <b>Log records.</b> The log filter scrubs every record with
+ * {@link #outputScrubber}, which knows more values than the error digests, in
+ * two scopes:
+ * <ul>
+ * <li><b>Process-wide</b> ({@link #rememberConfigured}): the secrets a
+ * configuration references, whoever resolved them, and OAuth tokens. It does
+ * not matter which thread logs.</li>
+ * <li><b>Per conversation</b> ({@link #rememberForTurn}): what a caller or a
+ * user supplied — a credential sent with the request, a {@code scope: "secret"}
+ * property. Removed from the records of that conversation only, for a few
+ * minutes. Anybody can choose such a value, so process-wide it would let one
+ * user blank any text in everybody's log.</li>
+ * </ul>
+ * Those values are for the log and for stores only administrators read
+ * ({@link #redactForAdmins}). Text that goes back to an author, a model or an
+ * end user uses {@link #redactFailure}: against the wider set it would confirm
+ * a guess of any secret on the node. Short values are treated differently in
+ * the log: one withholds a text only when it is pinned to the failure being
+ * logged, or a four-letter credential would empty unrelated lines.
  */
 @ApplicationScoped
 public class ResolvedCredentials {
@@ -91,9 +108,8 @@ public class ResolvedCredentials {
     private static final int MAX_VALUES = 10_000;
 
     /**
-     * How long after its last resolution a value the vault or a connection handed
-     * out is still scrubbed from logs. Longer than any call that could quote it,
-     * and short enough that users' own secrets do not stay in memory for good.
+     * How long after its last resolution a configured secret or an OAuth token is
+     * still scrubbed from logs: longer than any call that could quote it.
      */
     static final Duration RESOLVED_VALUE_IDLE = Duration.ofHours(24);
 
@@ -110,6 +126,42 @@ public class ResolvedCredentials {
      */
     private static volatile ResolvedCredentials active;
 
+    /** Memory each process-wide set may take, per value it has room for. */
+    private static final long BYTES_PER_VALUE = 3_200;
+
+    /** How long a conversation's own values are scrubbed from its records. */
+    static final Duration TURN_VALUE_IDLE = Duration.ofMinutes(10);
+
+    /** Most values, and most memory, held for one conversation: newest first. */
+    static final int MAX_TURN_VALUES = 16;
+    static final int MAX_TURN_BYTES = 256 * 1024;
+
+    /** Memory held for all conversations together. */
+    private static final long MAX_ALL_TURNS_BYTES = 16L * 1024 * 1024;
+
+    /** The MDC keys of the conversation and user a thread works for. */
+    private static final String MDC_CONVERSATION = "conversationId";
+    private static final String MDC_USER = "userId";
+
+    /** A value held for a conversation, and whose erasure or deletion ends that. */
+    private record Held(String value, String owner, String user, CredentialValueIndex index) {
+
+        private boolean belongsTo(String someone) {
+            return someone.equals(owner) || someone.equals(user);
+        }
+    }
+
+    private record TurnValues(List<Held> held) {
+
+        private int bytes() {
+            return held.stream().mapToInt(one -> one.index().fixedBytes()).sum();
+        }
+    }
+
+    private final Cache<String, TurnValues> turnValues = Caffeine.newBuilder().maximumWeight(MAX_ALL_TURNS_BYTES)
+            .weigher((String conversation, TurnValues values) -> values.bytes()).executor(Runnable::run)
+            .expireAfterWrite(TURN_VALUE_IDLE).scheduler(Scheduler.systemScheduler()).build();
+
     private final CredentialValueIndex plaintexts;
     private final CredentialValueIndex resolvedValues;
     private final Cache<String, Boolean> shortPlaintexts;
@@ -119,13 +171,14 @@ public class ResolvedCredentials {
     }
 
     /**
-     * With a process-wide set of at most {@code maxValues} per length class,
-     * evicted on the writing thread — so a test can show that a failure is scrubbed
-     * through what is pinned to it, not through that set.
+     * With process-wide sets that have room for about {@code maxValues} values
+     * each, bounded by the memory they take, evicted on the writing thread — so a
+     * test can show that a failure is scrubbed through what is pinned to it, not
+     * through that set.
      */
     public ResolvedCredentials(int maxValues) {
-        this.plaintexts = new CredentialValueIndex(maxValues, null);
-        this.resolvedValues = new CredentialValueIndex(maxValues, RESOLVED_VALUE_IDLE);
+        this.plaintexts = new CredentialValueIndex(maxValues * BYTES_PER_VALUE, null, false);
+        this.resolvedValues = new CredentialValueIndex(maxValues * BYTES_PER_VALUE, RESOLVED_VALUE_IDLE, true);
         this.shortPlaintexts = Caffeine.newBuilder().maximumSize(maxValues).executor(Runnable::run).build();
     }
 
@@ -193,7 +246,7 @@ public class ResolvedCredentials {
                 continue;
             }
             if (value.length() >= MIN_LENGTH) {
-                plaintexts.add(value);
+                plaintexts.add(value, null);
             } else if (value.length() >= MIN_SHORT_LENGTH) {
                 shortPlaintexts.put(value, Boolean.TRUE);
             }
@@ -201,32 +254,119 @@ public class ResolvedCredentials {
     }
 
     /**
-     * Remembers {@code value} — a secret the vault resolver or a connection just
-     * handed out — for the log scrub only, until {@link #RESOLVED_VALUE_IDLE} after
-     * the last call.
+     * Remembers {@code value} — a vault secret a configuration references, or a
+     * token a connection obtained — for the log scrub on this node, until
+     * {@link #RESOLVED_VALUE_IDLE} after the last call.
      * <p>
      * Unlike {@link #record}, this does not know what the value is for, and a vault
-     * also holds user names and hosts. So a value that reads like a name or a
-     * number — only letters, {@code _}, {@code -} and {@code .}, or only digits —
-     * is left out below {@link #MIN_NAME_LIKE_LENGTH} characters: replacing
-     * {@code postgres} in every log line would cost more than it protects.
+     * also holds user names and hosts. So a value that
+     * {@linkplain CredentialValueIndex#readsLikeAName reads like a name} is left
+     * out: replacing {@code postgres} in every log line would cost more than it
+     * protects.
+     *
+     * @param owner
+     *            {@link #ownerOf} the secret or {@link #ownerOfUser the user} whose
+     *            deletion ends this; may be null
      */
-    public void rememberResolved(String value) {
-        if (value != null && value.length() >= MIN_LENGTH && (value.length() >= MIN_NAME_LIKE_LENGTH || !readsLikeAName(value))) {
-            resolvedValues.add(value);
-        }
+    public void rememberConfigured(String value, String owner) {
+        resolvedValues.add(value, owner);
     }
 
-    /** {@link #rememberResolved} for a caller built without this bean. */
-    public static void rememberResolved(ResolvedCredentials credentials, String value) {
+    /** {@link #rememberConfigured} for a caller built without this bean. */
+    public static void rememberConfigured(ResolvedCredentials credentials, String value, String owner) {
         if (credentials != null) {
-            credentials.rememberResolved(value);
+            credentials.rememberConfigured(value, owner);
         }
     }
 
-    private static boolean readsLikeAName(String value) {
-        return value.chars().allMatch(c -> Character.isLetter(c) || c == '_' || c == '-' || c == '.')
-                || value.chars().allMatch(Character::isDigit);
+    /**
+     * Remembers {@code value}, which a caller or a user supplied, for the records
+     * of the conversation this thread works for (by its MDC), until
+     * {@link #TURN_VALUE_IDLE} after the last call. Without a conversation it is
+     * not remembered.
+     */
+    public void rememberForTurn(String value, String owner) {
+        Object conversation = MDC.get(MDC_CONVERSATION);
+        if (conversation == null || value == null || value.length() < MIN_LENGTH || value.length() > CredentialValueIndex.MAX_VALUE_CHARS
+                || CredentialValueIndex.readsLikeAName(value.strip())) {
+            return;
+        }
+        Object userId = MDC.get(MDC_USER);
+        String user = userId == null ? null : ownerOfUser(KvKeys.sha256(userId.toString()));
+        turnValues.asMap().compute(conversation.toString(), (id, current) -> {
+            List<Held> held = new ArrayList<>(current == null ? List.of() : current.held());
+            Held known = held.stream().filter(one -> one.value().equals(value) && Objects.equals(one.owner(), owner)
+                    && Objects.equals(one.user(), user)).findFirst().orElse(null);
+            held.remove(known);
+            held.addFirst(known != null ? known : new Held(value, owner, user, CredentialValueIndex.of(List.of(value))));
+            return newestOf(held);
+        });
+    }
+
+    /** {@link #rememberForTurn} for a caller built without this bean. */
+    public static void rememberForTurn(ResolvedCredentials credentials, String value, String owner) {
+        if (credentials != null) {
+            credentials.rememberForTurn(value, owner);
+        }
+    }
+
+    /** As many of {@code held}, newest first, as one conversation may keep. */
+    private static TurnValues newestOf(List<Held> held) {
+        List<Held> kept = new ArrayList<>();
+        int bytes = 0;
+        for (Held one : held) {
+            bytes += one.index().fixedBytes();
+            if (kept.size() == MAX_TURN_VALUES || bytes > MAX_TURN_BYTES) {
+                break;
+            }
+            kept.add(one);
+        }
+        return new TurnValues(List.copyOf(kept));
+    }
+
+    /**
+     * Stops keeping what was remembered on {@code owner}'s account: a secret was
+     * deleted, or a user erased. Not what model and store clients were built with.
+     */
+    public void forget(String owner) {
+        if (owner == null) {
+            return;
+        }
+        resolvedValues.forget(owner);
+        for (String conversation : turnValues.asMap().keySet()) {
+            turnValues.asMap().computeIfPresent(conversation, (id, current) -> {
+                List<Held> kept = current.held().stream().filter(held -> !held.belongsTo(owner)).toList();
+                return kept.isEmpty() ? null : new TurnValues(kept);
+            });
+        }
+    }
+
+    /** {@link #forget} for a caller built without this bean. */
+    public static void forget(ResolvedCredentials credentials, String owner) {
+        if (credentials != null) {
+            credentials.forget(owner);
+        }
+    }
+
+    /** The owner of a vault secret's value. */
+    public static String ownerOf(SecretReference reference) {
+        return reference == null ? null : "secret:" + reference.tenantId() + "/" + reference.keyName();
+    }
+
+    /**
+     * {@link #ownerOf} the one secret {@code value} names; null for anything else.
+     */
+    public static String ownerOf(String value) {
+        try {
+            return value == null || !SecretReference.isVaultReference(value) ? null : ownerOf(SecretReference.parse(value.strip()));
+        } catch (IllegalArgumentException notOneReference) {
+            return null;
+        }
+    }
+
+    /** The owner of a user's values, by {@code KvKeys.sha256(userId)}. */
+    public static String ownerOfUser(String userIdHash) {
+        return "user:" + userIdHash;
     }
 
     /**
@@ -326,28 +466,34 @@ public class ResolvedCredentials {
     }
 
     /**
-     * The by-value scrub for everything logged about {@code failure} (which may be
-     * null): the recorded credentials, the secrets lately resolved and what is
-     * pinned to the failure. Its pins are read once, here, so the scrubber still
+     * The by-value scrub for everything logged about {@code failure} by
+     * {@code conversationId} (either may be null): the recorded credentials, the
+     * configured secrets lately resolved, that conversation's own values and what
+     * is pinned to the failure. Its pins are read once, here, so the scrubber still
      * knows them after the failure was replaced by a redacted copy.
      */
-    public UnaryOperator<String> scrubberForOutput(Throwable failure) {
+    public UnaryOperator<String> scrubberForOutput(Throwable failure, String conversationId) {
         Set<String> pinned = failure == null ? Set.of() : pinnedOn(failure);
-        if (pinned.isEmpty()) {
-            return text -> CredentialValueIndex.scrub(text, plaintexts, resolvedValues);
+        List<CredentialValueIndex> indexes = new ArrayList<>(List.of(plaintexts, resolvedValues));
+        TurnValues own = conversationId == null ? null : turnValues.getIfPresent(conversationId);
+        if (own != null) {
+            own.held().forEach(one -> indexes.add(one.index()));
         }
-        CredentialValueIndex held = CredentialValueIndex.of(pinned);
+        if (!pinned.isEmpty()) {
+            indexes.add(CredentialValueIndex.of(pinned));
+        }
+        CredentialValueIndex[] searched = indexes.toArray(CredentialValueIndex[]::new);
         Set<String> heldShort = shorterThanMinimum(pinned);
-        return text -> withheldIfCarrying(heldShort, CredentialValueIndex.scrub(text, plaintexts, resolvedValues, held));
+        return text -> withheldIfCarrying(heldShort, CredentialValueIndex.scrub(text, searched));
     }
 
     /**
      * {@link #scrubberForOutput} of the running application's instance; a scrubber
      * that changes nothing before there is one.
      */
-    public static UnaryOperator<String> outputScrubber(Throwable failure) {
+    public static UnaryOperator<String> outputScrubber(Throwable failure, String conversationId) {
         ResolvedCredentials current = active;
-        return current == null ? UnaryOperator.identity() : current.scrubberForOutput(failure);
+        return current == null ? UnaryOperator.identity() : current.scrubberForOutput(failure, conversationId);
     }
 
     /**
@@ -361,12 +507,23 @@ public class ResolvedCredentials {
     }
 
     /**
-     * {@code text}, which describes {@code failure}, for a place that keeps or
-     * shows it — a fire log, a dead letter, a trace span: scrubbed by value as a
-     * log record is, then of credential shapes. Null stays null.
+     * {@code text}, which describes {@code failure}, for a store only
+     * administrators read: scrubbed by value as a log record is, then of credential
+     * shapes. Never for text that goes back to an author, a model or an end user,
+     * who could test guesses of other people's secrets with it
+     * ({@link #redactFailure}). Null stays null.
      */
-    public static String redactOutput(Throwable failure, String text) {
-        return text == null ? null : SecretRedactionFilter.redact(outputScrubber(failure).apply(text));
+    public static String redactForAdmins(Throwable failure, String text) {
+        return text == null ? null : SecretRedactionFilter.redact(outputScrubber(failure, null).apply(text));
+    }
+
+    /**
+     * {@code text}, which describes {@code failure} (may be null), for anybody
+     * else: scrubbed as the task-error digest is ({@link #scrubFailure}), then of
+     * credential shapes. Null stays null.
+     */
+    public static String redactFailure(Throwable failure, String text) {
+        return text == null ? null : SecretRedactionFilter.redact(scrubFailure(active, failure, text));
     }
 
     private static Set<String> shorterThanMinimum(Set<String> values) {

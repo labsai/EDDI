@@ -7,6 +7,7 @@ package ai.labs.eddi.secrets;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -52,30 +53,67 @@ class CredentialValueIndexTest {
     }
 
     @Test
-    @DisplayName("an evicted value is dropped without taking along what another value shares with it")
-    void eviction() {
-        var index = new CredentialValueIndex(1, null);
-        for (int i = 0; i < 50; i++) {
-            index.add("value-number-" + (1000 + i));
-        }
-        long kept = 0;
-        for (int i = 0; i < 50; i++) {
-            String value = "value-number-" + (1000 + i);
-            kept += CredentialValueIndex.scrub(value, index).equals(value) ? 0 : 1;
-        }
-        assertEquals(1, kept, "bounded to one value, and nothing of the evicted ones is left in the index");
+    @DisplayName("the token after an authentication scheme is found on its own")
+    void schemeAndToken() {
+        var index = CredentialValueIndex.of(List.of("Bearer opq7-token-9"));
+        assertEquals("k <REDACTED>", CredentialValueIndex.scrub("k opq7-token-9", index));
+        assertEquals("k <REDACTED>", CredentialValueIndex.scrub("k Bearer opq7-token-9", index));
     }
 
     @Test
-    @DisplayName("the work per character does not grow with the number of secrets")
-    void costIsBounded() {
-        var many = CredentialValueIndex.of(IntStream.range(0, 5_000)
-                .mapToObj(i -> "https://hooks.example.com/" + Integer.toHexString(i * 7_919) + "-" + (100_000 + i)).toList());
-        String text = "see https://hooks.example.com/ for details. ".repeat(5_000);
+    @DisplayName("values are evicted to stay within the memory bound, and leave nothing behind in the index")
+    void memoryBound() {
+        long bound = 1024 * 1024;
+        var index = new CredentialValueIndex(bound, null, false);
+        String padding = "\"&<>/'".repeat(1_300);
+        for (int i = 0; i < 2_000; i++) {
+            index.add(i + padding, null);
+        }
+        assertTrue(index.bytes() <= bound, "in use: " + index.bytes());
+        assertTrue(index.bytes() > 0);
 
-        assertSame(text, CredentialValueIndex.scrub(text, many));
-        // One lookup per character, then at most this many comparisons: the spellings
-        // of a secret, not the secrets, even though all of them start alike.
-        assertTrue(many.largestBucket() < 100, "largest bucket: " + many.largestBucket());
+        var none = new CredentialValueIndex(0, null, false);
+        none.add("value-number-1", null);
+        assertEquals("value-number-1", CredentialValueIndex.scrub("value-number-1", none));
+        assertEquals(0, none.largestBucket());
+    }
+
+    @Test
+    @DisplayName("a value is kept until its last owner is forgotten")
+    void owners() {
+        var index = new CredentialValueIndex(1024 * 1024, null, false);
+        index.add("value-number-1", "a");
+        index.add("value-number-1", "b");
+        index.forget("a");
+        assertEquals("<REDACTED>", CredentialValueIndex.scrub("value-number-1", index));
+        index.forget("b");
+        assertEquals("value-number-1", CredentialValueIndex.scrub("value-number-1", index));
+        assertEquals(0, index.largestBucket());
+    }
+
+    @Test
+    @DisplayName("an idle value expires although nothing touches the set")
+    void expiry() throws Exception {
+        var index = new CredentialValueIndex(1024 * 1024, Duration.ofMillis(200), false);
+        index.add("value-number-1", null);
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!CredentialValueIndex.scrub("value-number-1", index).equals("value-number-1") && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+        }
+        assertEquals("value-number-1", CredentialValueIndex.scrub("value-number-1", index));
+    }
+
+    @Test
+    @DisplayName("the work per character stays bounded, also for values that share their beginning or ending")
+    void costIsBounded() {
+        for (String shape : List.of("https://hooks.example.com/%s-unique", "%s/the-same-long-ending", "the-same-start/%s/the-same-end")) {
+            List<String> values = IntStream.range(0, 5_000).mapToObj(i -> shape.formatted(Integer.toHexString(i * 7_919) + "-" + (100_000 + i)))
+                    .toList();
+            var many = CredentialValueIndex.of(values);
+
+            assertTrue(many.largestBucket() <= CredentialValueIndex.MAX_BUCKET, "largest bucket: " + many.largestBucket());
+            long found = values.stream().filter(value -> CredentialValueIndex.scrub("k " + value, many).equals("k <REDACTED>")).count();
+            assertEquals(values.size(), found, "and no value is given up for it: " + shape);
+        }
     }
 }

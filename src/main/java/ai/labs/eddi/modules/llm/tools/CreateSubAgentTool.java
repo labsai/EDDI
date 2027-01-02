@@ -928,7 +928,7 @@ public class CreateSubAgentTool {
                             agentId, e.getMessage());
                     response = e instanceof IConversationService.ConversationHistoryAudienceException
                             ? NOT_FOR_AUDIENCE
-                            : "[Initial message failed: " + ResolvedCredentials.redactOutput(e, e.getMessage()) + "]";
+                            : "[Initial message failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()) + "]";
                 }
             }
 

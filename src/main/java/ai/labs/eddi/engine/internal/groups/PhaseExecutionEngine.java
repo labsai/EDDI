@@ -844,7 +844,7 @@ public class PhaseExecutionEngine {
         } catch (Exception e) {
             LOGGER.warnf("Convergence judge failed for phase '%s' — continuing without an early exit: %s", phase.name(), e.getMessage());
             return ConvergenceDetector.ConvergenceVerdict
-                    .notConverged("Convergence judge failed: " + ResolvedCredentials.redactOutput(e, e.getMessage()));
+                    .notConverged("Convergence judge failed: " + ResolvedCredentials.redactFailure(e, e.getMessage()));
         }
     }
 

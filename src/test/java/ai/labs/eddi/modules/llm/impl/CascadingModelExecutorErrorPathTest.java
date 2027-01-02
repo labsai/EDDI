@@ -169,10 +169,12 @@ class CascadingModelExecutorErrorPathTest {
             String opaque = "opaque" + "7Qz".repeat(6);
             var credentials = new ResolvedCredentials();
             credentials.record(List.of(opaque));
+            String other = "guessed" + "8Kv".repeat(6);
+            credentials.rememberConfigured(other, null);
             credentials.activate();
             try {
                 ChatModel failing = mock(ChatModel.class);
-                when(failing.chat(anyList())).thenThrow(new RuntimeException("rejected key " + opaque));
+                when(failing.chat(anyList())).thenThrow(new RuntimeException("rejected key " + opaque + " not " + other));
                 ChatModel good = modelReturning("A confident, complete answer.");
                 ChatModelRegistry registry = mock(ChatModelRegistry.class);
                 when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(failing);
@@ -184,11 +186,12 @@ class CascadingModelExecutorErrorPathTest {
                         mock(AgentOrchestrator.class), Map.of(), false, false, false);
                 String trace = String.valueOf(result.trace());
                 assertFalse(trace.contains(opaque), trace);
-                assertTrue(trace.contains("rejected key <REDACTED>"), trace);
+                assertTrue(trace.contains("rejected key <REDACTED> not " + other), "a guess of another secret is not confirmed: " + trace);
 
                 var ex = assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
                         mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, false));
                 assertFalse(ex.getMessage().contains(opaque), ex.getMessage());
+                assertTrue(ex.getMessage().contains(other), ex.getMessage());
             } finally {
                 ResolvedCredentials.deactivate();
             }

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.LogSanitizer;
+import org.jboss.logging.MDC;
 import org.jboss.logmanager.ExtLogRecord;
 
 import java.text.MessageFormat;
@@ -79,17 +80,24 @@ public final class LogRecordRedactor {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        return rewriterFor(null).apply(text);
+        return rewriter(null, null).apply(text);
     }
 
     /**
-     * {@link #rewrite} for the texts of a record that carries {@code thrown}: also
-     * removes the credentials pinned to that failure. By value first, so neither a
-     * pattern nor an escape can cut a value in two before it is looked for. Take it
-     * before the throwable is replaced by a redacted copy, which has no pins.
+     * {@link #rewrite} for the texts of {@code record}: also removes the
+     * credentials pinned to its throwable, and those of the conversation that
+     * logged it. By value first, so neither a pattern nor an escape can cut a value
+     * in two before it is looked for. Take it before the throwable is replaced by a
+     * redacted copy, which has no pins.
      */
-    static UnaryOperator<String> rewriterFor(Throwable thrown) {
-        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(thrown);
+    static UnaryOperator<String> rewriterFor(LogRecord record) {
+        Object conversation = record instanceof ExtLogRecord extRecord ? extRecord.getMdc("conversationId") : MDC.get("conversationId");
+        return rewriter(record.getThrown(), conversation == null ? null : conversation.toString());
+    }
+
+    /** {@link #rewriterFor} without a record: for a throwable on its own. */
+    static UnaryOperator<String> rewriter(Throwable thrown, String conversationId) {
+        UnaryOperator<String> byValue = ResolvedCredentials.outputScrubber(thrown, conversationId);
         return text -> LogSanitizer.escapeRecordBoundaries(SecretRedactionFilter.redact(byValue.apply(text)));
     }
 
@@ -140,7 +148,7 @@ public final class LogRecordRedactor {
         if (record == null) {
             return new Redaction(null, false);
         }
-        UnaryOperator<String> rewriter = rewriterFor(record.getThrown());
+        UnaryOperator<String> rewriter = rewriterFor(record);
         String formatted = formatMessage(record);
         String rewritten = formatted == null || formatted.isEmpty() ? formatted : rewriter.apply(formatted);
         boolean messageModified = rewritten != null && !rewritten.equals(formatted);
@@ -199,13 +207,13 @@ public final class LogRecordRedactor {
         if (record == null) {
             return;
         }
-        Throwable thrown = record.getThrown();
+        Throwable thrown = safeThrowable(record);
         String message = safeMessage(record);
         if (message != null) {
             setMessage(record, message);
         }
         record.setParameters(null);
-        record.setThrown(safeThrowable(thrown));
+        record.setThrown(thrown);
     }
 
     /**
@@ -215,19 +223,20 @@ public final class LogRecordRedactor {
     private static String safeMessage(LogRecord record) {
         try {
             String raw = record.getMessage();
-            return raw == null ? null : rewriterFor(record.getThrown()).apply(raw);
+            return raw == null ? null : rewriterFor(record).apply(raw);
         } catch (Exception | StackOverflowError _) {
             return REDACTION_FAILED;
         }
     }
 
     /** A printable stand-in for a throwable nothing has vouched for. */
-    private static Throwable safeThrowable(Throwable thrown) {
+    private static Throwable safeThrowable(LogRecord record) {
+        Throwable thrown = record.getThrown();
         if (thrown == null) {
             return null;
         }
         try {
-            return RedactedThrowable.of(thrown, rewriterFor(thrown));
+            return RedactedThrowable.of(thrown, rewriterFor(record));
         } catch (Exception | StackOverflowError _) {
             // No copy could be produced, so nothing about this throwable is known
             // to be safe to print. A dropped stack trace costs diagnostics; a

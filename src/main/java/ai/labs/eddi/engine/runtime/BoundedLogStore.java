@@ -262,7 +262,7 @@ public class BoundedLogStore {
             // could end a record, exactly as LogRecordRedactor would have. The ring
             // buffer is read back through the admin log API and the SSE live tail,
             // so a forged boundary kept here forges an entry there too.
-            message = LogRecordRedactor.rewriterFor(record.getThrown()).apply(message);
+            message = LogRecordRedactor.rewriterFor(record).apply(message);
         }
         if (message.isEmpty() && !hasException)
             return;
@@ -308,7 +308,9 @@ public class BoundedLogStore {
         }
 
         // Redacted and escaped by the same rule as the message; see LogExceptionText.
-        String exception = renderException ? LogExceptionText.render(record.getThrown(), exceptionMaxFrames) : exceptionText;
+        String exception = renderException
+                ? LogExceptionText.render(record.getThrown(), exceptionMaxFrames, LogRecordRedactor.rewriterFor(record))
+                : exceptionText;
 
         LogEntry entry = new LogEntry(record.getMillis(), record.getLevel().getName(), loggerName, message, environment, agentId, agentVersion,
                 conversationId, userId, instanceIdProducer.getInstanceId(), exception);

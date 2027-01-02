@@ -297,7 +297,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * stream.
      */
     protected static String deadLetterError(Throwable failure, String fallback) {
-        return failure.getMessage() != null ? ResolvedCredentials.redactOutput(failure, failure.getMessage()) : fallback;
+        return failure.getMessage() != null ? ResolvedCredentials.redactForAdmins(failure, failure.getMessage()) : fallback;
     }
 
     /**

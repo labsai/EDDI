@@ -5,8 +5,10 @@
 package ai.labs.eddi.engine.runtime;
 
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.model.LogEntry;
 import ai.labs.eddi.secrets.ResolvedCredentials;
+import org.jboss.logging.MDC;
 import org.jboss.logmanager.ExtLogRecord;
 import org.jboss.logmanager.ExtLogRecord.FormatStyle;
 import org.jboss.logmanager.formatters.PatternFormatter;
@@ -57,7 +59,7 @@ class LogCredentialScrubTest {
     void setUp() {
         credentials = new ResolvedCredentials();
         credentials.activate();
-        credentials.rememberResolved(VAULT_VALUE);
+        credentials.rememberConfigured(VAULT_VALUE, null);
         credentials.record(List.of(CONFIGURED_VALUE));
         var ids = mock(InstanceIdProducer.class);
         when(ids.getInstanceId()).thenReturn("test-host");
@@ -69,6 +71,7 @@ class LogCredentialScrubTest {
     void tearDown() {
         LogCaptureFilter.setStore(null);
         ResolvedCredentials.deactivate();
+        MDC.clear();
     }
 
     private static ExtLogRecord record(String message, Throwable thrown) {
@@ -117,7 +120,7 @@ class LogCredentialScrubTest {
         record.setParameters(new Object[]{VAULT_VALUE});
         record.putMdc("userId", CONFIGURED_VALUE);
         record.putMdc("conversationId", "conv-1");
-        credentials.rememberResolved("jane.doe7@example.com");
+        credentials.rememberConfigured("jane.doe7@example.com", null);
         record.putMdc("agentId", "jane.doe7@example.com");
 
         assertCarriesNone(bothSinks(record), VAULT_VALUE);
@@ -153,13 +156,82 @@ class LogCredentialScrubTest {
     @DisplayName("short values and vaulted names do not empty unrelated lines")
     void shortAndCommonValues() {
         credentials.record(List.of("prod"));
-        credentials.rememberResolved("postgres");
-        credentials.rememberResolved("eddi_user");
-        credentials.rememberResolved("20270101");
+        credentials.rememberConfigured("postgres", null);
+        credentials.rememberConfigured("localhost\n", null);
+        credentials.rememberConfigured("Basic " + Base64.getEncoder().encodeToString("svc:connected".getBytes(StandardCharsets.UTF_8)), null);
+        credentials.rememberConfigured("eddi_user", null);
+        credentials.rememberConfigured("20270101", null);
 
-        String line = "prod: connected to postgres as eddi_user on 20270101";
+        String line = "prod: connected to postgres on localhost as eddi_user on 20270101";
 
         assertTrue(bothSinks(record(line, null)).startsWith(line));
+    }
+
+    private ExtLogRecord recordOf(String conversationId, String message) {
+        var record = record(message, new IllegalStateException(message));
+        record.putMdc("conversationId", conversationId);
+        return record;
+    }
+
+    @Test
+    @DisplayName("a value a user supplied leaves that conversation's records only, so nobody can blank other people's log lines")
+    void userSuppliedValues() {
+        MDC.put("conversationId", "conv-a");
+        MDC.put("userId", "alice");
+        credentials.rememberForTurn("[SECURITY]", null);
+        credentials.rememberForTurn("caller-key-7Q", null);
+        MDC.clear();
+
+        assertCarriesNone(bothSinks(recordOf("conv-a", "rejected caller-key-7Q")), "caller-key-7Q");
+        assertTrue(bothSinks(recordOf("conv-b", "[SECURITY] vault opened, caller-key-7Q")).startsWith("[SECURITY] vault opened, caller-key-7Q"));
+        assertTrue(bothSinks(record("[SECURITY] vault opened", null)).startsWith("[SECURITY] vault opened"));
+
+        credentials.forget(ResolvedCredentials.ownerOfUser(KvKeys.sha256("alice")));
+        assertTrue(bothSinks(recordOf("conv-a", "caller-key-7Q")).contains("caller-key-7Q"), "erased with its user");
+    }
+
+    @Test
+    @DisplayName("without a conversation a user's value is not kept at all")
+    void userSuppliedValueWithoutConversation() {
+        credentials.rememberForTurn("caller-key-7Q", null);
+
+        assertTrue(bothSinks(record("caller-key-7Q", null)).contains("caller-key-7Q"));
+    }
+
+    @Test
+    @DisplayName("one conversation keeps its newest values, within its memory bound")
+    void turnValuesAreBounded() {
+        MDC.put("conversationId", "conv-a");
+        String padding = "\"&<>/'".repeat(1_300);
+        for (int i = 0; i < 200; i++) {
+            credentials.rememberForTurn("key-" + (1000 + i) + padding, null);
+        }
+
+        assertCarriesNone(bothSinks(recordOf("conv-a", "key-1199" + padding)), padding);
+        assertTrue(bothSinks(recordOf("conv-a", "key-1000" + padding)).contains("key-1000"));
+    }
+
+    @Test
+    @DisplayName("a deleted secret is no longer kept; a model client's credential is")
+    void deletedSecret() {
+        String owner = ResolvedCredentials.ownerOf("${vault:some-key}");
+        credentials.rememberConfigured("deleted-key-1", owner);
+        credentials.rememberConfigured(CONFIGURED_VALUE, owner);
+
+        credentials.forget(owner);
+
+        assertTrue(bothSinks(record("deleted-key-1", null)).startsWith("deleted-key-1"));
+        assertCarriesNone(bothSinks(record(CONFIGURED_VALUE, null)), CONFIGURED_VALUE);
+    }
+
+    @Test
+    @DisplayName("a flood of resolved secrets cannot push out what model clients hold")
+    void floodLeavesModelCredentials() {
+        for (int i = 0; i < 30_000; i++) {
+            credentials.rememberConfigured("flood-value-" + i, null);
+        }
+
+        assertCarriesNone(bothSinks(record("rejected " + CONFIGURED_VALUE, null)), CONFIGURED_VALUE);
     }
 
     @Test
@@ -177,7 +249,7 @@ class LogCredentialScrubTest {
     void failingScrubWithholdsTheRecord() {
         new ResolvedCredentials() {
             @Override
-            public UnaryOperator<String> scrubberForOutput(Throwable failure) {
+            public UnaryOperator<String> scrubberForOutput(Throwable failure, String conversationId) {
                 return text -> {
                     throw new IllegalStateException("scrub failed");
                 };

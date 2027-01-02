@@ -4,9 +4,13 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.engine.cluster.events.ClusterEvent;
+import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SealedDataRotationParticipant;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultStartupBanner;
 import ai.labs.eddi.secrets.crypto.EnvelopeCrypto;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
@@ -228,6 +232,18 @@ public class VaultSecretProvider implements ISecretProvider {
     private Counter errorCounter;
     private Timer resolveTimer;
     private Timer storeTimer;
+
+    /**
+     * Told of every deletion, whatever asked for it (an administrator, a user's
+     * erasure, a deleted conversation), so the value is not kept for the log scrub.
+     * Field-injected, like {@link #clusterEvents}; null in tests built with
+     * {@code new}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
+    @Inject
+    IClusterEventBus clusterEvents;
 
     @Inject
     public VaultSecretProvider(@ConfigProperty(name = "eddi.vault.master-key") Optional<String> masterKeyConfig, ISecretPersistence persistence,
@@ -787,6 +803,11 @@ public class VaultSecretProvider implements ISecretProvider {
                 throw new SecretNotFoundException("Secret not found: " + describe(reference));
             }
             LOGGER.infof("Secret deleted: %s", describe(reference));
+            ResolvedCredentials.forget(resolvedCredentials, ResolvedCredentials.ownerOf(reference));
+            if (clusterEvents != null) {
+                clusterEvents.publish(ClusterEvent.SECRET_CHANGED,
+                        Map.of("tenantId", reference.tenantId(), "keyName", reference.keyName(), SecretResolver.DELETED, true));
+            }
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while deleting " + describe(reference), e);

@@ -23,12 +23,15 @@ import static org.mockito.Mockito.mock;
 class RedactedFailureTextTest {
 
     private static final String VALUE = "opaque" + "7Qz".repeat(6);
+    /** A secret of somebody else, resolved on this node. */
+    private static final String OTHER = "guessed" + "8Kv".repeat(6);
 
     @BeforeEach
     void setUp() {
         var credentials = new ResolvedCredentials();
         credentials.activate();
         credentials.record(List.of(VALUE));
+        credentials.rememberConfigured(OTHER, null);
     }
 
     @AfterEach
@@ -42,6 +45,8 @@ class RedactedFailureTextTest {
         var executor = mock(ScheduleFireExecutor.class, CALLS_REAL_METHODS);
 
         assertEquals("IllegalStateException: rejected <REDACTED>", executor.failureMessage(new IllegalStateException("rejected " + VALUE)));
+        assertEquals("IllegalStateException: no " + OTHER, executor.failureMessage(new IllegalStateException("no " + OTHER)),
+                "an editor reads this: it must not confirm a guess of another secret");
         assertEquals("IllegalStateException: null", executor.failureMessage(new IllegalStateException()), "as before");
     }
 
@@ -50,6 +55,9 @@ class RedactedFailureTextTest {
     void deadLetter() {
         assertEquals("rejected <REDACTED>",
                 AbstractQueuedConversationCoordinator.deadLetterError(new IllegalStateException("rejected " + VALUE), "fallback"));
+        assertEquals("no <REDACTED>",
+                AbstractQueuedConversationCoordinator.deadLetterError(new IllegalStateException("no " + OTHER), "fallback"),
+                "only administrators read dead letters");
         assertEquals("fallback", AbstractQueuedConversationCoordinator.deadLetterError(new IllegalStateException(), "fallback"));
     }
 }

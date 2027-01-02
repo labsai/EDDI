@@ -310,7 +310,7 @@ public class ScheduleFireExecutor {
                 hitlTimeoutHandler.handleTimeout(md);
             } catch (Exception e) {
                 hitlStatus = ScheduleConfiguration.FireStatus.FAILED.name();
-                hitlError = e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage());
+                hitlError = e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactFailure(e, e.getMessage());
                 LOGGER.warnf(e, "[SCHEDULE] HITL timeout handling failed for schedule %s", schedule.getId());
             }
             return recordFire(null, schedule, hitlStartedAt, hitlStatus, instanceId,
@@ -1049,7 +1049,7 @@ public class ScheduleFireExecutor {
             return "Interrupted: the fire exceeded eddi.schedule.fire-timeout (" + (fireTimeout != null ? fireTimeout : DEFAULT_FIRE_TIMEOUT)
                     + ") and was cancelled";
         }
-        return e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactOutput(e, e.getMessage());
+        return e.getClass().getSimpleName() + ": " + ResolvedCredentials.redactFailure(e, e.getMessage());
     }
 
     /**
