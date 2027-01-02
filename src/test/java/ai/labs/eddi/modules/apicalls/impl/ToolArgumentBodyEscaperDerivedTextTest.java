@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper.ArgumentRefusedException;
 import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory;
 import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
+import ai.labs.eddi.secrets.sanitize.ConfiguredBodyMask;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.qute.Engine;
@@ -95,9 +96,11 @@ class ToolArgumentBodyEscaperDerivedTextTest {
 
     @Test
     void anEncodedArgumentInAStringIsSentForAValueWithPunctuation() throws Exception {
-        var guard = guard("{\"token\":\"{encoder:base64(name)}\",\"n\":1}", Set.of("name"));
+        String body = "{\"token\":\"{encoder:base64(name)}\",\"n\":1}";
+        var guard = guard(body, Set.of("name"));
 
-        JsonNode sent = JSON.readTree(guard.renderBody(Map.of("name", "a, b: c"), RENDER));
+        // "token" is a credential name, so the value is marked until it is sent.
+        JsonNode sent = JSON.readTree(ConfiguredBodyMask.of(body).sent(guard.renderBody(Map.of("name", "a, b: c"), RENDER), "the call"));
 
         assertEquals(2, sent.size(), sent.toString());
         assertEquals("a, b: c", new String(Base64.getDecoder().decode(sent.get("token").asText()), StandardCharsets.UTF_8));

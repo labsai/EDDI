@@ -360,6 +360,7 @@ final class GuardrailModelClient {
             LOGGER.infof("%s of task '%s' skipped: the turn is out of time", name, context.taskId());
             throw new CallTimeoutException();
         }
+        chatModelRegistry.requireLiteralCredentialStays(provider, modelParameters);
         SecretAccess access = SecretAccess.agent(context.agentId());
         Callable<ChatModel> task = () -> chatModelRegistry.getOrCreate(provider, modelParameters, access);
         Future<ChatModel> lookup = executor.submit(OrgPropagation.wrap(task));

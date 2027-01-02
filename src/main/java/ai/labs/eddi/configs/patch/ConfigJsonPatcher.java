@@ -136,9 +136,9 @@ public class ConfigJsonPatcher {
      *            eddi-admin). The patch is then applied to a view in which every
      *            plaintext credential is replaced by an opaque token, and a token
      *            is turned back into its credential only where it still sits at the
-     *            path it came from. A {@code copy} or {@code move} that would carry
-     *            a credential into an ordinary, readable field is refused, and a
-     *            {@code test} probing one never sees the value.
+     *            path it came from (array indexes aside). A {@code copy} or
+     *            {@code move} that would carry a credential to any other field is
+     *            refused, and a {@code test} probing one never sees the value.
      * @return the patched document, parsed strictly
      * @throws BadRequestException
      *             when the body is not a patch, an operation is unsupported or
@@ -204,6 +204,7 @@ public class ConfigJsonPatcher {
             throw badRequest("The patched document is not a valid " + type.getSimpleName() + ": " + e.getMessage());
         }
         if (!shifted.isEmpty()) {
+            requireNotRelocated(current, result, mask, restored);
             requireStillRedacted(result, type, shifted, skipped);
         }
         if (!restored.isEmpty()) {
@@ -433,11 +434,50 @@ public class ConfigJsonPatcher {
     }
 
     /**
-     * A credential whose token ended up at another path — most often because an
-     * {@code add} or {@code remove} earlier in an array shifted every index after
-     * it — is kept only where the redacted read still hides it. Anywhere else it
-     * would be readable by the very caller it was hidden from, so the patch is
-     * refused. Fails closed when the path no longer resolves after parsing.
+     * A hidden credential may leave its path only because an array around it
+     * shifted: every segment is the one it came from, except an index of an array.
+     * <p>
+     * That the redacted read hides the new place too is not enough. Other views
+     * judge a name by other rules — a header copied to {@code queryParams/key} was
+     * shown by the request record of the next turn — and a value the read redacts
+     * only in part (a {@code Cookie} of several pairs copied to {@code X-Debug})
+     * counted as hidden while the rest of it was readable.
+     */
+    private <T> void requireNotRelocated(T current, T result, CredentialMask mask, List<CredentialMask.Restored> restored) {
+        JsonNode before = mapper.valueToTree(current);
+        JsonNode after = mapper.valueToTree(result);
+        List<String> relocated = new ArrayList<>();
+        for (CredentialMask.Restored occurrence : restored) {
+            if (!isSamePlace(before, mask.hidden().get(occurrence.token()).pointer(), after, occurrence.pointer())) {
+                relocated.add(occurrence.pointer());
+            }
+        }
+        if (!relocated.isEmpty()) {
+            throw badRequest(relocationMessage(relocated));
+        }
+    }
+
+    private static boolean isSamePlace(JsonNode before, String fromPointer, JsonNode after, String toPointer) {
+        List<String> from = segments(fromPointer);
+        List<String> to = segments(toPointer);
+        if (from.size() != to.size()) {
+            return false;
+        }
+        for (int i = 0; i < from.size(); i++) {
+            // An index only where both sides hold an array: a map key may be a number.
+            if (!from.get(i).equals(to.get(i)) && !(before.at(join(from, i)).isArray() && after.at(join(to, i)).isArray())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * A credential whose token ended up at another path — because an {@code add} or
+     * {@code remove} earlier in an array shifted every index after it — is also
+     * kept only where the redacted read still hides it. Anywhere else it would be
+     * readable by the very caller it was hidden from, so the patch is refused.
+     * Fails closed when the path no longer resolves after parsing.
      */
     private <T> void requireStillRedacted(T result, Class<T> type, List<String> pointers, Set<String> readSkippedPaths) {
         JsonNode plain = mapper.valueToTree(result);
@@ -457,7 +497,7 @@ public class ConfigJsonPatcher {
     private static String relocationMessage(List<String> pointers) {
         return "The patch copies or moves a stored credential (to " + String.join(", ", pointers)
                 + "). Credentials are redacted for you, so a patch may leave them in place, replace or remove them, "
-                + "but not relocate them into a field you can read.";
+                + "but not relocate them to another field.";
     }
 
     /**

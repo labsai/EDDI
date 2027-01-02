@@ -14,6 +14,7 @@ import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
@@ -42,6 +43,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -207,6 +209,10 @@ public class ChatModelRegistry {
     @Inject
     WorkspaceSettings workspaceSettings;
 
+    /** Field-injected; null in a registry constructed directly (tests). */
+    @Inject
+    LiteralCredentialGuard literalCredentialGuard;
+
     @Inject
     ChatModelRegistry(Map<String, Provider<ILanguageModelBuilder>> languageModelApiConnectorBuilders,
             GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -299,9 +305,38 @@ public class ChatModelRegistry {
      * Refuses a restricted provider pointed by a template that reads a variable an
      * editor can write. For the caller that templates parameters, on the text the
      * configuration writes: {@link #getOrCreate} sees only what it rendered to.
+     * Refuses, for any provider, a literal credential whose endpoint such a
+     * variable decides ({@link LiteralCredentialGuard}) — here for the same reason:
+     * a rendered credential looks like a literal.
      */
     void requireNotSteeredByTemplate(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        requireNotSteeredByTemplate(type, type, configured);
+    }
+
+    /**
+     * For a caller that already resolved the type.
+     *
+     * @param configuredType
+     *            the type as the configuration writes it, where a variable still
+     *            shows
+     */
+    void requireNotSteeredByTemplate(String type, String configuredType, Map<String, String> configured)
+            throws RestrictedProviderPointing.SteerableException {
         RestrictedProviderPointing.requireNoTemplatedVariable(type, configured, workspaceSettings != null && workspaceSettings.isEnforcing());
+        requireLiteralCredentialStays(configuredType, configured);
+    }
+
+    /**
+     * Refuses a literal credential whose destination an editor's variable decides,
+     * on the text the configuration writes. For a caller that passes its parameters
+     * to {@link #getOrCreate} without templating them: a model-backed guardrail, a
+     * knowledge base's companion-text model.
+     */
+    public void requireLiteralCredentialStays(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        Optional<String> steered = literalCredentialGuard == null ? Optional.empty() : literalCredentialGuard.steeredDestination(type, configured);
+        if (steered.isPresent()) {
+            throw new RestrictedProviderPointing.SteerableException(LiteralCredentialGuard.refusal("LLM provider \"" + type + "\"", steered.get()));
+        }
     }
 
     /**

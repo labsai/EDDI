@@ -232,18 +232,13 @@ public class RequestRedactor {
         // The KEY_* constants, not string literals: this map's shape is
         // IRequest#toMap's contract, and a redactor that spells the keys itself is
         // one rename away from silently redacting nothing.
-        if (requestMap.get(IRequest.KEY_URI) instanceof String uri) {
-            requestMap.put(IRequest.KEY_URI, redactUri(uri));
-        }
         if (requestMap.get(IRequest.KEY_HEADERS) instanceof Map<?, ?> headers) {
             requestMap.put(IRequest.KEY_HEADERS, redactHeaders((Map<String, ?>) headers, connectionOwnedHeaders));
         }
-        if (requestMap.get(IRequest.KEY_QUERY_PARAMS) instanceof Map<?, ?> queryParams) {
-            requestMap.put(IRequest.KEY_QUERY_PARAMS, redactQueryParams((Map<String, ?>) queryParams));
-        }
-        if (requestMap.get(IRequest.KEY_BODY) instanceof String body) {
-            requestMap.put(IRequest.KEY_BODY, redactBody(body));
-        }
+        // URI, query parameters and body by the configuration read's own rules too, so
+        // the record never shows a literal the configuration hides (?key=, "pwd", a
+        // password shorter than eight characters).
+        requestMap.putAll(ConfigSecretRedactor.redactRecordedRequest(requestMap));
     }
 
     /**
@@ -293,8 +288,50 @@ public class RequestRedactor {
             requestMap.put(IRequest.KEY_QUERY_PARAMS, redacted);
         }
         if (requestMap.get(IRequest.KEY_BODY) instanceof String body) {
-            requestMap.put(IRequest.KEY_BODY, redactResolvedSecrets(body, resolvedSecrets));
+            requestMap.put(IRequest.KEY_BODY, redactResolvedSecretsInBody(body, resolvedSecrets));
         }
+    }
+
+    /**
+     * {@link #redactResolvedSecrets(String, Set)} for a request body. Where the
+     * value was a JSON number, the marker is put in quotes, so that a valid body
+     * stays one and can still be read, and redacted, field by field.
+     */
+    static String redactResolvedSecretsInBody(String body, Set<String> resolvedSecrets) {
+        String redacted = redactResolvedSecrets(body, resolvedSecrets);
+        return body == null || redacted.equals(body) || !ConfigSecretRedactor.isJsonBody(body) ? redacted : quoteBareMarkers(redacted);
+    }
+
+    /** One pass: every value outside a string that holds the marker is quoted. */
+    private static String quoteBareMarkers(String json) {
+        var out = new StringBuilder(json.length() + 16);
+        int at = 0;
+        while (at < json.length()) {
+            int start = at;
+            char c = json.charAt(at);
+            if (c == '"') {
+                at++;
+                while (at < json.length() && json.charAt(at) != '"') {
+                    at += json.charAt(at) == '\\' ? 2 : 1;
+                }
+                at = Math.min(at + 1, json.length());
+                out.append(json, start, at);
+            } else if (isJsonPunctuation(c)) {
+                out.append(c);
+                at++;
+            } else {
+                while (at < json.length() && json.charAt(at) != '"' && !isJsonPunctuation(json.charAt(at))) {
+                    at++;
+                }
+                String bare = json.substring(start, at);
+                out.append(bare.contains(REDACTED) ? '"' + bare + '"' : bare);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean isJsonPunctuation(char c) {
+        return c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':' || Character.isWhitespace(c);
     }
 
     /**
@@ -326,6 +363,14 @@ public class RequestRedactor {
      * @return a single-line, redacted description of the request
      */
     public static String safeRequestLog(IRequest request, Set<String> resolvedSecrets) {
+        return safeRequestLog(request, resolvedSecrets, null);
+    }
+
+    /**
+     * As {@link #safeRequestLog(IRequest, Set)}, with the body the executor shows
+     * for the request; {@code null} when there is none, and the one sent is judged.
+     */
+    static String safeRequestLog(IRequest request, Set<String> resolvedSecrets, ApiCallExecutor.ShownBody shownBody) {
         if (request == null) {
             return "null";
         }
@@ -341,10 +386,14 @@ public class RequestRedactor {
             // redacting at all.
             return redactResolvedSecrets(request.toString(), resolvedSecrets);
         }
-        String uri = redactResolvedSecrets(asString(raw.get(IRequest.KEY_URI)), resolvedSecrets);
-        String method = asString(raw.get(IRequest.KEY_METHOD));
-        String queryParams = redactResolvedSecrets(asString(raw.get(IRequest.KEY_QUERY_PARAMS)), resolvedSecrets);
-        String body = truncateAndClean(redactResolvedSecrets(asString(raw.get(IRequest.KEY_BODY)), resolvedSecrets));
+        // As the request record: by name, which also covers a configured literal too
+        // short to be searched for, then by value.
+        Map<String, Object> described = ConfigSecretRedactor.redactRecordedRequest(shownBody == null ? raw : shownBody.in(raw));
+        redactResolvedSecrets(described, resolvedSecrets);
+        String uri = asString(described.get(IRequest.KEY_URI));
+        String method = asString(described.get(IRequest.KEY_METHOD));
+        String queryParams = asString(described.get(IRequest.KEY_QUERY_PARAMS));
+        String body = truncateAndClean(asString(described.get(IRequest.KEY_BODY)));
         return "Request{uri=" + uri + ", method=" + method + ", requestBody=\"" + body + "\", queryParams=" + queryParams + "}";
     }
 
@@ -397,27 +446,5 @@ public class RequestRedactor {
         }
         String cleaned = text.replaceAll("\\r?\\n", " ");
         return cleaned.length() > LOG_BODY_LIMIT ? cleaned.substring(0, LOG_BODY_LIMIT) + "..." : cleaned;
-    }
-
-    /**
-     * Redact a query-parameter map, preserving its multi-valued shape.
-     * <p>
-     * Values arrive as {@code List<String>} from the default implementation but a
-     * bare value is tolerated, for the same reason
-     * {@code ApiCallExecutor#normalizeQueryParams} tolerates both.
-     */
-    public static Map<String, Object> redactQueryParams(Map<String, ?> queryParams) {
-        var redacted = new HashMap<String, Object>();
-        if (queryParams == null) {
-            return redacted;
-        }
-        queryParams.forEach((name, value) -> {
-            if (value instanceof List<?> values) {
-                redacted.put(name, values.stream().map(v -> redactQueryParamValue(name, v == null ? null : v.toString())).toList());
-            } else {
-                redacted.put(name, redactQueryParamValue(name, value == null ? null : value.toString()));
-            }
-        });
-        return redacted;
     }
 }

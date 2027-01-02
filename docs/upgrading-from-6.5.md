@@ -969,6 +969,33 @@ answers would go unchecked, and refuses to deploy an agent whose `toolCallGuardr
 read the workspace of a team that holds a correction task. Use these only once every
 node runs 6.8, and take them out of use before a rollback.
 
+### A plaintext credential beside a `${vars:…}` host is refused
+
+*Affects deployments with `authorization.enabled=true` and workspaces off.* Any editor can change a global variable, and
+with it the host a stored credential is sent to. A configuration that holds a plaintext credential and takes its host,
+endpoint, region, port or provider from a `${vars:…}` is therefore refused:
+
+- An **httpcall** is not sent, and the model of an **LLM task, cascade step or judge** is not built. The error names the field.
+- A **guardrail** with such a model cannot decide, so its `failMode` applies.
+- A **knowledge base** fails quietly in chat: the refusal is logged and the agent answers without the knowledge base.
+  Ingestion and search fail. Its vectors cannot be removed either until you change the configuration, because that would
+  send the credential too.
+
+Move the credential into the vault with `allowedHosts`, or write the host literally. A key for a server that needs none
+may stay if it is one of `none`, `null`, `dummy`, `empty`, `unused`, `not-needed`, `not_needed`, `no-key`,
+`no-key-required`, `sk-no-key-required`, `ollama`, `lm-studio`, `n/a`, `na`, `x`, `xxx` or `-` (upper or lower case); any
+other value, such as `test`, counts as a credential. An httpcall body with unquoted expressions
+(`{"n": {properties.n}, "password": "…"}`) counts too. See
+[Security](security.md#editors-never-read-a-plaintext-credential-back).
+
+### Credentials written literally into an httpcall: rotate those that conversations recorded
+
+Until 6.8 the request record of a conversation held some literals the configuration read hides: a query parameter named
+`key`, `accessKey`, `appKey`, `licenseKey`, `clientKey`, `signingKey` or `subscription-key`, a `pwd`, `passwd`, `passphrase`
+or `credential` field of a JSON body, and any body credential shorter than 8 characters. Anyone who chatted with the agent
+could read them from their own conversation. Reads hide them now, in old conversations too, but the stored documents are
+not rewritten. If you have such a literal, move it into the vault and rotate it.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |

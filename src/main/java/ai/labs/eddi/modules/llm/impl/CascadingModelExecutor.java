@@ -1296,8 +1296,9 @@ class CascadingModelExecutor {
     // On the configured text: the rendered one no longer shows a variable.
     private void requireNotSteered(CascadeStep step, LlmConfiguration.Task task, String modelType)
             throws ChatModelRegistry.UnsupportedLlmTaskException {
-        registry.requireNotSteeredByTemplate(modelType, mergeParams(task.getParameters(), step.getParameters(),
-                task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
+        registry.requireNotSteeredByTemplate(modelType, step.getType() != null ? step.getType() : task.getType(),
+                mergeParams(task.getParameters(), step.getParameters(),
+                        task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
     }
 
     StepModel mergeStepModel(CascadeStep step, LlmConfiguration.Task task, Map<String, String> baseParams,
@@ -1464,7 +1465,7 @@ class CascadingModelExecutor {
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
-            registry.requireNotSteeredByTemplate(judgeType.type(), judgeConfig.getParameters());
+            registry.requireNotSteeredByTemplate(judgeType.type(), judgeConfig.getType(), judgeConfig.getParameters());
             // The type resolved once, above, for the refusal decision and the build alike.
             return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>(), LlmTask.secretAccessOf(memory));
         } catch (SecretResolver.SecretNotGrantedException e) {
