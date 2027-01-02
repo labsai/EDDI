@@ -247,8 +247,9 @@ public class AlertEngine {
     /**
      * Whether a matched value may be stored: what this turn said or did, when the
      * turn is open to conversation review; a property only when every turn of the
-     * conversation is. A property does not say which turn set it, and it may come
-     * from the person's long-term memory.
+     * conversation is, because a property does not say which turn set it. Not
+     * covered: a long-term property saved in an earlier conversation and loaded
+     * into this one.
      */
     private boolean valueReviewable(String path, TurnSnapshot snapshot) {
         List<Set<Integer>> turns = snapshot.stepVersions();

@@ -96,7 +96,8 @@ version, the conversation id with a Manager link, and *what* matched — the rul
 own constants and the error kind. Conversation content appears in two cases only,
 each cut to 280 characters: a rating comment (the person addressed it to the team,
 as the rating card says), and an `OUTPUT_MATCH` value when the rule sets
-`includeValue` and the agent version has conversation review on. GDPR erasure of a
+`includeValue` and conversation review opens the turns it can come from
+(see OUTPUT_MATCH below). GDPR erasure of a
 user blanks the comment excerpt in every alert event about their ratings.
 
 ## Writing a rule
@@ -209,8 +210,11 @@ plan:
 characters), **only when the people running the agent may read it by
 [conversation review](workspaces.md#conversation-review)**: for `output.json.*` and
 `actions` this turn must be reviewable, for `properties.*` every turn of the conversation.
-A property does not say which turn set it, and may come from the person's long-term
-memory. Otherwise the flag is ignored: the alert still fires, without the value.
+Otherwise the flag is ignored: the alert still fires, without the value. The rule for
+properties exists because a property does not say which turn set it. It does not cover
+long-term memory: a long-term property saved in an earlier conversation, also one on a
+version without review, is loaded into a new conversation, and when every turn of that one
+is reviewable, an alert on `properties.<key>` shows the saved value.
 
 **Cost on a clean turn.** The turn hook checks an in-memory cache: an agent without
 enabled `OUTPUT_MATCH` rules costs one lookup and nothing else. For an agent with such

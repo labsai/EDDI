@@ -727,8 +727,11 @@ read them. The exceptions:
   matched, and the Agent Health [sessions export](agent-health.md) the business
   references (`externalRefs`) of a session. Both follow conversation review: a
   value from a turn's output or actions needs that turn to be reviewable, and a
-  conversation property — which does not say which turn set it, and may come from
-  the person's long-term memory — needs **every** turn of the conversation to be.
+  conversation property — which does not say which turn set it — needs **every**
+  turn of the conversation to be. That does not cover long-term memory: a
+  long-term property saved in an earlier conversation, also one on a version
+  without review, is loaded when a new conversation starts. If every turn of the
+  new one is reviewable, an alert or the export can show the saved value.
 - **A rating's comment**, which the person writes
   [to the team running the agent](conversation-ratings.md).
 
@@ -785,7 +788,8 @@ read.
 **What the server cannot know** is when somebody has seen the notice. After the
 message a conversation moved on, its turns are reviewable, even if they were
 typed in a chat window that has been open since before and has not read the
-profile again. Slack, Teams, `/v1` and MCP never show the notice at all. Before
+profile again. That includes a message undone and typed again after the move, or
+edited in the chat window: it is a later turn. Slack, Teams, `/v1` and MCP never show the notice at all. Before
 switching review on for an agent in use, tell its users another way, or save the
 version as not compatible: open conversations then stay on the old one. For the
 channels without a notice, say it in the agent's greeting.

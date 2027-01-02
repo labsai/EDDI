@@ -41,4 +41,8 @@
 ### Left open
 
 - Steps rerun on another version before this change do not record the earlier one.
+- Long-term memory is not covered by "every turn is reviewable": a long-term property saved in an earlier
+  conversation, also one without review, is loaded into a new one, and an alert value or a health reference
+  can show it there.
+- A message undone and typed again after the move (or edited in a chat window) is a later turn and reviewable.
 - UI: re-read the profile when a turn's `agentVersion` changes, and place ratings by `reviewedStepIndexes`.

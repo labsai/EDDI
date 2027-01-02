@@ -26,9 +26,11 @@ import java.util.TreeSet;
  * conversation moved on, the version the person was still talking to when they
  * wrote it.</li>
  * </ul>
- * An empty set means "not known": the step records no version, or something
- * that is not one. A caller that decides access on it must treat that as a
- * refusal.
+ * An empty set means "not known": the step records none of these, or something
+ * that is not a version. A caller that decides access on it must treat that as
+ * a refusal. Each entry counts by itself: a step with only a move would be
+ * known by its {@code from}. The engine never writes one — it always records
+ * {@link MemoryKeys#AGENT_VERSION} together with the other two.
  */
 public final class StepAgentVersions {
 
